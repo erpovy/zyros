@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 
 from zyros import prefs
-from zyros.brain.base import Brain, EventSink, image_media_type
+from zyros.brain.base import LOOP_ABORT_REPLY, Brain, EventSink, ToolLoopGuard, image_media_type
 from zyros.brain.prompt import stamp, system_prompt
 from zyros.config import settings
 
@@ -210,7 +210,8 @@ class LocalBrain(Brain):
 
     def vision_error_message(self) -> str:
         return (f"{self.label} görüntüyü işleyemedi; bu model ekranı göremiyor olabilir "
-                "(yerelde görüntü destekli model: gemma-4-E4B).")
+                "(yerelde görüntü destekli model: gemma-4-E4B). "
+                "look_at_screen aracını tekrar çağırma; ekranı okumak için read_screen_text veya list_screen_elements kullan.")
 
     def see(self, prompt: str, image_b64: str) -> str:
         body = {"model": self.model, "max_tokens": 800, "temperature": 0.2,
@@ -244,6 +245,7 @@ class LocalBrain(Brain):
         if len(self.messages) > MAX_HISTORY_MESSAGES:
             self.reset()
         self.messages.append({"role": "user", "content": stamp(text)})
+        guard = ToolLoopGuard()
         for _ in range(settings.max_tool_steps):
             try:
                 message = self._call()
@@ -256,6 +258,8 @@ class LocalBrain(Brain):
                                   **({"tool_calls": calls} if calls else {})})
             if not calls:
                 return (message.get("content") or "").strip() or "Tamam."
+            had_block = False
+            executed_any = False
             for call in calls:
                 fn = call.get("function") or {}
                 name = fn.get("name") or ""
@@ -264,9 +268,23 @@ class LocalBrain(Brain):
                 except (json.JSONDecodeError, TypeError):
                     args = None
                 emit("tool", {"name": name, "args": args})
-                output = (self.registry.execute(name, args, self.confirm) if isinstance(args, dict)
-                          else "HATA: argümanlar geçerli JSON değil.")
+                if not isinstance(args, dict):
+                    output = "HATA: argümanlar geçerli JSON değil."
+                    guard.record(name, args, output)
+                else:
+                    blocked = guard.check(name, args)
+                    if blocked is not None:
+                        had_block = True
+                        output = blocked
+                        log.warning("Araç tekrar döngüsü engellendi: %s", name)
+                    else:
+                        executed_any = True
+                        output = self.registry.execute(name, args, self.confirm)
+                        guard.record(name, args, output)
                 emit("tool_result", {"name": name, "result": output[:1200]})
                 self.messages.append({"role": "tool", "tool_call_id": call.get("id", name), "content": output})
+            if guard.end_step(had_block, executed_any):
+                self.messages.append({"role": "assistant", "content": LOOP_ABORT_REPLY})
+                return LOOP_ABORT_REPLY
         self.reset()
         return "Adım sınırına ulaştım; görev yarım kalmış olabilir."

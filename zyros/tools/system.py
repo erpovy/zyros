@@ -109,9 +109,19 @@ def _activate_window(win) -> None:
     try:
         if getattr(win, "isMinimized", False):
             win.restore()
-        win.activate()
     except Exception:
         pass
+    try:
+        win.activate()
+    except Exception:
+        hwnd = getattr(win, "_hWnd", None)
+        if isinstance(hwnd, int) and hwnd:
+            try:
+                import ctypes
+                ctypes.windll.user32.BringWindowToTop(hwnd)
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
 
 
 def open_app(name: str, wait_ready: bool = True) -> str:
@@ -322,10 +332,10 @@ def focus_window(title: str) -> str:
     wins = [w for w in pygetwindow.getAllWindows() if title.lower() in w.title.lower()]
     if not wins:
         return f"'{title}' içeren pencere yok."
-    win = wins[0]
-    if win.isMinimized:
-        win.restore()
-    win.activate()
+    me = os.getpid()
+    other = [w for w in wins if _pid_of(getattr(w, "_hWnd", 0)) != me]
+    win = other[0] if other else wins[0]
+    _activate_window(win)
     return f"Öne getirildi: {win.title}"
 
 

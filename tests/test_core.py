@@ -1206,3 +1206,95 @@ def test_execution_mode_roundtrip_and_prompt_prefix(tmp_path, monkeypatch):
         assert ("mode", {"mode": "plan"}) in events
     finally:
         z.shutdown()
+
+
+def test_focus_window_ignores_windows_error_code_zero(monkeypatch):
+    import sys
+    import types
+    from zyros.tools import system
+
+    class FakeWin:
+        title = "Spotify Free"
+        isMinimized = False
+        _hWnd = 0
+
+        def activate(self):
+            raise RuntimeError("Error code from Windows: 0 - İşlem başarıyla tamamlandı")
+
+    fake_pgw = types.SimpleNamespace(getAllWindows=lambda: [FakeWin()])
+    monkeypatch.setitem(sys.modules, "pygetwindow", fake_pgw)
+    assert system.focus_window("spotify") == "Öne getirildi: Spotify Free"
+
+
+def test_local_brain_loop_guard_blocks_and_aborts_repeated_calls(monkeypatch):
+    from zyros.brain import local
+    from zyros.brain.base import LOOP_ABORT_REPLY
+
+    executions = []
+    reg = _registry_with(Tool(
+        "echo",
+        "tekrar",
+        schema({"x": {"type": "integer"}}),
+        lambda x: executions.append(x) or "ok",
+    ))
+    brain = object.__new__(local.LocalBrain)
+    brain.registry = reg
+    brain.facts = lambda: ""
+    brain.confirm = safety.deny_all
+    brain.messages = []
+    brain.model = "test"
+    brain.process = None
+
+    def always_repeat():
+        return {
+            "content": "",
+            "tool_calls": [{"id": "c1", "function": {"name": "echo", "arguments": '{"x": 1}'}}],
+        }
+
+    monkeypatch.setattr(brain, "_call", always_repeat)
+    reply = brain.respond("dene", lambda e, d: None)
+    assert len(executions) == 3
+    assert reply == LOOP_ABORT_REPLY
+    assert brain.messages[-1] == {"role": "assistant", "content": LOOP_ABORT_REPLY}
+
+
+def test_local_brain_loop_guard_blocks_repeated_tool_errors(monkeypatch):
+    from zyros.brain import local
+
+    attempts = []
+
+    def fail_vision(question: str) -> str:
+        attempts.append(question)
+        raise RuntimeError("görsel yok")
+
+    reg = _registry_with(Tool(
+        "look_at_screen",
+        "ekrana bak",
+        schema({"question": {"type": "string"}}),
+        fail_vision,
+    ))
+    brain = object.__new__(local.LocalBrain)
+    brain.registry = reg
+    brain.facts = lambda: ""
+    brain.confirm = safety.deny_all
+    brain.messages = []
+    brain.model = "test"
+    brain.process = None
+
+    step = 0
+
+    def varied_vision_calls():
+        nonlocal step
+        step += 1
+        last = brain.messages[-1]
+        if last.get("role") == "tool" and "tekrar çağırma" in last.get("content", ""):
+            return {"content": "OCR ile kontrol edeyim.", "tool_calls": []}
+        return {
+            "content": "",
+            "tool_calls": [{"id": f"v{step}", "function": {"name": "look_at_screen", "arguments": f'{{"question": "q{step}"}}'}}],
+        }
+
+    monkeypatch.setattr(brain, "_call", varied_vision_calls)
+    reply = brain.respond("ekranda ne var", lambda e, d: None)
+    assert attempts == ["q1", "q2", "q3"]
+    assert reply == "OCR ile kontrol edeyim."
