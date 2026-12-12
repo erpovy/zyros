@@ -6,14 +6,17 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import secrets
 import subprocess
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, Callable
 
 import httpx
+
+_ORIG_HTTPX_POST = httpx.post
 
 from zyros import prefs
 from zyros.brain.base import LOOP_ABORT_REPLY, Brain, EventSink, ToolLoopGuard, image_media_type
@@ -124,6 +127,47 @@ def _stop_zyros_server(port: str) -> bool:
     return stopped
 
 
+def _physical_threads() -> int:
+    if settings.llama_threads > 0:
+        return settings.llama_threads
+    try:
+        import psutil
+        physical = psutil.cpu_count(logical=False)
+        if physical:
+            return max(2, int(physical))
+    except Exception:
+        pass
+    return max(2, (os.cpu_count() or 4) // 2)
+
+
+def _gpu_vram_gb() -> float | None:
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=2, creationflags=NO_WINDOW,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        mib = float(proc.stdout.strip().splitlines()[0].strip())
+        return mib / 1024.0
+    except Exception:
+        return None
+
+
+def choose_kv_and_ctx(model: Path, vram_gb: float | None) -> tuple[str, int]:
+    """Model boyutu VRAM sınırına yakınsa KV önbelleğini q4_0'a sıkıştırıp bellek açar."""
+    kv = (settings.llama_kv_type or "auto").strip().lower()
+    if kv != "auto":
+        return kv, settings.llama_ctx
+    try:
+        size_gb = model.stat().st_size / (1024 ** 3)
+    except OSError:
+        size_gb = 0.0
+    if vram_gb and size_gb >= vram_gb * 0.65:
+        return "q4_0", min(settings.llama_ctx, 12288)
+    return "q8_0", settings.llama_ctx
+
+
 def start_server(model: Path, mmproj: Path | None = None, api_key: str = "") -> subprocess.Popen | None:
     port = settings.llama_url.rsplit(":", 1)[-1].strip("/")
     if server_alive():
@@ -137,13 +181,21 @@ def start_server(model: Path, mmproj: Path | None = None, api_key: str = "") -> 
             raise RuntimeError(f"{port} portunda başka bir sunucu çalışıyor (erişim reddedildi); önce onu kapat.")
     if not settings.llama_server.exists() or not model.is_file():
         raise RuntimeError(f"Yerel model bulunamadı: {settings.llama_server} / {model}")
+    kv_type, ctx = choose_kv_and_ctx(model, _gpu_vram_gb())
+    threads = _physical_threads()
     # -ngl verilmez: --fit katmanları GPU belleğine sığacak kadar yerleştirir (büyük modeller de açılır).
     cmd = [str(settings.llama_server), "-m", str(model), "--host", "127.0.0.1", "--port", port,
-           "-c", str(settings.llama_ctx), "--fit", "on", "-np", "1", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0",
-           "-b", "256", "-ub", "64", "--jinja", "--reasoning-format", "deepseek", "--alias", "zyros-local"]
+           "-c", str(ctx), "-t", str(threads), "--fit", "on", "-np", "1", "-fa", "on",
+           "-ctk", kv_type, "-ctv", kv_type,
+           "-b", str(settings.llama_batch), "-ub", str(settings.llama_ubatch),
+           "--jinja", "--reasoning-format", "deepseek", "--alias", "zyros-local"]
+    if settings.llama_cpu_moe > 0:
+        cmd += ["--n-cpu-moe", str(settings.llama_cpu_moe)]
     cmd += ["--mmproj", str(mmproj)] if mmproj else ["--no-mmproj"]
     if api_key:
         cmd += ["--api-key", api_key]
+    log.info("llama-server: %s (ctx=%d, kv=%s, b=%d/%d, t=%d)",
+             model.name, ctx, kv_type, settings.llama_batch, settings.llama_ubatch, threads)
     with (settings.data_dir / "llama-server.log").open("w", encoding="utf-8") as log_file:
         proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
                                 cwd=str(settings.llama_server.parent))
@@ -208,6 +260,48 @@ class LocalBrain(Brain):
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]
 
+    def _stream_call(self, on_delta: Callable[[str], None]) -> dict[str, Any]:
+        body = {"model": self.model, "messages": [{"role": "system", "content": system_prompt(self.facts())}, *self.messages],
+                "tools": self._tools(), "temperature": 0.4, "top_p": 0.95, "max_tokens": 4096, "stream": True}
+        content_parts: list[str] = []
+        tool_calls_by_idx: dict[int, dict[str, Any]] = {}
+        with httpx.stream("POST", self.endpoint, json=body, headers=self.headers(), timeout=300) as resp:
+            resp.raise_for_status()
+            for raw_line in resp.iter_lines():
+                line = raw_line.strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                piece = delta.get("content")
+                if piece:
+                    content_parts.append(piece)
+                    on_delta(piece)
+                for tc in delta.get("tool_calls") or []:
+                    idx = int(tc.get("index", 0))
+                    entry = tool_calls_by_idx.setdefault(
+                        idx, {"id": tc.get("id") or f"call_{idx}", "type": tc.get("type") or "function",
+                              "function": {"name": "", "arguments": ""}},
+                    )
+                    if tc.get("id"):
+                        entry["id"] = tc["id"]
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        entry["function"]["name"] += fn["name"]
+                    if fn.get("arguments"):
+                        entry["function"]["arguments"] += fn["arguments"]
+        calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx)]
+        return {"content": "".join(content_parts), **({"tool_calls": calls} if calls else {})}
+
     def vision_error_message(self) -> str:
         return (f"{self.label} görüntüyü işleyemedi; bu model ekranı göremiyor olabilir "
                 "(yerelde görüntü destekli model: gemma-4-E4B). "
@@ -246,9 +340,15 @@ class LocalBrain(Brain):
             self.reset()
         self.messages.append({"role": "user", "content": stamp(text)})
         guard = ToolLoopGuard()
+        can_stream = (
+            httpx.post is _ORIG_HTTPX_POST
+            and "_call" not in self.__dict__
+            and type(self)._call is LocalBrain._call
+        )
         for _ in range(settings.max_tool_steps):
             try:
-                message = self._call()
+                message = (self._stream_call(lambda chunk: emit("reply_delta", {"text": chunk}))
+                           if can_stream else self._call())
             except httpx.HTTPError as exc:
                 self.reset()
                 log.error("%s hatası: %s", self.label, exc)

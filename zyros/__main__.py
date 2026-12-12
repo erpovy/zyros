@@ -86,6 +86,11 @@ class HudApi:
             return "Zyros henüz hazır değil."
         return self._zyros.set_brain(str(choice), str(api_key or "")[:512], str(local_model or "")[:1024])
 
+    def set_tts(self, engine: str, voice_path: str = "") -> str:
+        if not self._zyros:
+            return "Zyros henüz hazır değil."
+        return self._zyros.set_tts(str(engine or "piper"), str(voice_path or "")[:1024])
+
     def pick_model(self) -> str:
         """Windows dosya seçme penceresiyle bir .gguf model seçtirir."""
         import webview

@@ -119,7 +119,7 @@
             </div>
             <div class="kv">
               <div class="kv-text">
-                <span class="label-lg">Piper Fahrettin</span>
+                <span id="model-tts-name" class="label-lg">Piper Fahrettin</span>
                 <span class="mono-sm muted">Türkçe Ses</span>
               </div>
               <span id="model-tts-state" class="mono-sm primary">Hazır</span>
@@ -347,6 +347,16 @@
         <input id="gemini-key" class="input" type="password" spellcheck="false" placeholder="Yeni anahtar yapıştır">
         <p id="key-hint" class="body-md muted"></p>
         <p class="body-md muted">Anahtar Windows Kimlik Bilgisi Yöneticisi'nde saklanır (.env'e yazılmaz).</p>
+      </div>
+      <div id="tts-fields" class="tts-fields">
+        <label for="tts-engine" class="label-sm muted">Ses motoru (TTS)</label>
+        <select id="tts-engine" class="input">
+          <option value="piper">Piper (Hızlı · Yerel CPU)</option>
+          <option value="zonos3">ZONOS3-Mini (Doğal Türkçe · Piper yedekli)</option>
+        </select>
+        <label for="tts-voice" class="label-sm muted">Piper Türkçe sesi</label>
+        <select id="tts-voice" class="input"></select>
+        <p id="tts-hint" class="body-md muted"></p>
       </div>
       <p id="settings-status" class="body-md primary" role="status" aria-live="polite"></p>
       <div class="row end">

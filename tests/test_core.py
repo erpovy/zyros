@@ -1298,3 +1298,138 @@ def test_local_brain_loop_guard_blocks_repeated_tool_errors(monkeypatch):
     reply = brain.respond("ekranda ne var", lambda e, d: None)
     assert attempts == ["q1", "q2", "q3"]
     assert reply == "OCR ile kontrol edeyim."
+
+
+def test_choose_kv_and_ctx_adapts_for_tight_vram(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from zyros.brain import local
+
+    monkeypatch.setattr(local, "settings", replace(local.settings, llama_kv_type="auto", llama_ctx=16384))
+    small = SimpleNamespace(stat=lambda: SimpleNamespace(st_size=int(3.0 * 1024 ** 3)))
+    tight = SimpleNamespace(stat=lambda: SimpleNamespace(st_size=int(6.5 * 1024 ** 3)))
+
+    assert local.choose_kv_and_ctx(small, 8.0) == ("q8_0", 16384)
+    assert local.choose_kv_and_ctx(tight, 8.0) == ("q4_0", 12288)
+    assert local.choose_kv_and_ctx(tight, None) == ("q8_0", 16384)
+
+    monkeypatch.setattr(local, "settings", replace(local.settings, llama_kv_type="f16", llama_ctx=8192))
+    assert local.choose_kv_and_ctx(tight, 8.0) == ("f16", 8192)
+
+
+def test_sentence_buffer_streams_sentences_and_skips_think_and_code():
+    from zyros.voice.speech import SentenceBuffer
+
+    sb = SentenceBuffer()
+    assert sb.feed("<think>iç düşünce. ") == []
+    assert sb.feed("hala düşünüyor.</think>Merhaba ") == []
+    assert sb.feed("efendim! Bugün ") == ["Merhaba efendim!"]
+    out = sb.feed("hava harika. ```python\nprint('x')\n``` Sonuç ")
+    assert out == ["Bugün hava harika."]
+    assert sb.feed("tamamlandı.") == []
+    assert sb.flush() == ["Sonuç tamamlandı."]
+
+
+def test_local_brain_stream_call_emits_deltas_and_assembles_tool_calls(monkeypatch):
+    import json
+    from zyros.brain import local
+
+    class FakeStreamResp:
+        def __init__(self, lines):
+            self._lines = lines
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def raise_for_status(self):
+            return None
+        def iter_lines(self):
+            return iter(self._lines)
+
+    batches = [
+        [
+            'data: {"choices":[{"delta":{"content":"Selam "}}]}',
+            'data: {"choices":[{"delta":{"content":"efendim."}}]}',
+            "data: [DONE]",
+        ],
+        [
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t1","type":"function","function":{"name":"hava","arguments":"{\\"city\\": "}}]}}]}',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"Ankara\\"}"}}]}}]}',
+            "data: [DONE]",
+        ],
+    ]
+    call_idx = 0
+
+    def fake_stream(method, url, json, headers, timeout):
+        nonlocal call_idx
+        assert json["stream"] is True
+        resp = FakeStreamResp(batches[call_idx])
+        call_idx += 1
+        return resp
+
+    monkeypatch.setattr(local.httpx, "stream", fake_stream)
+    brain = object.__new__(local.LocalBrain)
+    brain.registry = Registry()
+    brain.facts = lambda: ""
+    brain.confirm = safety.deny_all
+    brain.messages = []
+    brain.model = "test"
+    brain.process = None
+
+    deltas = []
+    msg1 = brain._stream_call(lambda c: deltas.append(c))
+    assert deltas == ["Selam ", "efendim."]
+    assert msg1["content"] == "Selam efendim."
+
+    msg2 = brain._stream_call(lambda c: None)
+    assert json.loads(msg2["tool_calls"][0]["function"]["arguments"]) == {"city": "Ankara"}
+
+
+def test_find_piper_voices_discovers_onnx_files(tmp_path):
+    from zyros.voice import speech
+
+    (tmp_path / "fahrettin").mkdir()
+    (tmp_path / "fahrettin" / "tr_TR-fahrettin-medium.onnx").write_bytes(b"x")
+    (tmp_path / "tr_TR-dfki-medium.onnx").write_bytes(b"y")
+    (tmp_path / "ignore.json").write_text("{}", encoding="utf-8")
+
+    found = speech.find_piper_voices(tmp_path)
+    names = [v["name"] for v in found]
+    assert names == ["Dfki (medium)", "Fahrettin (medium)"]
+
+
+def test_speaker_zonos_http_and_fallback_to_piper(tmp_path, monkeypatch):
+    from dataclasses import replace
+    import io
+    import wave
+    import httpx
+    from zyros.voice import speech
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(22050)
+        wav.writeframes((np.array([100, -100, 200], dtype="<i2")).tobytes())
+    wav_bytes = buf.getvalue()
+
+    spk = object.__new__(speech.Speaker)
+    spk.engine = "zonos3"
+    spk._zonos_warned = False
+    spk._synthesize_piper = lambda text: (np.array([42], dtype="<i2"), 16000)
+
+    monkeypatch.setattr(
+        speech.httpx,
+        "post",
+        lambda url, json, timeout: httpx.Response(200, request=httpx.Request("POST", url), content=wav_bytes),
+    )
+    pcm, rate = spk.synthesize("Merhaba")
+    assert rate == 22050 and list(pcm) == [100, -100, 200]
+
+    def fail_post(url, json, timeout):
+        raise httpx.ConnectError("bağlanamadı", request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(speech.httpx, "post", fail_post)
+    monkeypatch.setattr(speech, "settings", replace(speech.settings, zonos_cli=tmp_path / "zonos3-cli.exe"))
+    pcm_fb, rate_fb = spk.synthesize("Merhaba")
+    assert rate_fb == 16000 and list(pcm_fb) == [42] and spk._zonos_warned is True

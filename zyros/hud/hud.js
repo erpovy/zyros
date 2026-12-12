@@ -104,6 +104,8 @@
   let confirmTimer = null;
   let lastGpu = null;
   let currentTurnTools = [];
+  let streamLi = null;
+  let streamText = "";
   let memoryCache = [];
   let cmdHistory = [];
   let histIndex = -1;
@@ -608,6 +610,8 @@
     user: (d) => {
       clearSteps();
       currentTurnTools = [];
+      streamLi = null;
+      streamText = "";
       addMessage("user", "Sen", d.text);
       orb?.sayText(d.text, { who: "user" });
     },
@@ -615,14 +619,49 @@
       addSys("🎙 " + d.text, "heard");
       orb?.sayText(d.text, { who: "user" });
     },
-    reply: (d) => {
-      addMessage("reply", "Zyros", d.text, { tools: currentTurnTools.slice() });
-      currentTurnTools = [];
+    reply_delta: (d) => {
+      const piece = d.text || "";
+      if (!piece) return;
+      streamText += piece;
+      const near = isNearBottom();
+      if (!streamLi || !streamLi.isConnected) {
+        streamLi = el("li", "msg reply");
+        const head = el("div", "msg-head");
+        head.append(el("span", "label-sm who", "Zyros"), el("span", "mono-sm muted", clock()));
+        const body = el("div", "msg-body body-md");
+        body.append(el("p"));
+        streamLi.append(head, body);
+        $("log").append(streamLi);
+        while ($("log").children.length > 200) $("log").firstChild.remove();
+      }
+      streamLi.querySelector("p").textContent = streamText;
+      if (near) scrollToBottom(true);
+    },
+    reply_sentence: (d) => {
+      if (!d.text) return;
       $("subline").textContent = d.text;
       orb?.sayText(d.text, { who: "ai" });
     },
+    reply: (d) => {
+      const near = isNearBottom();
+      const finalLi = buildMessage("reply", "Zyros", d.text, { tools: currentTurnTools.slice() });
+      currentTurnTools = [];
+      if (streamLi && streamLi.isConnected) {
+        streamLi.replaceWith(finalLi);
+      } else {
+        $("log").append(finalLi);
+        while ($("log").children.length > 200) $("log").firstChild.remove();
+      }
+      streamLi = null;
+      streamText = "";
+      if (near) scrollToBottom(true);
+      $("subline").textContent = d.text;
+      if (!d.streamed) orb?.sayText(d.text, { who: "ai" });
+    },
     log: (d) => addSys(d.text),
     tool: (d) => {
+      streamLi = null;
+      streamText = "";
       addStep(d.name, d.args);
       if (SEARCH_TOOLS.has(d.name)) orb?.setState("searching");
     },
@@ -636,6 +675,7 @@
     voice: (d) => { voice = d.level || 0; },
     mic_state: (d) => { micPaused = !!d.paused; renderMic(); },
     tts_state: (d) => { ttsMuted = !!d.muted; renderTts(); },
+    tts_label: (d) => { if (d.label) $("model-tts-name").textContent = d.label; },
     confirm: (d) => showApproval(d.question),
     confirm_done: (d) => { hideApproval(); addSys(d.approved ? "Onaylandı." : "Onaylanmadı."); },
     telemetry: renderTelemetry,
@@ -817,6 +857,36 @@
     for (const m of info.models || []) addModelOption(m.path, `${m.name} · ${m.size_gb} GB`);
     if (info.local_model) addModelOption(info.local_model).selected = true;
   }
+  let lastTtsInfo = null;
+  function updateTtsHint(tts) {
+    const info = tts || lastTtsInfo || {};
+    const eng = $("tts-engine").value;
+    if (eng === "zonos3") {
+      $("tts-hint").textContent = info.zonos_ready
+        ? "ZONOS3-Mini hazır. Erişilemezse otomatik Piper yedeklemesi devreye girer."
+        : "ZONOS3-Mini henüz kurulmamış görünüyor (scripts/setup_zonos3.ps1). Sunucu kapalıyken otomatik Piper kullanılır.";
+    } else {
+      $("tts-hint").textContent = "Piper yerel CPU'da anlık çalışır (~100 ms gecikme).";
+    }
+  }
+  function renderTtsOptions(tts) {
+    lastTtsInfo = tts || {};
+    $("tts-engine").value = lastTtsInfo.engine === "zonos3" ? "zonos3" : "piper";
+    $("tts-voice").replaceChildren();
+    for (const v of lastTtsInfo.voices || []) {
+      const opt = el("option", null, v.name);
+      opt.value = v.path;
+      if (lastTtsInfo.voice && v.path.toLowerCase() === lastTtsInfo.voice.toLowerCase()) opt.selected = true;
+      $("tts-voice").append(opt);
+    }
+    if (!$("tts-voice").options.length && lastTtsInfo.voice) {
+      const opt = el("option", null, lastTtsInfo.voice.split(/[\\/]/).pop());
+      opt.value = lastTtsInfo.voice;
+      opt.selected = true;
+      $("tts-voice").append(opt);
+    }
+    updateTtsHint(lastTtsInfo);
+  }
   const keyHint = (has) => {
     $("key-hint").textContent = has
       ? "Kayıtlı bir anahtar var. Değiştirmek istersen yenisini yaz, yoksa boş bırak."
@@ -833,6 +903,7 @@
     $("claude-note").hidden = info.choice !== "claude";
     keyHint(info.gemini_key);
     renderModels(info);
+    renderTtsOptions(info.tts);
     $("gemini-key").value = "";
     $("settings-status").textContent = "";
     syncFields();
@@ -846,20 +917,29 @@
   };
   $("settings-cancel").onclick = closeSettings;
   $("settings").addEventListener("click", (e) => { if (e.target === $("settings")) closeSettings(); });
+  $("tts-engine").addEventListener("change", () => updateTtsHint());
   $("settings-form").addEventListener("change", syncFields);
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const choice = selectedBrain();
     const key = $("gemini-key").value.trim();
-    if (!choice) { $("settings-status").textContent = "Lütfen bir beyin seç."; return; }
+    const ttsRes = await api("set_tts", $("tts-engine").value, $("tts-voice").value || "");
+    if (!choice) {
+      $("settings-status").textContent = ttsRes || "Lütfen bir beyin seç.";
+      return;
+    }
     const model = choice === "local" ? $("local-model").value : "";
     $("settings-save").disabled = true;
-    $("settings-status").textContent = choice === "local" ? "Yerel model yükleniyor, bir dakika sürebilir…" : "Kaydediliyor…";
+    $("settings-status").textContent = choice === "local" ? "Ayarlar kaydediliyor (yerel model yüklenebilir)…" : "Kaydediliyor…";
     try {
-      $("settings-status").textContent = (await api("set_brain", choice, key, model)) || "Arayüz bağlantısı yok.";
+      const brainRes = (await api("set_brain", choice, key, model)) || "Arayüz bağlantısı yok.";
+      $("settings-status").textContent = ttsRes ? `${brainRes} · ${ttsRes}` : brainRes;
       $("gemini-key").value = "";
       const info = await api("brain_info");
-      if (info) keyHint(info.gemini_key);
+      if (info) {
+        keyHint(info.gemini_key);
+        if (info.tts) renderTtsOptions(info.tts);
+      }
     } catch {
       $("settings-status").textContent = "Kaydedilemedi.";
     } finally {

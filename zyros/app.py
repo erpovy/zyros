@@ -111,6 +111,7 @@ class Zyros:
             from zyros.voice.listener import Listener
             from zyros.voice.speech import Speaker
             self.speaker = Speaker()
+            self.ui("tts_label", {"label": self.speaker.label})
             self.listener = Listener(self.on_heard, lambda v: self.ui("mic", {"level": v}),
                                      lambda: self.mic_paused or self.speaker.speaking.is_set())
             self.listener.start()
@@ -281,17 +282,59 @@ class Zyros:
         return command
 
     def _run(self, command: str) -> None:
+        speech_stream = None
         try:
             self.memory.log("user", command)
             self.ui("user", {"text": command})
             self.state("thinking", "Düşünüyorum")
             self.input_lock.reset()
+            want_stream_tts = bool(self.speaker and not getattr(self, "tts_muted", False))
+            speaking_started = False
+
+            def on_stream_sentence(sent: str) -> None:
+                nonlocal speaking_started
+                if not speaking_started:
+                    speaking_started = True
+                    self.state("speaking")
+                self.ui("reply_sentence", {"text": sent})
+
+            def task_emit(event: str, data: dict[str, Any]) -> None:
+                nonlocal speech_stream
+                if event == "reply_delta":
+                    piece = data.get("text") or ""
+                    if not piece:
+                        return
+                    self.ui("reply_delta", {"text": piece})
+                    if want_stream_tts:
+                        if speech_stream is None:
+                            speech_stream = self.speaker.open_stream(
+                                on_level=lambda v: self.ui("voice", {"level": v}),
+                                on_sentence=on_stream_sentence,
+                            )
+                        speech_stream.push(piece)
+                else:
+                    self.ui(event, data)
+
             t0 = time.monotonic()
-            reply = self.brain.respond(self._apply_mode(command), self.ui)
+            reply = self.brain.respond(self._apply_mode(command), task_emit)
             self.ui("latency", {"ms": round((time.monotonic() - t0) * 1000)})
             self.input_lock.release()
+
+            if speech_stream is not None:
+                spoke_any = speech_stream.finish()
+                if spoke_any:
+                    self.ui("reply", {"text": reply, "streamed": True})
+                    self.memory.log("zyros", reply)
+                    self.awake_until = time.monotonic() + AWAKE_SECONDS
+                    self.state("listening")
+                    return
             self.say(reply)
         except Exception as exc:
+            if speech_stream is not None:
+                try:
+                    speech_stream.finish()
+                except Exception:
+                    pass
             log.exception("Görev hatası")
             self.say(f"Bir sorun çıktı: {type(exc).__name__}.")
         finally:
@@ -417,11 +460,40 @@ class Zyros:
         if close:
             close()
 
+    def tts_info(self) -> dict[str, Any]:
+        from zyros.voice.speech import current_piper_voice, current_tts_engine, find_piper_voices, zonos_available
+        spk = getattr(self, "speaker", None)
+        return {
+            "engine": current_tts_engine(),
+            "voice": str(current_piper_voice()),
+            "voices": find_piper_voices(),
+            "zonos_ready": zonos_available(),
+            "label": spk.label if spk else "Kapalı",
+        }
+
+    def set_tts(self, engine: str, voice_path: str = "") -> str:
+        from zyros.voice.speech import TTS_ENGINES, zonos_available
+        eng = engine.strip().lower()
+        if eng not in TTS_ENGINES:
+            return "Bilinmeyen ses motoru."
+        vp = Path(voice_path) if voice_path else None
+        if vp and (vp.suffix.lower() != ".onnx" or not vp.is_file()):
+            return "Ses dosyası bulunamadı (.onnx olmalı)."
+        prefs.save(tts_engine=eng, **({"tts_voice": str(vp)} if vp else {}))
+        spk = getattr(self, "speaker", None)
+        if spk:
+            label = spk.reload(eng, vp)
+            self.ui("tts_label", {"label": label})
+        if eng == "zonos3" and not zonos_available():
+            return "ZONOS3-Mini seçildi (sunucu kapalıyken otomatik Piper yedeklemesi çalışır)."
+        return f"Ses: {spk.label if spk else eng}"
+
     def brain_info(self) -> dict[str, Any]:
         from zyros.brain.gemini import has_key
         from zyros.brain.local import current_model, find_models
         return {"choice": self.brain_choice, "gemini_key": has_key(),
-                "local_model": str(current_model()), "models": find_models()}
+                "local_model": str(current_model()), "models": find_models(),
+                "tts": self.tts_info()}
 
     # --- onay --------------------------------------------------------------
 

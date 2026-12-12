@@ -1,20 +1,89 @@
 """Yerel konuşma tanıma (faster-whisper) ve seslendirme (Piper, Türkçe Fahrettin sesi)."""
 from __future__ import annotations
 
+import base64
 import io
 import logging
 import os
+import queue
 import re
+import subprocess
+import tempfile
 import threading
 import unicodedata
 import wave
+from pathlib import Path
+from typing import Callable
 
+import httpx
 import numpy as np
 
+from zyros import prefs
 from zyros.config import settings
 
 log = logging.getLogger(__name__)
 RATE = 16000
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+TTS_ENGINES = ("piper", "zonos3")
+
+
+def _voice_display_name(path: Path) -> str:
+    stem = path.stem
+    m = re.match(r"^[a-z]{2}_[A-Z]{2}-([^-]+)-(.+)$", stem)
+    if m:
+        return f"{m.group(1).title()} ({m.group(2)})"
+    return stem
+
+
+def find_piper_voices(root: Path | None = None) -> list[dict[str, str]]:
+    """Klasördeki Türkçe Piper .onnx ses dosyalarını listeler."""
+    base = root or settings.tts_dir
+    if not base.is_dir():
+        return []
+    voices = [{"name": _voice_display_name(p), "path": str(p)} for p in sorted(base.rglob("*.onnx"))]
+    return sorted(voices, key=lambda v: v["name"].lower())
+
+
+def current_tts_engine() -> str:
+    chosen = prefs.load().get("tts_engine")
+    if chosen in TTS_ENGINES:
+        return str(chosen)
+    return settings.tts_engine if settings.tts_engine in TTS_ENGINES else "piper"
+
+
+def current_piper_voice() -> Path:
+    chosen = prefs.load().get("tts_voice")
+    if chosen and Path(chosen).is_file():
+        return Path(chosen)
+    return settings.tts_voice
+
+
+def zonos_server_alive() -> bool:
+    base = settings.zonos_url.rstrip("/")
+    for path in ("/health", "/"):
+        try:
+            resp = httpx.get(base + path, timeout=0.6)
+            if resp.status_code < 500 and resp.status_code != 404:
+                return True
+        except httpx.HTTPError:
+            return False
+    return False
+
+
+def zonos_available() -> bool:
+    return zonos_server_alive() or (settings.zonos_cli.is_file() and settings.zonos_model.is_file())
+
+
+def _wav_bytes_to_pcm(raw: bytes) -> tuple[np.ndarray, int]:
+    buf = io.BytesIO(raw)
+    with wave.open(buf, "rb") as wav:
+        rate = wav.getframerate()
+        channels = wav.getnchannels()
+        frames = wav.readframes(wav.getnframes())
+    data = np.frombuffer(frames, dtype="<i2")
+    if channels > 1:
+        data = data.reshape(-1, channels).mean(axis=1).astype("<i2")
+    return data, rate
 
 
 class Recognizer:
@@ -77,25 +146,204 @@ def clean_for_speech(text: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+class SentenceBuffer:
+    """Akış halindeki LLM yanıtını <think>/kod bloklarını atlayarak cümlelere böler."""
+
+    _BOUNDARY = re.compile(r"(?<=[.!?…])\s+|\n+")
+    _THINK_OPEN = re.compile(r"<think>", re.I)
+
+    def __init__(self) -> None:
+        self._buf = ""
+
+    def _split_ready(self) -> tuple[str, str]:
+        text = _THINK_RE.sub(" ", self._buf)
+        text = re.sub(r"(```|~~~).*?\1", " ", text, flags=re.S)
+        cut = len(text)
+        m_think = self._THINK_OPEN.search(text)
+        if m_think:
+            cut = min(cut, m_think.start())
+        for fence in ("```", "~~~"):
+            idx = text.find(fence)
+            if idx != -1:
+                cut = min(cut, idx)
+        return text[:cut], text[cut:]
+
+    def feed(self, chunk: str) -> list[str]:
+        if not chunk:
+            return []
+        self._buf += chunk
+        ready, tail = self._split_ready()
+        out: list[str] = []
+        pos = 0
+        for m in self._BOUNDARY.finditer(ready):
+            raw_sent = ready[pos:m.start()]
+            cleaned = clean_for_speech(raw_sent)
+            if not cleaned:
+                pos = m.end()
+                continue
+            if "\n" in m.group(0) or len(cleaned) >= 10:
+                out.append(cleaned)
+                pos = m.end()
+        self._buf = ready[pos:] + tail
+        return out
+
+    def flush(self) -> list[str]:
+        text = self._buf
+        m_think = self._THINK_OPEN.search(text)
+        if m_think:
+            text = text[:m_think.start()]
+        self._buf = ""
+        cleaned = clean_for_speech(text)
+        return sentences(cleaned) if cleaned else []
+
+
+class SpeechStream:
+    """Akış sırasında tamamlanan her cümleyi beklemeden sırayla seslendirir."""
+
+    def __init__(
+        self,
+        speaker: Speaker,
+        on_level: Callable[[float], None] | None = None,
+        on_sentence: Callable[[str], None] | None = None,
+    ) -> None:
+        self._speaker = speaker
+        self._on_level = on_level
+        self._on_sentence = on_sentence
+        self._buf = SentenceBuffer()
+        self._q: queue.Queue[str | None] = queue.Queue()
+        self._closed = False
+        self.spoke_any = False
+        self._thread = threading.Thread(target=self._worker, name="tts-stream", daemon=True)
+        self._thread.start()
+
+    def push(self, delta: str) -> None:
+        if self._closed or self._speaker._stop.is_set():
+            return
+        for sent in self._buf.feed(delta):
+            self._q.put(sent)
+
+    def finish(self) -> bool:
+        if not self._closed:
+            self._closed = True
+            if not self._speaker._stop.is_set():
+                for sent in self._buf.flush():
+                    self._q.put(sent)
+            self._q.put(None)
+        self._thread.join(timeout=120)
+        return self.spoke_any
+
+    def _worker(self) -> None:
+        import sounddevice as sd
+        with self._speaker._lock:
+            self._speaker._stop.clear()
+            self._speaker.speaking.set()
+            try:
+                while True:
+                    sent = self._q.get()
+                    if sent is None:
+                        break
+                    if self._speaker._stop.is_set():
+                        continue
+                    self.spoke_any = True
+                    if self._on_sentence:
+                        self._on_sentence(sent)
+                    audio, rate = self._speaker.synthesize(sent)
+                    self._speaker._play(sd, audio, rate, self._on_level)
+            except Exception:
+                log.exception("Akışlı seslendirme hatası")
+            finally:
+                self._speaker.speaking.clear()
+                if self._on_level:
+                    self._on_level(0.0)
+
+
 class Speaker:
     def __init__(self) -> None:
         from piper import PiperVoice
         from piper.config import SynthesisConfig
-        self.voice = PiperVoice.load(str(settings.tts_voice), use_cuda=False)
+        self.engine = current_tts_engine()
+        self.voice_path = current_piper_voice()
+        self.voice = PiperVoice.load(str(self.voice_path), use_cuda=False)
         self.config = SynthesisConfig(length_scale=settings.tts_length_scale, volume=0.9)
         self._stop = threading.Event()
         self._lock = threading.Lock()  # aynı anda tek konuşma
         self.speaking = threading.Event()
+        self._zonos_warned = False
 
-    def synthesize(self, text: str) -> tuple[np.ndarray, int]:
+    @property
+    def label(self) -> str:
+        if getattr(self, "engine", "piper") == "zonos3":
+            return "ZONOS3-Mini"
+        vp = getattr(self, "voice_path", settings.tts_voice)
+        return f"Piper · {_voice_display_name(vp)}"
+
+    def reload(self, engine: str | None = None, voice_path: Path | None = None) -> str:
+        from piper import PiperVoice
+        with self._lock:
+            if engine in TTS_ENGINES:
+                self.engine = engine
+                self._zonos_warned = False
+            if voice_path and voice_path.is_file() and voice_path.resolve() != self.voice_path.resolve():
+                self.voice = PiperVoice.load(str(voice_path), use_cuda=False)
+                self.voice_path = voice_path
+            return self.label
+
+    def _synthesize_piper(self, text: str) -> tuple[np.ndarray, int]:
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wav:
             self.voice.synthesize_wav(text, wav, syn_config=self.config)
-        buf.seek(0)
-        with wave.open(buf, "rb") as wav:
-            rate = wav.getframerate()
-            data = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
-        return data, rate
+        return _wav_bytes_to_pcm(buf.getvalue())
+
+    def _synthesize_zonos_http(self, text: str) -> tuple[np.ndarray, int]:
+        payload: dict[str, object] = {"text": text, "language": "tr", "stream": False}
+        ref = settings.zonos_ref_audio.strip()
+        if ref and Path(ref).is_file():
+            payload["speaker_audio_base64"] = base64.b64encode(Path(ref).read_bytes()).decode("ascii")
+        url = f"{settings.zonos_url.rstrip('/')}/v2/generate"
+        resp = httpx.post(url, json=payload, timeout=90)
+        resp.raise_for_status()
+        return _wav_bytes_to_pcm(resp.content)
+
+    def _synthesize_zonos_cli(self, text: str) -> tuple[np.ndarray, int]:
+        fd, tmp = tempfile.mkstemp(suffix=".wav", prefix="zyros-zonos-")
+        os.close(fd)
+        out_path = Path(tmp)
+        try:
+            cmd = [str(settings.zonos_cli), str(settings.zonos_model), "--tts", text, str(out_path)]
+            ref = settings.zonos_ref_audio.strip()
+            if ref and Path(ref).is_file():
+                cmd += ["--clone", ref]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90, creationflags=NO_WINDOW)
+            if proc.returncode != 0 or not out_path.is_file():
+                raise RuntimeError(proc.stderr.strip()[:200] or "zonos3-cli başarısız")
+            return _wav_bytes_to_pcm(out_path.read_bytes())
+        finally:
+            try:
+                out_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def synthesize(self, text: str) -> tuple[np.ndarray, int]:
+        if getattr(self, "engine", "piper") == "zonos3":
+            try:
+                return self._synthesize_zonos_http(text)
+            except Exception as exc:
+                if settings.zonos_cli.is_file() and settings.zonos_model.is_file():
+                    try:
+                        return self._synthesize_zonos_cli(text)
+                    except Exception as cli_exc:
+                        exc = cli_exc
+                if not getattr(self, "_zonos_warned", False):
+                    self._zonos_warned = True
+                    log.warning("ZONOS3-Mini erişilemedi (%s); Piper sesine geçiliyor.", exc)
+        return self._synthesize_piper(text)
+
+    def open_stream(
+        self,
+        on_level: Callable[[float], None] | None = None,
+        on_sentence: Callable[[str], None] | None = None,
+    ) -> SpeechStream:
+        return SpeechStream(self, on_level=on_level, on_sentence=on_sentence)
 
     def say(self, text: str, on_level=None) -> None:
         """Metni cümle cümle seslendirir; stop() ile kesilebilir. on_level(0..1) HUD animasyonu içindir."""

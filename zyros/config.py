@@ -42,12 +42,23 @@ class Settings:
     llama_server: Path = Path(_env("ZYROS_LLAMA_SERVER", r"E:\QairaData\bin\llama.cpp\llama-server.exe"))
     llama_model: Path = Path(_env("ZYROS_LLAMA_MODEL", r"E:\QairaData\models\gemma-4-E4B-it-Q4_K_M.gguf"))
     llama_ctx: int = int(_env("ZYROS_LLAMA_CTX", "16384"))
+    llama_batch: int = int(_env("ZYROS_LLAMA_BATCH", "1024"))
+    llama_ubatch: int = int(_env("ZYROS_LLAMA_UBATCH", "256"))
+    llama_kv_type: str = _env("ZYROS_LLAMA_KV_TYPE", "auto")
+    llama_threads: int = int(_env("ZYROS_LLAMA_THREADS", "0"))
+    llama_cpu_moe: int = int(_env("ZYROS_LLAMA_CPU_MOE", "0"))
     # Ayarlar panelinde listelenecek GGUF modellerinin arandığı klasörler (";" ile ayrılır).
     model_dirs: tuple[Path, ...] = field(default_factory=lambda: tuple(
         Path(p) for p in _env("ZYROS_MODEL_DIRS", r"E:\QairaData\models;E:\QairaData\EXMODELS").split(";") if p.strip()))
     asr_dir: Path = Path(_env("ZYROS_ASR_DIR", r"E:\QairaData\models\speech-chat\asr"))
+    tts_engine: str = _env("ZYROS_TTS_ENGINE", "piper")
+    tts_dir: Path = Path(_env("ZYROS_TTS_DIR", r"E:\QairaData\models\speech-chat\tts"))
     tts_voice: Path = Path(_env("ZYROS_TTS_VOICE", r"E:\QairaData\models\speech-chat\tts\fahrettin\tr_TR-fahrettin-medium.onnx"))
     tts_length_scale: float = float(_env("ZYROS_TTS_LENGTH_SCALE", "1.05"))
+    zonos_url: str = _env("ZYROS_ZONOS_URL", "http://127.0.0.1:1919")
+    zonos_cli: Path = Path(_env("ZYROS_ZONOS_CLI", r"E:\QairaData\bin\zonos3\zonos3-cli.exe"))
+    zonos_model: Path = Path(_env("ZYROS_ZONOS_MODEL", r"E:\QairaData\models\speech-chat\zonos3\backbone-ptq.gguf"))
+    zonos_ref_audio: str = _env("ZYROS_ZONOS_REF_AUDIO", "")
     data_dir: Path = Path(_env("ZYROS_DATA_DIR", str(ROOT / "data")))
     skills_dir: Path = Path(_env("ZYROS_SKILLS_DIR", str(ROOT / "skills")))
     wake_words: tuple[str, ...] = field(default_factory=lambda: tuple(

@@ -465,6 +465,10 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   background: rgba(200, 155, 60, .14); border: 1px solid var(--primary-container);
 }
 #gemini-fields, #local-fields { display: flex; flex-direction: column; gap: var(--g-sm); }
+.tts-fields {
+  display: flex; flex-direction: column; gap: var(--g-sm);
+  padding-top: var(--g-sm); border-top: 1px solid var(--outline-variant);
+}
 select.input { appearance: auto; cursor: pointer; height: 40px; }
 select.input option { background: var(--surface-mid); color: var(--on-surface); }
 
