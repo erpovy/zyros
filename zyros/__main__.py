@@ -72,6 +72,9 @@ class HudApi:
         if self._zyros and self._zyros.brain:
             self._zyros.submit(str(text)[:4000])
 
+    def cancel_queued(self, index: int = -1) -> list[str]:
+        return self._zyros.cancel_queued(int(index)) if self._zyros else []
+
     def confirm(self, approved: bool) -> None:
         if self._zyros:
             self._zyros.answer_confirmation(bool(approved))
@@ -90,6 +93,11 @@ class HudApi:
         if not self._zyros:
             return "Zyros henüz hazır değil."
         return self._zyros.set_tts(str(engine or "piper"), str(voice_path or "")[:1024])
+
+    def set_asr(self, model_dir: str = "", mic_device: str = "") -> str:
+        if not self._zyros:
+            return "Zyros henüz hazır değil."
+        return self._zyros.set_asr(str(model_dir or "")[:1024], str(mic_device or "")[:256])
 
     def pick_model(self) -> str:
         """Windows dosya seçme penceresiyle bir .gguf model seçtirir."""

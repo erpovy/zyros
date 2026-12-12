@@ -14,7 +14,7 @@ import time
 import unicodedata
 import wave
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import httpx
 import numpy as np
@@ -88,19 +88,186 @@ def _wav_bytes_to_pcm(raw: bytes) -> tuple[np.ndarray, int]:
     return data, rate
 
 
+TURKISH_ASR_PROMPT = (
+    "Zyros, bilgisayar asistanı. Türkçe komutlar: Spotify, YouTube, Chrome, "
+    "VS Code, WhatsApp, Discord, ayarlar, ekranı oku, hava durumu, hatırlatıcı, "
+    "saat kaç, dosya aç, ses aç, kapat."
+)
+_HALLUCINATION_EXACT = {
+    "altyazi m k", "altyazi", "izlediginiz icin tesekkurler",
+    "abone olmayi unutmayin", "devam edecek", "muzik",
+}
+_ASR_ORDER = ("large-v3-turbo", "large", "medium", "small", "base", "tiny")
+
+
+def _asr_label(path: Path) -> str:
+    text = f"{path.parent.name}/{path.name}".lower()
+    for tag in _ASR_ORDER:
+        if tag in text:
+            return f"Whisper {tag}"
+    bin_path = path / "model.bin"
+    try:
+        mb = bin_path.stat().st_size / 1_000_000
+    except OSError:
+        return f"Whisper ({path.name})"
+    if mb >= 700:
+        return "Whisper medium/large"
+    if mb >= 350:
+        return "Whisper small"
+    return f"Whisper ({path.name})"
+
+
+def _asr_priority(path: Path) -> tuple[int, str]:
+    text = f"{path.parent.name}/{path.name}".lower()
+    for idx, tag in enumerate(_ASR_ORDER):
+        if tag in text:
+            return (idx, str(path).lower())
+    return (len(_ASR_ORDER), str(path).lower())
+
+
+def find_asr_models(asr_dir: Path | None = None) -> list[dict[str, str]]:
+    """Kullanılabilir yerel Whisper modellerini bulur; büyük/turbo profilleri öne alır."""
+    base = asr_dir or settings.asr_dir
+    raw: list[Path] = []
+    profiles_dir = base.parent / "asr-profiles"
+    if profiles_dir.is_dir():
+        for sub in sorted(profiles_dir.iterdir()):
+            if not sub.is_dir():
+                continue
+            for cand in (sub / "asr", sub):
+                if (cand / "model.bin").is_file():
+                    raw.append(cand)
+                    break
+    if (base / "model.bin").is_file():
+        raw.append(base)
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for cand in raw:
+        key = str(cand.resolve()).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(cand)
+    unique.sort(key=_asr_priority)
+    return [{"name": _asr_label(p), "path": str(p)} for p in unique]
+
+
+def current_asr_model(asr_dir: Path | None = None) -> Path:
+    chosen = prefs.load().get("asr_model")
+    if chosen and (Path(chosen) / "model.bin").is_file():
+        return Path(chosen)
+    models = find_asr_models(asr_dir)
+    if models:
+        return Path(models[0]["path"])
+    return asr_dir or settings.asr_dir
+
+
+def choose_asr_device() -> tuple[str, str]:
+    pref = settings.asr_device.strip().lower()
+    if pref == "cpu":
+        return ("cpu", "int8")
+    if pref == "cuda":
+        return ("cuda", "int8_float16")
+    try:
+        import ctranslate2
+        from zyros import telemetry
+        if ctranslate2.get_cuda_device_count() > 0:
+            info = telemetry.gpu()
+            if info and (info["total_gb"] - info["used_gb"]) >= 2.5:
+                return ("cuda", "int8_float16")
+    except Exception:
+        pass
+    return ("cpu", "int8")
+
+
+def prepare_audio(samples: np.ndarray) -> np.ndarray:
+    """DC kaymasını temizler, ses düzeyini dengeler ve son hece için kısa sessizlik ekler."""
+    x = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if x.size == 0:
+        return x
+    x = x - float(np.mean(x))
+    peak = float(np.max(np.abs(x)))
+    if peak > 1e-4:
+        if peak < 0.85:
+            x = np.clip(x * min(8.0, 0.85 / peak), -1.0, 1.0)
+        elif peak > 0.98:
+            x = np.clip(x * (0.85 / peak), -1.0, 1.0)
+    pad = np.zeros(int(RATE * 0.15), dtype=np.float32)
+    return np.concatenate([x, pad])
+
+
+def _is_hallucination(seg: Any, text: str) -> bool:
+    from zyros.voice.wake import normalize
+    norm = normalize(text)
+    if not norm:
+        return True
+    no_speech = float(getattr(seg, "no_speech_prob", 0.0) or 0.0)
+    avg_lp = float(getattr(seg, "avg_logprob", 0.0) or 0.0)
+    comp = float(getattr(seg, "compression_ratio", 0.0) or 0.0)
+    if no_speech > 0.65:
+        return True
+    if avg_lp < -1.15 and no_speech > 0.35:
+        return True
+    if comp > 2.4:
+        return True
+    if norm in _HALLUCINATION_EXACT:
+        return True
+    if norm == "tesekkur ederim" and no_speech > 0.45:
+        return True
+    return False
+
+
 class Recognizer:
-    def __init__(self) -> None:
+    def __init__(self, model_dir: Path | None = None) -> None:
+        self._lock = threading.Lock()
+        self.model_dir = model_dir or current_asr_model()
+        self.device = "cpu"
+        self.model = self._load_model(self.model_dir)
+
+    @property
+    def label(self) -> str:
+        return _asr_label(self.model_dir)
+
+    def _load_model(self, path: Path):
         from faster_whisper import WhisperModel
-        self.model = WhisperModel(str(settings.asr_dir), device="cpu", compute_type="int8",
-                                  cpu_threads=min(6, os.cpu_count() or 2), local_files_only=True)
+        dev, comp = choose_asr_device()
+        threads = min(8, os.cpu_count() or 4)
+        try:
+            model = WhisperModel(str(path), device=dev, compute_type=comp,
+                                 cpu_threads=threads, local_files_only=True)
+            self.device = dev
+            return model
+        except Exception:
+            if dev == "cpu":
+                raise
+            log.warning("ASR CUDA yüklemesi başarısız, CPU int8 kullanılıyor.", exc_info=True)
+            self.device = "cpu"
+            return WhisperModel(str(path), device="cpu", compute_type="int8",
+                                cpu_threads=threads, local_files_only=True)
+
+    def reload(self, model_dir: Path) -> str:
+        new_model = self._load_model(model_dir)
+        with self._lock:
+            self.model = new_model
+            self.model_dir = model_dir
+        return self.label
 
     def transcribe(self, samples: np.ndarray) -> str:
-        segments, _ = self.model.transcribe(
-            samples, language="tr", beam_size=5, vad_filter=True, condition_on_previous_text=False,
-            vad_parameters={"min_silence_duration_ms": 500},
-            initial_prompt="Zyros, bilgisayar asistanı. Günlük Türkçe konuşma.",
-        )
-        return " ".join(s.text.strip() for s in segments if s.text.strip()).strip()
+        audio = prepare_audio(samples)
+        if audio.size == 0:
+            return ""
+        with self._lock:
+            segments, _ = self.model.transcribe(
+                audio, language="tr", beam_size=5, vad_filter=False,
+                condition_on_previous_text=False, temperature=0.0,
+                no_speech_threshold=0.6, log_prob_threshold=-1.0,
+                compression_ratio_threshold=2.4, initial_prompt=TURKISH_ASR_PROMPT,
+            )
+            parts: list[str] = []
+            for seg in segments:
+                txt = seg.text.strip()
+                if txt and not _is_hallucination(seg, txt):
+                    parts.append(txt)
+        return " ".join(parts).strip()
 
 
 def sentences(text: str) -> list[str]:

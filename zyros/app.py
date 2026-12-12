@@ -1,6 +1,7 @@
 """Zyros orkestratörü: ses, beyin, araçlar, hafıza, yetenekler ve HUD'u birbirine bağlar."""
 from __future__ import annotations
 
+import collections
 import logging
 import threading
 import time
@@ -20,6 +21,7 @@ from zyros.voice.wake import is_yes, normalize, split_wake
 log = logging.getLogger(__name__)
 
 AWAKE_SECONDS = 10          # uyandıktan / yanıttan sonra uyandırma kelimesiz dinleme süresi
+MAX_QUEUE = 16
 CONFIRM_TIMEOUT = 45
 TELEMETRY_SECONDS = 2
 STOP_WORDS = {"dur", "sus", "yeter", "kes", "tamam dur", "sessiz ol"}
@@ -69,6 +71,8 @@ class Zyros:
         self.brain_choice = ""
         self.awake_until = 0.0
         self.busy = threading.Lock()
+        self._queue_lock = threading.Lock()
+        self._queue: collections.deque[str] = collections.deque(maxlen=MAX_QUEUE)
         self._confirm_event = threading.Event()
         self._confirm_result = False
         self._confirm_pending = False
@@ -113,7 +117,9 @@ class Zyros:
             self.speaker = Speaker()
             self.ui("tts_label", {"label": self.speaker.label})
             self.listener = Listener(self.on_heard, lambda v: self.ui("mic", {"level": v}),
-                                     lambda: self.mic_paused or self.speaker.speaking.is_set())
+                                     lambda: self.mic_paused or self.speaker.speaking.is_set(),
+                                     on_event=lambda payload: self.ui("dictation", payload))
+            self.ui("asr_label", {"label": self.listener.recognizer.label})
             self.listener.start()
             self._bind_hotkey()
         threading.Thread(target=self._idle_ticker, name="ticker", daemon=True).start()
@@ -199,8 +205,7 @@ class Zyros:
         if spoke:
             self.state("speaking")
             self.speaker.say(text, on_level=lambda v: self.ui("voice", {"level": v}))
-            self.awake_until = time.monotonic() + AWAKE_SECONDS
-        self.state("listening" if spoke else "idle")
+        self.state("idle")
 
     def wake(self) -> None:
         if self.speaker and self.speaker.speaking.is_set():
@@ -217,18 +222,22 @@ class Zyros:
             if answer is not None:
                 self.ui("heard", {"text": text})
                 self.answer_confirmation(answer)
+            else:
+                self.ui("dictation", {"phase": "idle"})
             return
         woke, rest = split_wake(text, settings.wake_words)
         awake = time.monotonic() < self.awake_until
         if not woke and not awake:
+            self.ui("dictation", {"phase": "idle"})
             return  # uyandırma kelimesi yok, Zyros'a söylenmemiş
         command = rest if woke else text
         self.ui("heard", {"text": text})
         if not command:
-            self.wake()
             if self.speaker:
                 self.speaker.say("Efendim?")
+            self.wake()
             return
+        self.awake_until = 0.0
         self.submit(command)
 
     @staticmethod
@@ -236,34 +245,48 @@ class Zyros:
         norm = normalize(command)
         return any(p in norm for p in RESET_PHRASES) and len(norm.split()) <= 3
 
-    def _run_reset(self) -> None:
-        try:
-            if self.brain:
-                self.brain.reset()
-            self.say("Yeni bir sayfa açtım.")
-        finally:
-            self.busy.release()
+    def cancel_queued(self, index: int = -1) -> list[str]:
+        lock = getattr(self, "_queue_lock", None)
+        if lock is None:
+            return []
+        with lock:
+            if index < 0:
+                self._queue.clear()
+            elif 0 <= index < len(self._queue):
+                items = list(self._queue)
+                del items[index]
+                self._queue = collections.deque(items, maxlen=MAX_QUEUE)
+            snapshot = list(self._queue)
+        self.ui("queue", {"items": snapshot})
+        return snapshot
 
     def submit(self, command: str) -> None:
-        """Sesli veya yazılı komutu arka planda çalıştırır."""
-        if not self.brain:
+        """Sesli veya yazılı komutu arka planda çalıştırır; görev sürerken gelirse sıraya alır."""
+        command = command.strip()
+        if not command or not self.brain:
             return
         norm = normalize(command)
         if norm in STOP_WORDS:
             if self.speaker:
                 self.speaker.stop()
             return
-        if self.is_reset(command):
-            if not self.busy.acquire(blocking=False):
-                self.ui("log", {"text": "Görev sürerken sıfırlanamaz."})
-                return
-            threading.Thread(target=self._run_reset, name="reset", daemon=True).start()
-            return
-        if not self.busy.acquire(blocking=False):
-            self.ui("log", {"text": "Önceki görev sürüyor; bitince tekrar söyle."})
-            return
-        self.awake_until = 0.0
-        threading.Thread(target=self._run, args=(command,), name="task", daemon=True).start()
+        with self._queue_lock:
+            if self.busy.acquire(blocking=False):
+                self.awake_until = 0.0
+                started = True
+                snapshot: list[str] = []
+            else:
+                started = False
+                if self.is_reset(command):
+                    self._queue.clear()
+                    self._queue.append(command)
+                elif len(self._queue) < MAX_QUEUE:
+                    self._queue.append(command)
+                snapshot = list(self._queue)
+        if started:
+            threading.Thread(target=self._run, args=(command,), name="task", daemon=True).start()
+        else:
+            self.ui("queue", {"items": snapshot})
 
     def set_mode(self, mode: str) -> str:
         if mode in MODES:
@@ -282,6 +305,41 @@ class Zyros:
         return command
 
     def _run(self, command: str) -> None:
+        current: str | None = command
+        stopped = getattr(self, "_stopped", None)
+        try:
+            while current is not None and not (stopped and stopped.is_set()):
+                if self.is_reset(current):
+                    if self.brain:
+                        self.brain.reset()
+                    self.say("Yeni bir sayfa açtım.")
+                else:
+                    self._execute_one(current)
+                lock = getattr(self, "_queue_lock", None)
+                if lock is None:
+                    current = None
+                    self.busy.release()
+                    break
+                with lock:
+                    if self._queue and not (stopped and stopped.is_set()):
+                        current = self._queue.popleft()
+                        snapshot = list(self._queue)
+                    else:
+                        current = None
+                        snapshot = []
+                        self.busy.release()
+                self.ui("queue", {"items": snapshot})
+        except BaseException:
+            lock = getattr(self, "_queue_lock", None)
+            if lock is not None:
+                with lock:
+                    if self.busy.locked():
+                        self.busy.release()
+            elif self.busy.locked():
+                self.busy.release()
+            raise
+
+    def _execute_one(self, command: str) -> None:
         speech_stream = None
         try:
             self.memory.log("user", command)
@@ -325,8 +383,7 @@ class Zyros:
                 if spoke_any:
                     self.ui("reply", {"text": reply, "streamed": True})
                     self.memory.log("zyros", reply)
-                    self.awake_until = time.monotonic() + AWAKE_SECONDS
-                    self.state("listening")
+                    self.state("idle")
                     return
             self.say(reply)
         except Exception as exc:
@@ -339,7 +396,6 @@ class Zyros:
             self.say(f"Bir sorun çıktı: {type(exc).__name__}.")
         finally:
             self.input_lock.release()
-            self.busy.release()
 
     # --- ekranı görme -----------------------------------------------------------
 
@@ -488,12 +544,59 @@ class Zyros:
             return "ZONOS3-Mini seçildi (sunucu kapalıyken otomatik Piper yedeklemesi çalışır)."
         return f"Ses: {spk.label if spk else eng}"
 
+    def asr_info(self) -> dict[str, Any]:
+        from zyros.voice.listener import current_mic_device, list_input_devices
+        from zyros.voice.speech import current_asr_model, find_asr_models
+        lst = getattr(self, "listener", None)
+        return {
+            "model": str(current_asr_model()),
+            "models": find_asr_models(),
+            "mic": current_mic_device(),
+            "mics": list_input_devices(),
+            "label": lst.recognizer.label if lst else "Kapalı",
+            "device": lst.recognizer.device if lst else "cpu",
+        }
+
+    def set_asr(self, model_dir: str = "", mic_device: str = "") -> str:
+        from zyros.voice.listener import current_mic_device
+        from zyros.voice.speech import current_asr_model
+        md_str = model_dir.strip()
+        mp = Path(md_str) if md_str else None
+        if mp and not (mp / "model.bin").is_file():
+            return "Ses tanıma modeli bulunamadı (model.bin eksik)."
+        old_model = current_asr_model()
+        old_mic = current_mic_device()
+        model_changed = bool(mp and mp.resolve() != old_model.resolve())
+        mic_norm = mic_device.strip()
+        mic_changed = mic_norm != old_mic
+        if not model_changed and not mic_changed:
+            return ""
+        save_kw: dict[str, Any] = {}
+        if model_changed and mp:
+            save_kw["asr_model"] = str(mp)
+        if mic_changed:
+            save_kw["mic_device"] = mic_norm
+        prefs.save(**save_kw)
+        notes: list[str] = []
+        lst = getattr(self, "listener", None)
+        if model_changed and mp and lst:
+            label = lst.reload_model(mp)
+            self.ui("asr_label", {"label": label})
+            notes.append(f"ASR: {label}")
+        elif model_changed and mp:
+            notes.append(f"ASR seçildi: {mp.name}")
+        if mic_changed:
+            if lst:
+                lst.set_device(mic_norm)
+            notes.append(f"Mikrofon: {mic_norm or 'Varsayılan'}")
+        return " · ".join(notes)
+
     def brain_info(self) -> dict[str, Any]:
         from zyros.brain.gemini import has_key
         from zyros.brain.local import current_model, find_models
         return {"choice": self.brain_choice, "gemini_key": has_key(),
                 "local_model": str(current_model()), "models": find_models(),
-                "tts": self.tts_info()}
+                "tts": self.tts_info(), "asr": self.asr_info()}
 
     # --- onay --------------------------------------------------------------
 
@@ -525,6 +628,10 @@ class Zyros:
             if stopped.is_set():
                 return
             stopped.set()
+        q_lock = getattr(self, "_queue_lock", None)
+        if q_lock is not None:
+            with q_lock:
+                self._queue.clear()
         if getattr(self, "input_lock", None):
             self.input_lock.release()
         if getattr(self, "_confirm_pending", False):

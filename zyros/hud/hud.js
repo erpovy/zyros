@@ -91,6 +91,12 @@
   ]);
   const orb = window.SpeakingOrbEngine ? new window.SpeakingOrbEngine($("voice-core")) : null;
   orb?.mount();
+  const dune = window.DictationDuneEngine && $("dune-box")
+    ? new window.DictationDuneEngine($("dune-box"), {
+        onStop: () => api("set_mic_paused", true),
+        onStart: () => api("wake"),
+      })
+    : null;
 
   let state = "booting";
   let mode = "approval";
@@ -106,6 +112,7 @@
   let currentTurnTools = [];
   let streamLi = null;
   let streamText = "";
+  let activeTrace = null;
   let memoryCache = [];
   let cmdHistory = [];
   let histIndex = -1;
@@ -406,6 +413,271 @@
     updateCounter();
   }
 
+  // --- Satır İçi AI Düşünme & Araç Ağacı (@jahed stili) -----------------------
+  function toolMeta(name, args) {
+    const a = args && typeof args === "object" ? args : {};
+    const pick = a.path || a.command || a.query || a.city || a.url || a.title || a.target || a.text || a.action || a.name || "";
+    const chip = pick ? short(String(pick), 48) : (Object.keys(a).length ? short(a, 44) : "");
+    if (name === "read_file" || name === "skill_pdf_oku_ozetle") return { verb: "Oku", chip, iconId: "i-file", kind: "read" };
+    if (name === "write_file" || name === "move_path" || name === "delete_path") return { verb: "Düzenle", chip, iconId: "i-file", kind: "write" };
+    if (name === "run_powershell" || name === "run_python" || name === "install_package") return { verb: "Çalıştır", chip, iconId: "i-terminal", kind: "cmd" };
+    if (name === "web_search" || name === "fetch_page" || name === "list_dir" || name === "skill_hizli_dosya_bul" || name === "skill_hava_durumu" || name === "skill_doviz_altin") {
+      return { verb: "Ara", chip: chip || toolLabel(name), iconId: "i-search", kind: "search" };
+    }
+    if (name === "look_at_screen" || name === "read_screen_text" || name === "list_screen_elements" || name === "locate_on_screen") {
+      return { verb: "Ekran", chip: chip || toolLabel(name), iconId: "i-eye", kind: "vision" };
+    }
+    if (name?.startsWith("skill_")) return { verb: toolLabel(name).replace(/^Yetenek:\s*/, ""), chip, iconId: "i-sparkle", kind: "other" };
+    return { verb: toolLabel(name), chip, iconId: "i-terminal", kind: "other" };
+  }
+
+  function makeRailSvg(isFirst) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "trace-rail");
+    svg.setAttribute("width", "28");
+    svg.setAttribute("height", "32");
+    svg.setAttribute("viewBox", "0 0 28 32");
+    svg.setAttribute("aria-hidden", "true");
+    const v = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    v.setAttribute("x1", "12.5");
+    v.setAttribute("y1", isFirst ? "-8" : "0");
+    v.setAttribute("x2", "12.5");
+    v.setAttribute("y2", "10");
+    v.setAttribute("stroke", "currentColor");
+    v.setAttribute("stroke-width", "1");
+    const curve = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    curve.setAttribute("d", "M12.5 10 Q12.5 16 18.5 16 H28");
+    curve.setAttribute("fill", "none");
+    curve.setAttribute("stroke", "currentColor");
+    curve.setAttribute("stroke-width", "1");
+    svg.append(v, curve);
+    return svg;
+  }
+
+  function createTraceGroup() {
+    const li = el("li", "trace-group");
+    const head = el("button", "trace-head");
+    head.type = "button";
+    head.setAttribute("aria-expanded", "true");
+    const chevWrap = el("span", "trace-chev-wrap");
+    chevWrap.append(icon("i-chevron", "trace-chev"));
+    const labelEl = el("span", "trace-label shimmer", "Düşünüyor…");
+    head.append(chevWrap, labelEl);
+
+    const acc = el("div", "trace-accordion");
+    const inner = el("div", "trace-inner");
+    acc.append(inner);
+    li.append(head, acc);
+
+    let collapsed = false;
+    head.onclick = () => {
+      collapsed = !collapsed;
+      li.classList.toggle("collapsed", collapsed);
+      head.setAttribute("aria-expanded", String(!collapsed));
+    };
+
+    const startedAt = performance.now();
+    let mounted = false;
+    let settled = false;
+    let thoughtRow = null;
+    let thoughtBody = null;
+    let thoughtDurEl = null;
+    let thoughtIcoEl = null;
+    let thoughtTimer = null;
+    let thoughtStartedAt = 0;
+    let thoughtRaw = "";
+    let rowCount = 0;
+    const counts = { cmd: 0, read: 0, write: 0, search: 0, vision: 0, other: 0 };
+    const toolRows = [];
+
+    function ensureMounted() {
+      if (mounted) return;
+      mounted = true;
+      const near = isNearBottom();
+      $("log").append(li);
+      while ($("log").children.length > 200) $("log").firstChild.remove();
+      if (near) scrollToBottom(true);
+    }
+
+    function updateSummary(activeVerb) {
+      const parts = [];
+      if (counts.cmd) parts.push(`${counts.cmd} komut`);
+      if (counts.read) parts.push(`${counts.read} okuma`);
+      if (counts.write) parts.push(`${counts.write} düzenleme`);
+      if (counts.search) parts.push(`${counts.search} arama`);
+      if (counts.vision) parts.push(`${counts.vision} ekran`);
+      if (counts.other) parts.push(`${counts.other} işlem`);
+      if (!settled) {
+        labelEl.classList.add("shimmer");
+        labelEl.textContent = activeVerb || (parts.length ? parts.join(" · ") : "Düşünüyor…");
+        return;
+      }
+      labelEl.classList.remove("shimmer");
+      const totalS = ((performance.now() - startedAt) / 1000).toFixed(1);
+      labelEl.textContent = (parts.length ? parts.join(" · ") : "Düşünüldü") + ` · ${totalS}s`;
+    }
+
+    function appendRow(delayMs) {
+      ensureMounted();
+      const row = el("div", "trace-row");
+      row.style.animationDelay = `${Math.min(delayMs, 300)}ms`;
+      row.append(makeRailSvg(rowCount === 0), el("span", "trace-rail-down"));
+      rowCount += 1;
+      inner.append(row);
+      return row;
+    }
+
+    function finishThinking() {
+      if (thoughtTimer) {
+        clearInterval(thoughtTimer);
+        thoughtTimer = null;
+      }
+      if (!thoughtRow || thoughtRow.dataset.done === "1") return;
+      thoughtRow.dataset.done = "1";
+      if (thoughtStartedAt && thoughtDurEl) {
+        thoughtDurEl.textContent = `${((performance.now() - thoughtStartedAt) / 1000).toFixed(1)}s`;
+      }
+      thoughtIcoEl?.replaceChildren(icon("i-brain"));
+      thoughtRow.classList.remove("open");
+    }
+
+    function appendThinking(delta) {
+      if (!delta) return;
+      ensureMounted();
+      if (!thoughtRow) {
+        thoughtStartedAt = performance.now();
+        thoughtRow = appendRow(40);
+        thoughtRow.classList.add("open");
+        thoughtIcoEl = el("span", "trace-ico");
+        thoughtIcoEl.append(el("span", "trace-spin"));
+
+        const btn = el("button", "trace-row-btn");
+        btn.type = "button";
+        const verb = el("span", "trace-verb", "Düşünme süreci");
+        thoughtDurEl = el("span", "trace-dur", "0.0s");
+        btn.append(verb, thoughtDurEl, icon("i-chevron", "trace-row-chev"));
+        btn.onclick = () => thoughtRow.classList.toggle("open");
+
+        const sub = el("div", "trace-sub-accordion");
+        const subIn = el("div", "trace-sub-inner");
+        thoughtBody = el("div", "trace-thought-box");
+        subIn.append(thoughtBody);
+        sub.append(subIn);
+        thoughtRow.append(thoughtIcoEl, btn, sub);
+
+        thoughtTimer = setInterval(() => {
+          if (thoughtDurEl && thoughtRow?.dataset.done !== "1") {
+            thoughtDurEl.textContent = `${((performance.now() - thoughtStartedAt) / 1000).toFixed(1)}s`;
+          }
+        }, 100);
+      }
+
+      const near = isNearBottom();
+      thoughtRaw += delta;
+      const paras = thoughtRaw.trim().split(/\n+/).filter(Boolean).slice(-12);
+      thoughtBody.replaceChildren();
+      for (const ln of paras) {
+        const p = el("p");
+        appendInline(p, ln);
+        thoughtBody.append(p);
+      }
+      thoughtBody.scrollTop = thoughtBody.scrollHeight;
+      if (near) scrollToBottom(true);
+    }
+
+    function addTool(name, args) {
+      finishThinking();
+      ensureMounted();
+      const meta = toolMeta(name, args);
+      counts[meta.kind] = (counts[meta.kind] || 0) + 1;
+      const row = appendRow(toolRows.length * 65 + 60);
+      const ico = el("span", "trace-ico");
+      ico.append(el("span", "trace-spin"));
+
+      const btn = el("button", "trace-row-btn");
+      btn.type = "button";
+      const verb = el("span", "trace-verb", meta.verb);
+      btn.append(verb);
+      let chipEl = null;
+      if (meta.chip) {
+        chipEl = el("span", "trace-chip", meta.chip);
+        btn.append(chipEl);
+      }
+      const durEl = el("span", "trace-dur");
+      const pillEl = el("span", "trace-pill");
+      pillEl.hidden = true;
+      btn.append(durEl, pillEl, icon("i-chevron", "trace-row-chev"));
+      btn.onclick = () => row.classList.toggle("open");
+
+      const sub = el("div", "trace-sub-accordion");
+      const subIn = el("div", "trace-sub-inner");
+      const card = el("div", "trace-payload");
+      const pHead = el("div", "trace-payload-head");
+      pHead.append(el("span", "trace-payload-cmd", `${name}${meta.chip ? " · " + meta.chip : ""}`));
+      const cp = el("button", "copy-btn");
+      cp.type = "button";
+      cp.append(icon("i-copy", "ic-sm"), el("span", null, "Kopyala"));
+      const pre = el("pre", null, "Argümanlar:\n" + JSON.stringify(args ?? {}, null, 2) + "\n\nÇalıştırılıyor…");
+      cp.onclick = () => copyText(pre.textContent || "");
+      pHead.append(cp);
+      card.append(pHead, pre);
+      subIn.append(card);
+      sub.append(subIn);
+
+      row.append(ico, btn, sub);
+      toolRows.push({ row, ico, durEl, pillEl, pre, meta, args, startedAt: performance.now(), done: false });
+      updateSummary(`${meta.verb}${meta.chip ? ": " + short(meta.chip, 28) : ""}…`);
+      if (isNearBottom()) scrollToBottom(true);
+    }
+
+    function finishTool(result) {
+      const entry = toolRows.find((t) => !t.done);
+      if (!entry) return;
+      entry.done = true;
+      const r = String(result || "");
+      const failed = r.startsWith("HATA") || r.includes("ONAYLAMADI") || r.startsWith("TEST BAŞARISIZ");
+      const ms = Math.max(0, Math.round(performance.now() - entry.startedAt));
+      entry.durEl.textContent = ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+      entry.ico.replaceChildren(icon(failed ? "i-error" : entry.meta.iconId));
+      entry.pillEl.hidden = false;
+      entry.pillEl.className = "trace-pill " + (failed ? "err" : "ok");
+      entry.pillEl.textContent = r.includes("ONAYLAMADI") ? "reddedildi" : failed ? "hata" : "tamam";
+      entry.pre.textContent = "Argümanlar:\n" + JSON.stringify(entry.args ?? {}, null, 2) + "\n\nSonuç:\n" + r;
+      updateSummary();
+    }
+
+    function settle(removeIfEmpty = false) {
+      finishThinking();
+      settled = true;
+      if (removeIfEmpty && rowCount === 0) {
+        if (li.isConnected) li.remove();
+        return;
+      }
+      if (!mounted) return;
+      updateSummary();
+      collapsed = true;
+      li.classList.add("collapsed");
+      head.setAttribute("aria-expanded", "false");
+    }
+
+    function dispose() {
+      if (thoughtTimer) {
+        clearInterval(thoughtTimer);
+        thoughtTimer = null;
+      }
+    }
+
+    return {
+      ensureMounted,
+      appendThinking,
+      finishThinking,
+      addTool,
+      finishTool,
+      settle,
+      dispose,
+    };
+  }
+
   // --- Hafıza & Yetenekler --------------------------------------------------
   function renderMemoryList(items) {
     memoryCache = items || [];
@@ -527,10 +799,35 @@
     $("tts-icon").setAttribute("href", ttsMuted || !voiceEnabled ? "#i-volume-off" : "#i-volume");
   }
 
+  function renderQueue(items) {
+    const list = items || [];
+    if (!list.length) {
+      $("queue-bar").hidden = true;
+      $("queue-list").replaceChildren();
+      return;
+    }
+    $("queue-count").textContent = `Sırada (${list.length})`;
+    $("queue-list").replaceChildren();
+    list.forEach((text, idx) => {
+      const li = el("li", "queue-item");
+      const span = el("span", "queue-text", `${idx + 1}. ${text}`);
+      span.title = text;
+      const rm = el("button", "queue-rm", "×");
+      rm.type = "button";
+      rm.setAttribute("aria-label", "Sıradan çıkar");
+      rm.onclick = () => api("cancel_queued", idx);
+      li.append(span, rm);
+      $("queue-list").append(li);
+    });
+    $("queue-bar").hidden = false;
+  }
+  $("queue-clear").onclick = () => api("cancel_queued", -1);
+
   function renderActionBtn() {
     const speaking = state === "speaking";
-    $("action-btn").classList.toggle("speaking", speaking);
-    $("action-icon").setAttribute("href", speaking ? "#i-stop" : "#i-send");
+    const sendMode = !speaking || !!$("text").value.trim();
+    $("action-btn").classList.toggle("speaking", !sendMode);
+    $("action-icon").setAttribute("href", sendMode ? "#i-send" : "#i-stop");
     $("stop-icon").setAttribute("href", speaking ? "#i-stop" : "#i-pause");
   }
 
@@ -573,6 +870,16 @@
         orb?.clearCaption();
       }
       syncOrbState(d.state, prev);
+      if (d.state === "thinking") {
+        if (!activeTrace) activeTrace = createTraceGroup();
+        activeTrace.ensureMounted();
+      } else if (d.state === "idle" || d.state === "listening" || d.state === "confirm") {
+        if (activeTrace) {
+          activeTrace.settle(true);
+          activeTrace = null;
+        }
+      }
+      if (d.state === "speaking" && dune?.isListening()) dune.cancel(true);
       $("thinking-bar").hidden = d.state !== "thinking";
       if (d.state === "thinking") $("thinking-text").textContent = d.text || "Düşünüyorum…";
       renderActionBtn();
@@ -612,16 +919,35 @@
       currentTurnTools = [];
       streamLi = null;
       streamText = "";
+      if (activeTrace) {
+        activeTrace.settle(true);
+        activeTrace = null;
+      }
       addMessage("user", "Sen", d.text);
       orb?.sayText(d.text, { who: "user" });
     },
     heard: (d) => {
       addSys("🎙 " + d.text, "heard");
       orb?.sayText(d.text, { who: "user" });
+      dune?.reveal(d.text);
+    },
+    dictation: (d) => {
+      if (!dune) return;
+      if (d.phase === "listening") dune.startListening();
+      else if (d.phase === "transcribing") dune.startProcessing();
+      else if (d.phase === "done") dune.reveal(d.text);
+      else dune.cancel();
+    },
+    thinking_delta: (d) => {
+      const piece = d.text || "";
+      if (!piece) return;
+      if (!activeTrace) activeTrace = createTraceGroup();
+      activeTrace.appendThinking(piece);
     },
     reply_delta: (d) => {
       const piece = d.text || "";
       if (!piece) return;
+      activeTrace?.finishThinking();
       streamText += piece;
       const near = isNearBottom();
       if (!streamLi || !streamLi.isConnected) {
@@ -643,6 +969,10 @@
       orb?.sayText(d.text, { who: "ai" });
     },
     reply: (d) => {
+      if (activeTrace) {
+        activeTrace.settle(true);
+        activeTrace = null;
+      }
       const near = isNearBottom();
       const finalLi = buildMessage("reply", "Zyros", d.text, { tools: currentTurnTools.slice() });
       currentTurnTools = [];
@@ -662,23 +992,35 @@
     tool: (d) => {
       streamLi = null;
       streamText = "";
+      if (!activeTrace) activeTrace = createTraceGroup();
+      activeTrace.addTool(d.name, d.args);
       addStep(d.name, d.args);
       if (SEARCH_TOOLS.has(d.name)) orb?.setState("searching");
     },
     tool_result: (d) => {
+      activeTrace?.finishTool(d.result);
       finishStep(d.result);
       if (state === "thinking") orb?.setState("thinking");
       if (d.name === "remember" || d.name === "forget") loadMemory();
       if (d.name === "create_skill" || d.name === "delete_skill") loadSkills();
     },
-    mic: (d) => { mic = d.level || 0; },
+    mic: (d) => {
+      mic = d.level || 0;
+      dune?.setLevel(mic);
+    },
     voice: (d) => { voice = d.level || 0; },
-    mic_state: (d) => { micPaused = !!d.paused; renderMic(); },
+    mic_state: (d) => {
+      micPaused = !!d.paused;
+      renderMic();
+      if (micPaused) dune?.cancel(true);
+    },
     tts_state: (d) => { ttsMuted = !!d.muted; renderTts(); },
     tts_label: (d) => { if (d.label) $("model-tts-name").textContent = d.label; },
+    asr_label: (d) => { if (d.label) $("model-asr-name").textContent = d.label; },
     confirm: (d) => showApproval(d.question),
     confirm_done: (d) => { hideApproval(); addSys(d.approved ? "Onaylandı." : "Onaylanmadı."); },
     telemetry: renderTelemetry,
+    queue: (d) => renderQueue(d.items || []),
     lock: (d) => { $("lock-chip").hidden = !d.locked; },
   };
   window.zyros = { on: (event, data) => (handlers[event] || (() => {}))(data || {}) };
@@ -727,6 +1069,7 @@
 
   $("text").addEventListener("input", () => {
     autoResize();
+    renderActionBtn();
     const val = $("text").value;
     if (val.startsWith("/") && !val.includes("\n")) {
       slashIndex = 0;
@@ -794,6 +1137,10 @@
   $("yes").onclick = () => api("confirm", true);
   $("no").onclick = () => api("confirm", false);
   $("reset").onclick = () => {
+    activeTrace?.dispose();
+    activeTrace = null;
+    streamLi = null;
+    streamText = "";
     $("log").replaceChildren();
     clearSteps();
     orb?.clearCaption();
@@ -887,6 +1234,34 @@
     }
     updateTtsHint(lastTtsInfo);
   }
+  function renderAsrOptions(asr) {
+    const info = asr || {};
+    $("asr-model").replaceChildren();
+    for (const m of info.models || []) {
+      const opt = el("option", null, m.name);
+      opt.value = m.path;
+      if (info.model && m.path.toLowerCase() === info.model.toLowerCase()) opt.selected = true;
+      $("asr-model").append(opt);
+    }
+    if (!$("asr-model").options.length && info.model) {
+      const opt = el("option", null, info.label || "Whisper");
+      opt.value = info.model;
+      opt.selected = true;
+      $("asr-model").append(opt);
+    }
+    $("mic-device").replaceChildren();
+    const defOpt = el("option", null, "Sistem varsayılanı");
+    defOpt.value = "";
+    $("mic-device").append(defOpt);
+    for (const d of info.mics || []) {
+      const opt = el("option", null, `${d.name} (${d.samplerate} Hz)`);
+      opt.value = d.name;
+      if (info.mic && d.name.toLowerCase() === info.mic.toLowerCase()) opt.selected = true;
+      $("mic-device").append(opt);
+    }
+    const devNote = info.device === "cuda" ? "GPU (CUDA)" : "CPU int8";
+    $("asr-hint").textContent = `Etkin cihaz: ${devNote}. NVIDIA Broadcast gürültü azaltması çok yüksekse kısa heceleri kesebilir; doğrudan mikrofonu deneyebilirsin.`;
+  }
   const keyHint = (has) => {
     $("key-hint").textContent = has
       ? "Kayıtlı bir anahtar var. Değiştirmek istersen yenisini yaz, yoksa boş bırak."
@@ -904,6 +1279,7 @@
     keyHint(info.gemini_key);
     renderModels(info);
     renderTtsOptions(info.tts);
+    renderAsrOptions(info.asr);
     $("gemini-key").value = "";
     $("settings-status").textContent = "";
     syncFields();
@@ -924,8 +1300,9 @@
     const choice = selectedBrain();
     const key = $("gemini-key").value.trim();
     const ttsRes = await api("set_tts", $("tts-engine").value, $("tts-voice").value || "");
+    const asrRes = await api("set_asr", $("asr-model").value || "", $("mic-device").value || "");
     if (!choice) {
-      $("settings-status").textContent = ttsRes || "Lütfen bir beyin seç.";
+      $("settings-status").textContent = [ttsRes, asrRes].filter(Boolean).join(" · ") || "Lütfen bir beyin seç.";
       return;
     }
     const model = choice === "local" ? $("local-model").value : "";
@@ -933,12 +1310,13 @@
     $("settings-status").textContent = choice === "local" ? "Ayarlar kaydediliyor (yerel model yüklenebilir)…" : "Kaydediliyor…";
     try {
       const brainRes = (await api("set_brain", choice, key, model)) || "Arayüz bağlantısı yok.";
-      $("settings-status").textContent = ttsRes ? `${brainRes} · ${ttsRes}` : brainRes;
+      $("settings-status").textContent = [brainRes, ttsRes, asrRes].filter(Boolean).join(" · ");
       $("gemini-key").value = "";
       const info = await api("brain_info");
       if (info) {
         keyHint(info.gemini_key);
         if (info.tts) renderTtsOptions(info.tts);
+        if (info.asr) renderAsrOptions(info.asr);
       }
     } catch {
       $("settings-status").textContent = "Kaydedilemedi.";

@@ -5,6 +5,7 @@ import difflib
 import re
 
 _TR_MAP = str.maketrans("çğıöşüâîû", "cgiosuaiu")
+_WAKE_PREFIXES = {"hey", "ey", "alo", "selam", "merhaba", "ya", "ee", "sey", "tamam", "peki"}
 YES = {"evet", "onayla", "onayliyorum", "onaylıyorum", "tamam", "olur", "yap", "devam", "eminim", "kabul"}
 NO = {"hayir", "hayır", "iptal", "vazgec", "vazgeç", "dur", "yapma", "istemiyorum", "olmaz"}
 
@@ -14,16 +15,17 @@ def normalize(text: str) -> str:
     return re.sub(r"[^a-z0-9 ]+", " ", text).strip()
 
 
-def split_wake(text: str, wake_words: tuple[str, ...], threshold: float = 0.72) -> tuple[bool, str]:
-    """Metin uyandırma kelimesi içeriyorsa (True, kalan komut) döndürür.
+def split_wake(text: str, wake_words: tuple[str, ...], threshold: float = 0.80) -> tuple[bool, str]:
+    """Cümle başında uyandırma kelimesi içeriyorsa (True, kalan komut) döndürür.
 
-    Kelime ilk üç sözcük içinde aranır ("hey zyros ..." veya "zyros ...").
-    Whisper adı farklı yazabildiği için benzerlik eşiği kullanılır.
+    Yalnız ilk sözcük veya hitap ön eki ('hey zyros ...') ardından ikinci sözcük denetlenir;
+    sıradan sohbet kelimelerinin yanlış tetiklememesi için 0.80 benzerlik eşiği kullanılır.
     """
     original_words = text.split()
     words = [normalize(w) for w in original_words]
     wakes = [normalize(w) for w in wake_words]
-    for i, word in enumerate(words[:3]):
+    limit = 2 if len(words) > 1 and words[0] in _WAKE_PREFIXES else 1
+    for i, word in enumerate(words[:limit]):
         if not word:
             continue
         base = re.sub(r"(cigim|cim|ya|ye|yi|a|e)$", "", word) or word  # "zyros'a", "zyroscum"

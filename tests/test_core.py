@@ -87,7 +87,13 @@ def test_wake_word(text: str, command: str) -> None:
     assert split_wake(text, WAKE) == (True, command)
 
 
-@pytest.mark.parametrize("text", ["Bugün hava çok güzel", "Yarın toplantı var", "sıradan bir cümle zyros"])
+@pytest.mark.parametrize("text", [
+    "Bugün hava çok güzel",
+    "Yarın toplantı var",
+    "sıradan bir cümle zyros",
+    "sırası gelince bakarız",
+    "bu gün zyros hakkında konuştuk",
+])
 def test_no_wake_word(text: str) -> None:
     assert split_wake(text, WAKE)[0] is False
 
@@ -1361,6 +1367,12 @@ def test_local_brain_stream_call_emits_deltas_and_assembles_tool_calls(monkeypat
             'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"Ankara\\"}"}}]}}]}',
             "data: [DONE]",
         ],
+        [
+            'data: {"choices":[{"delta":{"reasoning_content":"Planlıyorum. "}}]}',
+            'data: {"choices":[{"delta":{"content":"<thi"}}]}',
+            'data: {"choices":[{"delta":{"content":"nk>Detay.</think>Hazır."}}]}',
+            "data: [DONE]",
+        ],
     ]
     call_idx = 0
 
@@ -1387,6 +1399,13 @@ def test_local_brain_stream_call_emits_deltas_and_assembles_tool_calls(monkeypat
 
     msg2 = brain._stream_call(lambda c: None)
     assert json.loads(msg2["tool_calls"][0]["function"]["arguments"]) == {"city": "Ankara"}
+
+    vis = []
+    thk = []
+    msg3 = brain._stream_call(lambda c: vis.append(c), on_thinking=lambda c: thk.append(c))
+    assert "".join(thk) == "Planlıyorum. Detay."
+    assert "".join(vis) == "Hazır."
+    assert msg3["content"] == "Hazır."
 
 
 def test_find_piper_voices_discovers_onnx_files(tmp_path):
@@ -1443,3 +1462,145 @@ def test_speaker_zonos_http_and_fallback_to_piper(tmp_path, monkeypatch):
     assert rate_fb == 16000 and list(pcm_fb) == [42] and spk._zonos_warned is True
     pcm_fb2, rate_fb2 = spk.synthesize("Tekrar")
     assert rate_fb2 == 16000 and list(pcm_fb2) == [42] and post_calls == 1
+
+
+def test_dictation_lifecycle_events(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros import app
+    from zyros.voice import listener
+
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    events = []
+    z = app.Zyros(lambda ev, data: events.append((ev, data)), voice=False)
+    try:
+        # Uyandırma kelimesi yoksa dictation idle olayı yayılır
+        z.awake_until = 0.0
+        z.on_heard("alakasız arka plan sesi")
+        assert ("dictation", {"phase": "idle"}) in events
+
+        # Uyandırma kelimesi varsa heard olayı yayılır
+        events.clear()
+        submitted = []
+        monkeypatch.setattr(z, "submit", lambda cmd: submitted.append(cmd))
+        z.on_heard("Zyros saat kaç")
+        assert ("heard", {"text": "Zyros saat kaç"}) in events
+        assert submitted == ["saat kaç"]
+
+        # Listener on_event geri çağrısı
+        listener_events = []
+        monkeypatch.setattr(listener, "Recognizer", lambda: object())
+        lst = listener.Listener(lambda t: None, lambda v: None, lambda: False, on_event=listener_events.append)
+        lst._emit({"phase": "listening"})
+        lst._emit({"phase": "transcribing"})
+        assert listener_events == [{"phase": "listening"}, {"phase": "transcribing"}]
+    finally:
+        z.shutdown()
+
+
+def test_resample_and_prepare_audio():
+    from zyros.voice import listener, speech
+
+    raw_48k = np.sin(np.linspace(0, 8 * np.pi, 1440, dtype=np.float32)) * 0.25
+    down_48 = listener.resample_to_16k(raw_48k, 48000)
+    assert down_48.shape == (listener.FRAME,) and down_48.dtype == np.float32 and np.all(np.isfinite(down_48))
+
+    raw_44k = np.sin(np.linspace(0, 8 * np.pi, 1323, dtype=np.float32)) * 0.25
+    down_44 = listener.resample_to_16k(raw_44k, 44100)
+    assert down_44.shape == (listener.FRAME,) and down_44.dtype == np.float32 and np.all(np.isfinite(down_44))
+
+    quiet_dc = np.full(1600, 0.2, dtype=np.float32) + np.sin(np.linspace(0, 10 * np.pi, 1600, dtype=np.float32)) * 0.05
+    prepared = speech.prepare_audio(quiet_dc)
+    assert prepared.shape == (1600 + int(speech.RATE * 0.15),)
+    assert float(np.max(np.abs(prepared))) > 0.35
+    assert float(np.max(np.abs(prepared[-2400:]))) == 0.0
+
+
+def test_asr_model_discovery_and_hallucination_filter(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros import prefs
+    from zyros.voice import speech
+
+    base_asr = tmp_path / "asr"
+    turbo_asr = tmp_path / "asr-profiles" / "large-v3-turbo" / "asr"
+    base_asr.mkdir(parents=True)
+    turbo_asr.mkdir(parents=True)
+    (base_asr / "model.bin").write_bytes(b"small")
+    (turbo_asr / "model.bin").write_bytes(b"turbo")
+
+    monkeypatch.setattr(speech, "settings", replace(speech.settings, asr_dir=base_asr))
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+
+    models = speech.find_asr_models()
+    assert len(models) == 2
+    assert models[0]["name"] == "Whisper large-v3-turbo"
+    assert speech.current_asr_model() == turbo_asr
+
+    seg_ok = type("Seg", (), {"no_speech_prob": 0.1, "avg_logprob": -0.3, "compression_ratio": 1.2})()
+    seg_ghost = type("Seg", (), {"no_speech_prob": 0.85, "avg_logprob": -0.5, "compression_ratio": 1.1})()
+    assert speech._is_hallucination(seg_ok, "Spotify'da müzik aç") is False
+    assert speech._is_hallucination(seg_ok, "Altyazı M.K.") is True
+    assert speech._is_hallucination(seg_ghost, "Evet") is True
+
+
+def test_command_queue_preserves_messages_while_thinking_and_supports_cancel(tmp_path, monkeypatch):
+    import threading
+    import time
+    from dataclasses import replace
+    from zyros import app
+
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    events = []
+    z = app.Zyros(lambda ev, data: events.append((ev, data)), voice=False)
+    try:
+        first_started = threading.Event()
+        release_first = threading.Event()
+        seen_commands = []
+
+        class GateBrain:
+            label = "GateBrain"
+
+            def respond(self, text, on_event=None):
+                seen_commands.append(text)
+                if len(seen_commands) == 1:
+                    first_started.set()
+                    release_first.wait(timeout=3.0)
+                return f"Yanıt: {text}"
+
+            def reset(self):
+                pass
+
+            def close(self):
+                pass
+
+        z.brain = GateBrain()
+        z.submit("ilk soru")
+        assert first_started.wait(timeout=2.0)
+
+        # İlk görev "thinking" aşamasındayken yazılı ve uyandırma kelimesiz sesli komut gönder
+        for _ in range(50):
+            if z._state == "thinking":
+                break
+            time.sleep(0.01)
+        assert z._state == "thinking"
+
+        z.submit("ikinci soru")
+        z.on_heard("arka plan sohbeti")
+        assert ("dictation", {"phase": "idle"}) in events
+        z.on_heard("Zyros üçüncü soru")
+        z.submit("iptal edilecek")
+        remaining = z.cancel_queued(2)
+        assert remaining == ["ikinci soru", "üçüncü soru"]
+
+        release_first.set()
+        deadline = time.monotonic() + 3.0
+        while z.busy.locked() and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+        assert not z.busy.locked()
+        assert seen_commands == ["ilk soru", "ikinci soru", "üçüncü soru"]
+        assert ("queue", {"items": ["ikinci soru", "üçüncü soru"]}) in events
+        assert ("queue", {"items": []}) in events
+        assert z.awake_until <= time.monotonic()
+        assert z._state == "idle"
+    finally:
+        z.shutdown()

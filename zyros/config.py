@@ -51,6 +51,7 @@ class Settings:
     model_dirs: tuple[Path, ...] = field(default_factory=lambda: tuple(
         Path(p) for p in _env("ZYROS_MODEL_DIRS", r"E:\QairaData\models;E:\QairaData\EXMODELS").split(";") if p.strip()))
     asr_dir: Path = Path(_env("ZYROS_ASR_DIR", r"E:\QairaData\models\speech-chat\asr"))
+    asr_device: str = _env("ZYROS_ASR_DEVICE", "auto")
     tts_engine: str = _env("ZYROS_TTS_ENGINE", "piper")
     tts_dir: Path = Path(_env("ZYROS_TTS_DIR", r"E:\QairaData\models\speech-chat\tts"))
     tts_voice: Path = Path(_env("ZYROS_TTS_VOICE", r"E:\QairaData\models\speech-chat\tts\fahrettin\tr_TR-fahrettin-medium.onnx"))

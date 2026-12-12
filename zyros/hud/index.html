@@ -35,6 +35,9 @@
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 6h16v12H4zM8 10l3 2.5L8 15M13 15h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-brain" viewBox="0 0 24 24"><path d="M9.5 4.5a3 3 0 0 0-5.2 2A3.2 3.2 0 0 0 3 9.5a3.3 3.3 0 0 0 .8 5.2A3 3 0 0 0 9 19.5V4.5zM14.5 4.5a3 3 0 0 1 5.2 2A3.2 3.2 0 0 1 21 9.5a3.3 3.3 0 0 1-.8 5.2A3 3 0 0 1 15 19.5V4.5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.5 9.5c1.5 0 1.5 2 0 2M14.5 9.5c-1.5 0-1.5 2 0 2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 16l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 3v5h5M9 13h6M9 17h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
   </svg>
 
   <canvas id="bg-wave" class="bg-wave" aria-hidden="true"></canvas>
@@ -112,7 +115,7 @@
             </div>
             <div class="kv">
               <div class="kv-text">
-                <span class="label-lg">Whisper small</span>
+                <span id="model-asr-name" class="label-lg">Whisper</span>
                 <span class="mono-sm muted">Ses Tanıma (TR)</span>
               </div>
               <span id="model-asr-state" class="mono-sm success">Hazır</span>
@@ -222,6 +225,42 @@
 
         <!-- Alt Ses ve Metin Giriş Alanı -->
         <div class="dock-wrap">
+          <div id="queue-bar" class="queue-bar" aria-live="polite" hidden>
+            <div class="queue-head">
+              <span id="queue-count" class="label-sm primary">Sırada (0)</span>
+              <button id="queue-clear" type="button" class="text-btn">Temizle</button>
+            </div>
+            <ul id="queue-list" class="queue-list"></ul>
+          </div>
+          <div id="dune-box" class="dune-box" data-mode="idle" aria-live="polite" hidden>
+            <canvas id="dune-glow" class="dune-glow" aria-hidden="true"></canvas>
+            <div id="dune-ph" class="dune-ph" data-on="1" aria-hidden="true">Dinliyorum, konuşabilirsiniz…</div>
+            <p id="dune-text" class="dune-text" role="log" aria-live="polite" aria-label="Dikte"></p>
+            <canvas id="dune-cv" class="dune-cv" aria-hidden="true"></canvas>
+            <div id="dune-st-rec" class="dune-st" data-on="0" aria-hidden="true">
+              <span id="dune-rec-dot" class="dune-dot"></span>
+              <span id="dune-timer" class="mono-sm">0:00</span>
+            </div>
+            <div id="dune-st-proc" class="dune-st" data-on="0" aria-hidden="true">
+              <span id="dune-proc-dot" class="dune-dot"></span>
+              <span class="mono-sm">çözümleniyor</span>
+            </div>
+            <button id="dune-btn" type="button" class="dune-btn" aria-label="Dikteyi durdur" title="Mikrofonu duraklat">
+              <span id="dune-ic-idle" class="dune-ic" data-on="0" aria-hidden="true">
+                <svg width="14" height="16" viewBox="0 0 14 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="4.6" y="1" width="4.8" height="8.6" rx="2.4"/>
+                  <path d="M2 7.4a5 5 0 0 0 10 0"/>
+                  <path d="M7 12.4V15"/>
+                </svg>
+              </span>
+              <span id="dune-ic-stop" class="dune-ic" data-on="0" aria-hidden="true">
+                <span class="dune-stop-sq"></span>
+              </span>
+              <span id="dune-ic-proc" class="dune-ic" data-on="0" aria-hidden="true">
+                <span id="dune-think" class="dune-think"><i></i><i></i><i></i></span>
+              </span>
+            </button>
+          </div>
           <div id="slash-menu" class="slash-menu" role="listbox" hidden></div>
           <form id="prompt" class="dock" autocomplete="off">
             <button id="mic-toggle" type="button" class="btn-primary" aria-pressed="false" title="Mikrofonu aç/kapat (Ctrl+M)">
@@ -232,7 +271,10 @@
               <svg class="ic" aria-hidden="true"><use href="#i-sparkle"/></svg>
             </button>
             <label for="text" class="sr-only">Sesli veya yazılı komut</label>
-            <textarea id="text" class="input" rows="1" placeholder="Bir komut söyle veya yaz (/ komutlar)…"></textarea>
+            <div class="input-beam-wrap">
+              <textarea id="text" class="input" rows="1" placeholder="Bir komut söyle veya yaz (/ komutlar)…"></textarea>
+              <span class="border-beam" aria-hidden="true"><span class="border-beam-ray"></span></span>
+            </div>
             <button id="action-btn" type="submit" class="icon-btn primary-action" aria-label="Komutu gönder" title="Gönder">
               <svg class="ic" aria-hidden="true"><use id="action-icon" href="#i-send"/></svg>
             </button>
@@ -358,6 +400,13 @@
         <select id="tts-voice" class="input"></select>
         <p id="tts-hint" class="body-md muted"></p>
       </div>
+      <div id="asr-fields" class="tts-fields">
+        <label for="asr-model" class="label-sm muted">Ses tanıma modeli (Whisper)</label>
+        <select id="asr-model" class="input"></select>
+        <label for="mic-device" class="label-sm muted">Mikrofon cihazı</label>
+        <select id="mic-device" class="input"></select>
+        <p id="asr-hint" class="body-md muted"></p>
+      </div>
       <p id="settings-status" class="body-md primary" role="status" aria-live="polite"></p>
       <div class="row end">
         <button type="button" id="settings-cancel" class="btn-secondary"><span class="label-lg">Kapat</span></button>
@@ -368,6 +417,7 @@
 
 <script src="cube-wave.js"></script>
 <script src="speaking-orb.js"></script>
+<script src="dictation-dune.js"></script>
 <script src="hud.js"></script>
 </body>
 </html>

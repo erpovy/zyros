@@ -260,11 +260,63 @@ class LocalBrain(Brain):
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]
 
-    def _stream_call(self, on_delta: Callable[[str], None]) -> dict[str, Any]:
+    def _stream_call(
+        self,
+        on_delta: Callable[[str], None],
+        on_thinking: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
         body = {"model": self.model, "messages": [{"role": "system", "content": system_prompt(self.facts())}, *self.messages],
                 "tools": self._tools(), "temperature": 0.4, "top_p": 0.95, "max_tokens": 4096, "stream": True}
         content_parts: list[str] = []
         tool_calls_by_idx: dict[int, dict[str, Any]] = {}
+        pending = ""
+        in_think = False
+
+        def emit_visible(chunk: str) -> None:
+            if chunk:
+                content_parts.append(chunk)
+                on_delta(chunk)
+
+        def emit_reason(chunk: str) -> None:
+            if chunk and on_thinking:
+                on_thinking(chunk)
+
+        def route_content(chunk: str, flush: bool = False) -> None:
+            nonlocal pending, in_think
+            pending += chunk
+            while pending:
+                low = pending.lower()
+                if in_think:
+                    end = low.find("</think>")
+                    if end != -1:
+                        emit_reason(pending[:end])
+                        in_think = False
+                        pending = pending[end + 8:]
+                        continue
+                    if not flush:
+                        lt = pending.rfind("<")
+                        if lt != -1 and len(pending) - lt < 8:
+                            emit_reason(pending[:lt])
+                            pending = pending[lt:]
+                            return
+                    emit_reason(pending)
+                    pending = ""
+                else:
+                    start = low.find("<think>")
+                    if start != -1:
+                        emit_visible(pending[:start])
+                        in_think = True
+                        pending = pending[start + 7:]
+                        continue
+                    if not flush:
+                        lt = pending.rfind("<")
+                        if lt != -1 and len(pending) - lt < 7:
+                            emit_visible(pending[:lt])
+                            pending = pending[lt:]
+                            return
+                    emit_visible(pending)
+                    pending = ""
+
         with httpx.stream("POST", self.endpoint, json=body, headers=self.headers(), timeout=300) as resp:
             resp.raise_for_status()
             for raw_line in resp.iter_lines():
@@ -282,10 +334,12 @@ class LocalBrain(Brain):
                 if not choices:
                     continue
                 delta = choices[0].get("delta") or {}
+                reason = delta.get("reasoning_content")
+                if reason:
+                    emit_reason(reason)
                 piece = delta.get("content")
                 if piece:
-                    content_parts.append(piece)
-                    on_delta(piece)
+                    route_content(piece)
                 for tc in delta.get("tool_calls") or []:
                     idx = int(tc.get("index", 0))
                     entry = tool_calls_by_idx.setdefault(
@@ -299,6 +353,7 @@ class LocalBrain(Brain):
                         entry["function"]["name"] += fn["name"]
                     if fn.get("arguments"):
                         entry["function"]["arguments"] += fn["arguments"]
+        route_content("", flush=True)
         calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx)]
         return {"content": "".join(content_parts), **({"tool_calls": calls} if calls else {})}
 
@@ -347,8 +402,10 @@ class LocalBrain(Brain):
         )
         for _ in range(settings.max_tool_steps):
             try:
-                message = (self._stream_call(lambda chunk: emit("reply_delta", {"text": chunk}))
-                           if can_stream else self._call())
+                message = (self._stream_call(
+                    lambda chunk: emit("reply_delta", {"text": chunk}),
+                    on_thinking=lambda chunk: emit("thinking_delta", {"text": chunk}),
+                ) if can_stream else self._call())
             except httpx.HTTPError as exc:
                 self.reset()
                 log.error("%s hatası: %s", self.label, exc)
