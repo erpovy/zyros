@@ -89,6 +89,9 @@
     "list_screen_elements", "locate_on_screen", "skill_hizli_dosya_bul",
     "skill_hava_durumu", "skill_doviz_altin",
   ]);
+  const flux = window.ProgressiveFluxLoader && $("boot-splash")
+    ? new window.ProgressiveFluxLoader($("boot-splash"))
+    : null;
   const orb = window.SpeakingOrbEngine ? new window.SpeakingOrbEngine($("voice-core")) : null;
   orb?.mount();
   const dune = window.DictationDuneEngine && $("dune-box")
@@ -856,6 +859,7 @@
 
   // --- Python -> HUD Olayları ----------------------------------------------
   const handlers = {
+    boot_progress: (d) => flux?.setProgress(d),
     state: (d) => {
       const prev = state;
       state = d.state;
@@ -880,6 +884,9 @@
         }
       }
       if (d.state === "speaking" && dune?.isListening()) dune.cancel(true);
+      if (d.state !== "booting" && flux && !flux.completed) {
+        flux.setProgress({ value: 100, label: "zyros hazır" });
+      }
       $("thinking-bar").hidden = d.state !== "thinking";
       if (d.state === "thinking") $("thinking-text").textContent = d.text || "Düşünüyorum…";
       renderActionBtn();

@@ -1604,3 +1604,30 @@ def test_command_queue_preserves_messages_while_thinking_and_supports_cancel(tmp
         assert z._state == "idle"
     finally:
         z.shutdown()
+
+
+def test_boot_emits_progressive_flux_milestones(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros import app
+
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    events = []
+    fake_brain = type("FakeBrain", (), {
+        "label": "FakeBrain",
+        "respond": lambda self, t, cb=None: "ok",
+        "reset": lambda self: None,
+        "close": lambda self: None,
+    })()
+    monkeypatch.setattr(app, "saved_brain", lambda: "local")
+    monkeypatch.setattr(app, "build_brain", lambda r, m, c, choice: fake_brain)
+
+    z = app.Zyros(lambda ev, data: events.append((ev, data)), voice=False)
+    try:
+        z.boot()
+        steps = [data for ev, data in events if ev == "boot_progress"]
+        values = [s["value"] for s in steps]
+        assert values and values[0] < 20 and values[-1] == 100
+        assert values == sorted(values)
+        assert steps[-1]["label"] == "zyros hazır"
+    finally:
+        z.shutdown()

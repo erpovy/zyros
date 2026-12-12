@@ -6,7 +6,7 @@
 <title>Zyros Komuta Merkezi</title>
 <link rel="stylesheet" href="hud.css">
 </head>
-<body data-state="booting">
+<body data-state="booting" data-booting="1">
   <!-- Çevrimdışı satır içi simge seti -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="i-desktop" viewBox="0 0 24 24"><path d="M3 4h18v12H3zM8 20h8M12 16v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
@@ -41,6 +41,33 @@
   </svg>
 
   <canvas id="bg-wave" class="bg-wave" aria-hidden="true"></canvas>
+
+  <!-- Açılış Yükleme Ekranı (Progressive Flux Loader) -->
+  <div id="boot-splash" class="boot-splash" role="dialog" aria-label="Zyros başlatılıyor">
+    <div class="flux-shell">
+      <div class="flux-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 3"/>
+            <circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="1.75"/>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
+          </svg>
+        </div>
+        <span class="flux-brand-name">ZYROS ÇEKİRDEK</span>
+      </div>
+      <div id="flux-stage" class="flux-stage"></div>
+      <div id="flux-track" class="flux-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0% – sistemler başlatılıyor" aria-label="Yükleniyor">
+        <div id="flux-fill" class="flux-fill" style="width: 0%">
+          <span class="flux-sheen" aria-hidden="true"></span>
+        </div>
+      </div>
+      <div class="flux-meta">
+        <span id="flux-detail" class="body-md muted">Sistemler başlatılıyor…</span>
+        <span id="flux-pct" class="mono-sm primary">0%</span>
+      </div>
+      <button id="flux-skip" type="button" class="btn-secondary" hidden><span class="label-lg">Arayüzü yine de aç</span></button>
+    </div>
+  </div>
 
   <div class="app">
     <!-- Üst Komuta Çubuğu -->
@@ -418,6 +445,7 @@
 <script src="cube-wave.js"></script>
 <script src="speaking-orb.js"></script>
 <script src="dictation-dune.js"></script>
+<script src="flux-loader.js"></script>
 <script src="hud.js"></script>
 </body>
 </html>

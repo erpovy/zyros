@@ -195,6 +195,7 @@ def run_hud(voice: bool) -> None:
             zyros.boot()
         except Exception as exc:
             logging.getLogger(__name__).exception("Başlatma hatası")
+            ui("boot_progress", {"value": 100, "label": "başlatma hatası", "detail": str(exc), "error": True})
             ui("state", {"state": "confirm", "text": f"Başlatılamadı: {exc}"})
 
     window.events.closing += on_closing

@@ -88,7 +88,14 @@ class Zyros:
 
     # --- başlatma --------------------------------------------------------
 
+    def _boot_step(self, value: int, label: str, detail: str = "", ceil: int | None = None) -> None:
+        payload: dict[str, Any] = {"value": int(value), "label": label, "detail": detail}
+        if ceil is not None:
+            payload["ceil"] = int(ceil)
+        self.ui("boot_progress", payload)
+
     def boot(self) -> None:
+        self._boot_step(6, "sistemler başlatılıyor", "Araçlar ve hafıza kaydediliyor", ceil=18)
         self.state("booting", "Sistemler başlatılıyor")
         system_tools.register(self.registry)
         self._register_vision()
@@ -98,7 +105,9 @@ class Zyros:
         skills.register_tools()
         learned = skills.load_all()
         self.ui("log", {"text": f"{len(self.registry.all())} araç hazır ({learned} öğrenilmiş yetenek)."})
+        self._boot_step(22, "araçlar ve yetenekler hazır", f"{len(self.registry.all())} araç · {learned} yetenek", ceil=32)
         self.state("booting", "Beyin yükleniyor")
+        self._boot_step(35, "yapay zeka beyni yükleniyor", "Model belleğe alınıyor…", ceil=68)
         choice = saved_brain()
         try:
             self.brain = build_brain(self.registry, self.memory, self.confirm, choice)
@@ -110,25 +119,31 @@ class Zyros:
             choice = "local"
         self.brain_choice = choice
         self.ui("brain", {"label": self.brain.label, "kind": choice})
+        self._boot_step(72, "beyin hazır", self.brain.label, ceil=76)
         if self.voice_enabled:
             self.state("booting", "Ses sistemleri yükleniyor")
+            self._boot_step(76, "ses motoru yükleniyor", "Türkçe ses sentezi hazırlanıyor", ceil=82)
             from zyros.voice.listener import Listener
             from zyros.voice.speech import Speaker
             self.speaker = Speaker()
             self.ui("tts_label", {"label": self.speaker.label})
+            self._boot_step(84, "konuşma tanıma yükleniyor", "Whisper ses tanıma modeli hazırlanıyor", ceil=94)
             self.listener = Listener(self.on_heard, lambda v: self.ui("mic", {"level": v}),
                                      lambda: self.mic_paused or self.speaker.speaking.is_set(),
                                      on_event=lambda payload: self.ui("dictation", payload))
             self.ui("asr_label", {"label": self.listener.recognizer.label})
             self.listener.start()
             self._bind_hotkey()
+            self._boot_step(95, "ses sistemleri hazır", self.listener.recognizer.label, ceil=98)
         threading.Thread(target=self._idle_ticker, name="ticker", daemon=True).start()
         threading.Thread(target=self._telemetry_loop, name="telemetry", daemon=True).start()
+        self._boot_step(98, "arayüz hazırlanıyor", "Geçmiş ve telemetri bağlanıyor")
         self.ui("setup", {"voice": self.voice_enabled, "hotkey": settings.hotkey, "mode": self.mode})
         self.ui("mode", {"mode": self.mode})
         self.ui("tts_state", {"muted": self.tts_muted})
         self.ui("history", {"messages": self.recent_messages(24)})
         self.state("idle", f"Hazır. '{settings.name}' diye seslen veya {settings.hotkey} kısayolunu kullan.")
+        self._boot_step(100, "zyros hazır", self.brain.label)
         self.say(f"{settings.name} görev başında. Merhaba efendim.")
 
     def _bind_hotkey(self) -> None:
