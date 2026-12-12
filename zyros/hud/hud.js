@@ -561,8 +561,12 @@
       const prev = state;
       state = d.state;
       document.body.dataset.state = d.state;
-      $("headline").textContent = HEADLINES[d.state] || "";
-      if (d.text) $("subline").textContent = d.text;
+      const head = HEADLINES[d.state] || "";
+      $("headline").textContent = head;
+      if (d.text) {
+        const clean = d.text.trim();
+        $("subline").textContent = clean.toLowerCase() === head.trim().toLowerCase() ? "" : d.text;
+      }
       if (d.state === "thinking" || d.state === "booting" || d.state === "confirm") {
         orb?.clearCaption();
       }

@@ -217,11 +217,12 @@
       this.media = matchMedia("(prefers-reduced-motion: reduce)");
       this.resize = () => {
         if (!this.orbBox) return;
-        const w = this.orbBox.getBoundingClientRect().width;
+        const rect = this.orbBox.getBoundingClientRect();
+        const side = Math.max(1, Math.min(rect.width, rect.height));
         const dpr = Math.min(devicePixelRatio || 1, 2);
-        const size = Math.max(1, Math.round(w * dpr));
+        const size = Math.max(1, Math.round(side * dpr));
         this.canvas.width = this.canvas.height = this.dots.width = this.dots.height = size;
-        this.root.style.setProperty("--cap-size", Math.round(clamp(w * 0.125, 19, 26)) + "px");
+        this.root.style.setProperty("--cap-size", Math.round(clamp(side * 0.105, 22, 34)) + "px");
         const hr = this.root.getBoundingClientRect();
         this.fx.width = Math.max(1, Math.round(hr.width * dpr));
         this.fx.height = Math.max(1, Math.round(hr.height * dpr));
@@ -495,7 +496,7 @@
       const orb = this.canvas.getBoundingClientRect();
       const cx = orb.left - hr.left + orb.width / 2;
       const cy = orb.top - hr.top + orb.height / 2;
-      const R = orb.width * 0.25;
+      const R = orb.width * 0.36;
       const capRect = this.capEl.getBoundingClientRect();
       const capCx = capRect.left - hr.left + capRect.width * 0.25;
       const capCy = capRect.top - hr.top + capRect.height / 2;
@@ -551,20 +552,22 @@
       const ctx = this.ctx;
       const size = this.canvas.width;
       if (!size) return;
-      const unit = size / 720;
+      const VIEW = 540;
+      const HALF = 270;
+      const unit = size / VIEW;
       ctx.setTransform(unit, 0, 0, unit, 0, 0);
-      ctx.clearRect(0, 0, 720, 720);
+      ctx.clearRect(0, 0, VIEW, VIEW);
 
       const rgb = [0, 1, 2].map((c) => Math.round(COLORS.reduce((s, col, i) => s + col[c] * w[i], 0)));
       const color = rgb.join(",");
       const ws = w[SPK];
-      const glow = 0.075 + 0.05 * env * ws;
-      const halo = ctx.createRadialGradient(360, 360, 10, 360, 360, 305 + 25 * env * ws);
+      const glow = 0.08 + 0.055 * env * ws;
+      const halo = ctx.createRadialGradient(HALF, HALF, 10, HALF, HALF, 255 + 15 * env * ws);
       halo.addColorStop(0, `rgba(${color},${glow})`);
       halo.addColorStop(0.57, `rgba(${color},${glow * 0.47})`);
       halo.addColorStop(1, `rgba(${color},0)`);
       ctx.fillStyle = halo;
-      ctx.fillRect(0, 0, 720, 720);
+      ctx.fillRect(0, 0, VIEW, VIEW);
 
       const count = this.particles;
       const seeds = seedsFor(count);
@@ -660,8 +663,8 @@
           fine *
           (1 + 0.5 * Math.min(1, lit));
         const o = i * 5;
-        buf[o] = (360 + vx * persp) * unit;
-        buf[o + 1] = (360 + vy * persp) * unit;
+        buf[o] = (HALF + vx * persp) * unit;
+        buf[o + 1] = (HALF + vy * persp) * unit;
         buf[o + 2] = r * 9 * unit;
         buf[o + 3] = Math.min(1, (alpha + 1.2 * lit) * light);
         buf[o + 4] = vz > 75 || lit > 0.25 ? (Math.max(alpha - 0.5, 0) + lit * 0.8) * 0.75 * light : 0;

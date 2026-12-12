@@ -74,15 +74,23 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
 .ic { width: 18px; height: 18px; flex: none; }
 .ic-sm { width: 13px; height: 13px; flex: none; }
 
-/* --- Ana Yerleşim --- */
-.app { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+/* --- Ana Yerleşim & 3B Arka Plan --- */
+.bg-wave {
+  position: fixed; inset: 0; width: 100%; height: 100%; display: block;
+  pointer-events: none; z-index: 0; opacity: .58;
+}
+.app {
+  position: relative; z-index: 1; height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+  background: radial-gradient(circle at 50% 42%, rgba(7, 7, 9, .14), rgba(7, 7, 9, .76) 85%);
+}
 .row { display: flex; align-items: center; gap: var(--g-sm); min-width: 0; }
 .row.end { justify-content: flex-end; }
 
 .topbar {
   flex: none;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--g-md);
-  padding: 10px var(--page); background: var(--surface-low); border-bottom: 1px solid var(--outline-variant);
+  padding: 10px var(--page); background: rgba(13, 12, 11, .82); border-bottom: 1px solid var(--outline-variant);
+  backdrop-filter: blur(10px);
 }
 .brand { display: flex; align-items: center; gap: var(--g-md); min-width: 0; }
 .brand-mark {
@@ -141,7 +149,8 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
 /* --- Sol Kartlar --- */
 .card {
   display: flex; flex-direction: column; gap: var(--g-md); padding: var(--g-lg);
-  background: var(--surface-mid); border: 1px solid var(--outline-variant); border-radius: var(--r-md);
+  background: rgba(19, 18, 16, .76); border: 1px solid var(--outline-variant); border-radius: var(--r-md);
+  backdrop-filter: blur(8px);
 }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--g-sm); }
 .kv-list { display: flex; flex-direction: column; gap: var(--g-sm); }
@@ -165,7 +174,8 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
 .macros h2 { padding: 0 var(--g-xs); }
 .macro {
   display: flex; flex-direction: column; gap: 3px; padding: 10px var(--g-md); text-align: left;
-  background: var(--surface-low); border: 1px solid var(--outline-variant); border-radius: var(--r-md);
+  background: rgba(13, 12, 11, .72); border: 1px solid var(--outline-variant); border-radius: var(--r-md);
+  backdrop-filter: blur(6px);
   transition: background var(--t-state), border-color var(--t-state);
 }
 .macro:hover { background: var(--surface-mid); border-color: var(--primary); }
@@ -176,19 +186,21 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
 .stage {
   display: flex; flex-direction: column; gap: var(--g-md); padding: var(--g-lg) var(--g-xl);
   min-width: 0; min-height: 0;
-  background: var(--surface-low); border: 1px solid var(--outline-variant); border-radius: var(--r-md);
+  background: rgba(13, 12, 11, .64); border: 1px solid var(--outline-variant); border-radius: var(--r-md);
+  backdrop-filter: blur(6px);
 }
 .stage-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--g-md); }
 .voice-core {
-  flex: none;
-  display: flex; flex-direction: row; align-items: center; justify-content: center; gap: var(--g-xl); padding: 8px 12px;
+  flex: none; height: clamp(210px, 32vh, 320px);
+  display: flex; flex-direction: row; align-items: center; justify-content: flex-start;
+  gap: clamp(20px, 2.5vw, 36px); padding: 0 8px;
 }
 .speaking-orb-root {
   position: relative; width: 100%; contain: layout paint;
   --cap: #FFF8E7; --cap-dim: rgba(243, 238, 226, .55);
 }
 .orb-btn {
-  flex: none; position: relative; width: clamp(168px, 24vh, 224px); aspect-ratio: 1;
+  flex: none; position: relative; height: 100%; width: auto; aspect-ratio: 1 / 1; max-width: 46%;
   border: 0; border-radius: var(--r-full); background: transparent; padding: 0; cursor: pointer;
   transition: transform var(--t-state);
 }
@@ -196,23 +208,25 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
 .orb-btn canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
 .speaking-orb-root canvas.fx { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; z-index: 3; }
 .core-text {
-  position: relative; z-index: 2; flex: 0 1 420px; min-width: 0;
-  display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 6px; text-align: left;
+  position: relative; z-index: 2; flex: 1; min-width: 0; height: 100%;
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
+  gap: 10px; text-align: left; padding-right: 12px;
 }
 .core-text #headline {
-  font: 600 clamp(26px, 3vh, 34px)/1.18 var(--font-display);
-  letter-spacing: -0.5px;
+  font: 600 clamp(32px, 4.2vh, 48px)/1.12 var(--font-display);
+  letter-spacing: -0.6px;
 }
 .speaking-orb-root .cap {
   position: relative; width: 100%; min-height: 1.4em;
-  text-align: left; font: 600 var(--cap-size, 21px)/1.35 var(--font-display);
-  letter-spacing: -0.01em; color: var(--cap); text-wrap: pretty;
+  text-align: left; font: 600 var(--cap-size, clamp(22px, 2.8vh, 32px))/1.3 var(--font-display);
+  letter-spacing: -0.015em; color: var(--cap); text-wrap: pretty;
 }
 .speaking-orb-root .cap.user { --cap: #F6DF9C; font-weight: 500; }
 .speaking-orb-root .cap span { display: inline-block; white-space: pre; will-change: opacity, transform; }
 .speaking-orb-root.has-caption #subline { display: none; }
 .speaking-orb-root:not(.has-caption) #orb-cap { display: none; }
-#subline { text-align: left; font-size: clamp(15px, 1.8vh, 18px); line-height: 1.45; overflow-wrap: anywhere; }
+#subline { text-align: left; font-size: clamp(18px, 2.3vh, 24px); line-height: 1.4; overflow-wrap: anywhere; }
+#subline:empty { display: none; }
 body[data-state="listening"] { --core: var(--primary); }
 body[data-state="thinking"] { --core: var(--primary-container); }
 body[data-state="confirm"] { --core: var(--secondary); }
@@ -242,8 +256,8 @@ body[data-state="booting"] { --core: var(--outline); }
   display: flex; flex-direction: column; gap: 5px; padding: var(--g-md);
   border: 1px solid var(--outline-variant); border-radius: var(--r); animation: enter var(--t-enter);
 }
-.msg.user { background: var(--surface-mid); }
-.msg.reply { background: var(--surface-lowest); }
+.msg.user { background: rgba(19, 18, 16, .82); }
+.msg.reply { background: rgba(5, 5, 7, .82); }
 .msg.history { opacity: 0.78; }
 .msg-head { display: flex; align-items: center; justify-content: space-between; gap: var(--g-sm); }
 .msg.user .who { color: var(--primary); }
@@ -358,7 +372,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 
 .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--g-sm); overflow-y: auto; flex: 1; min-height: 0; }
 .step {
-  background: var(--surface-mid); border: 1px solid var(--outline-variant); border-radius: var(--r);
+  background: rgba(19, 18, 16, .78); border: 1px solid var(--outline-variant); border-radius: var(--r);
   animation: enter var(--t-enter); overflow: hidden; flex: none;
 }
 .step-btn {
@@ -410,7 +424,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .item-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--g-sm); }
 .list-card {
   display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
-  background: var(--surface-mid); border: 1px solid var(--outline-variant); border-radius: var(--r);
+  background: rgba(19, 18, 16, .78); border: 1px solid var(--outline-variant); border-radius: var(--r);
 }
 .list-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .list-text { font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
@@ -467,8 +481,9 @@ select.input option { background: var(--surface-mid); color: var(--on-surface); 
   #active-window { max-width: 160px; }
 }
 @media (max-width: 640px) {
-  .voice-core { flex-direction: column; align-items: center; text-align: center; }
-  .core-text { align-items: center; text-align: center; }
+  .voice-core { height: auto; flex-direction: column; align-items: center; text-align: center; gap: var(--g-md); }
+  .orb-btn { height: auto; width: 200px; max-width: none; }
+  .core-text { height: auto; width: 100%; align-items: center; text-align: center; padding-right: 0; }
   .speaking-orb-root .cap, #subline { text-align: center; }
 }
 @media (prefers-reduced-motion: reduce) {
