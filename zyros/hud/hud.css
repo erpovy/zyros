@@ -126,7 +126,7 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
   display: grid; gap: var(--g-lg); padding: var(--page);
   grid-template-columns: 276px minmax(0, 1fr) 364px;
 }
-.rail { display: flex; flex-direction: column; gap: var(--g-md); min-width: 0; min-height: 0; overflow-y: auto; }
+.rail { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; overflow-y: auto; }
 
 /* --- Rozetler --- */
 .badge {
@@ -148,15 +148,15 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
 
 /* --- Sol Kartlar --- */
 .card {
-  display: flex; flex-direction: column; gap: var(--g-md); padding: var(--g-lg);
+  display: flex; flex-direction: column; gap: 8px; padding: 12px 14px;
   background: rgba(19, 18, 16, .76); border: 1px solid var(--outline-variant); border-radius: var(--r-md);
   backdrop-filter: blur(8px);
 }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--g-sm); }
-.kv-list { display: flex; flex-direction: column; gap: var(--g-sm); }
+.kv-list { display: flex; flex-direction: column; gap: 6px; }
 .kv {
   display: flex; align-items: center; justify-content: space-between; gap: var(--g-sm);
-  padding-bottom: var(--g-sm); border-bottom: 1px solid var(--outline-variant);
+  padding-bottom: 6px; border-bottom: 1px solid var(--outline-variant);
 }
 .kv:last-child { border-bottom: 0; padding-bottom: 0; }
 .kv-text { display: flex; flex-direction: column; min-width: 0; }
@@ -170,14 +170,15 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
 .bar-fill.alt { background: var(--primary-container); }
 .bar-fill.hot { background: var(--secondary-container); }
 
-.macros { display: flex; flex-direction: column; gap: var(--g-sm); }
+.macros { display: flex; flex-direction: column; gap: 6px; }
 .macros h2 { padding: 0 var(--g-xs); }
 .macro {
-  display: flex; flex-direction: column; gap: 3px; padding: 10px var(--g-md); text-align: left;
+  display: flex; flex-direction: column; gap: 1px; padding: 7px 10px; text-align: left;
   background: rgba(13, 12, 11, .72); border: 1px solid var(--outline-variant); border-radius: var(--r-md);
   backdrop-filter: blur(6px);
   transition: background var(--t-state), border-color var(--t-state);
 }
+.macro .body-md { font-size: 11.5px; line-height: 15px; }
 .macro:hover { background: var(--surface-mid); border-color: var(--primary); }
 .macro:active { background: var(--surface-high); }
 .macro-head { display: flex; align-items: center; justify-content: space-between; gap: var(--g-sm); width: 100%; }
@@ -191,7 +192,7 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
 }
 .stage-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--g-md); }
 .voice-core {
-  flex: none; height: clamp(210px, 32vh, 320px);
+  flex: none; height: clamp(196px, 29vh, 280px);
   display: flex; flex-direction: row; align-items: center; justify-content: flex-start;
   gap: clamp(20px, 2.5vw, 36px); padding: 0 8px;
 }
@@ -200,7 +201,7 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
   --cap: #FFF8E7; --cap-dim: rgba(243, 238, 226, .55);
 }
 .orb-btn {
-  flex: none; position: relative; height: 100%; width: auto; aspect-ratio: 1 / 1; max-width: 46%;
+  flex: none; position: relative; width: min(28vh, 42%, 268px); height: auto; aspect-ratio: 1 / 1;
   border: 0; border-radius: var(--r-full); background: transparent; padding: 0; cursor: pointer;
   transition: transform var(--t-state);
 }

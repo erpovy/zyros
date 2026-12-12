@@ -923,6 +923,10 @@ def test_time_greeting_and_stamp():
     assert "merhaba" in stamped
     assert any(g in stamped for g in ("Günaydın", "Tünaydın", "İyi akşamlar", "İyi geceler"))
 
+    plain = stamp("Sistem durumunu özetle")
+    assert "Sistem durumunu özetle" in plain
+    assert not any(g in plain for g in ("Günaydın", "Tünaydın", "İyi akşamlar", "İyi geceler"))
+
 
 def test_clean_for_speech_strips_emojis_code_and_keeps_turkish():
     from zyros.voice.speech import clean_for_speech
@@ -1426,10 +1430,16 @@ def test_speaker_zonos_http_and_fallback_to_piper(tmp_path, monkeypatch):
     pcm, rate = spk.synthesize("Merhaba")
     assert rate == 22050 and list(pcm) == [100, -100, 200]
 
+    post_calls = 0
+
     def fail_post(url, json, timeout):
+        nonlocal post_calls
+        post_calls += 1
         raise httpx.ConnectError("bağlanamadı", request=httpx.Request("POST", url))
 
     monkeypatch.setattr(speech.httpx, "post", fail_post)
     monkeypatch.setattr(speech, "settings", replace(speech.settings, zonos_cli=tmp_path / "zonos3-cli.exe"))
     pcm_fb, rate_fb = spk.synthesize("Merhaba")
     assert rate_fb == 16000 and list(pcm_fb) == [42] and spk._zonos_warned is True
+    pcm_fb2, rate_fb2 = spk.synthesize("Tekrar")
+    assert rate_fb2 == 16000 and list(pcm_fb2) == [42] and post_calls == 1

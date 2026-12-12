@@ -174,7 +174,9 @@ def run_hud(voice: bool) -> None:
             logging.getLogger(__name__).debug("HUD olayı gönderilemedi: %s", event)
 
     def on_closing() -> None:
-        closing.set()
+        if not closing.is_set():
+            closing.set()
+            logging.getLogger("pywebview").setLevel(logging.CRITICAL)
         if api._zyros:
             api._zyros.shutdown()
 
@@ -188,6 +190,7 @@ def run_hud(voice: bool) -> None:
             ui("state", {"state": "confirm", "text": f"Başlatılamadı: {exc}"})
 
     window.events.closing += on_closing
+    window.events.closed += on_closing
     window.events.loaded += lambda: threading.Thread(target=start, name="boot", daemon=True).start()
     webview.start()
     on_closing()

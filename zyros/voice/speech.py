@@ -10,6 +10,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 import unicodedata
 import wave
 from pathlib import Path
@@ -25,6 +26,7 @@ log = logging.getLogger(__name__)
 RATE = 16000
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TTS_ENGINES = ("piper", "zonos3")
+ZONOS_RETRY_COOLDOWN = 30.0
 
 
 def _voice_display_name(path: Path) -> str:
@@ -269,6 +271,7 @@ class Speaker:
         self._lock = threading.Lock()  # aynı anda tek konuşma
         self.speaking = threading.Event()
         self._zonos_warned = False
+        self._zonos_retry_after = 0.0
 
     @property
     def label(self) -> str:
@@ -283,6 +286,7 @@ class Speaker:
             if engine in TTS_ENGINES:
                 self.engine = engine
                 self._zonos_warned = False
+                self._zonos_retry_after = 0.0
             if voice_path and voice_path.is_file() and voice_path.resolve() != self.voice_path.resolve():
                 self.voice = PiperVoice.load(str(voice_path), use_cuda=False)
                 self.voice_path = voice_path
@@ -325,17 +329,19 @@ class Speaker:
 
     def synthesize(self, text: str) -> tuple[np.ndarray, int]:
         if getattr(self, "engine", "piper") == "zonos3":
-            try:
-                return self._synthesize_zonos_http(text)
-            except Exception as exc:
-                if settings.zonos_cli.is_file() and settings.zonos_model.is_file():
-                    try:
-                        return self._synthesize_zonos_cli(text)
-                    except Exception as cli_exc:
-                        exc = cli_exc
-                if not getattr(self, "_zonos_warned", False):
-                    self._zonos_warned = True
-                    log.warning("ZONOS3-Mini erişilemedi (%s); Piper sesine geçiliyor.", exc)
+            if time.monotonic() >= getattr(self, "_zonos_retry_after", 0.0):
+                try:
+                    return self._synthesize_zonos_http(text)
+                except Exception as exc:
+                    if settings.zonos_cli.is_file() and settings.zonos_model.is_file():
+                        try:
+                            return self._synthesize_zonos_cli(text)
+                        except Exception as cli_exc:
+                            exc = cli_exc
+                    self._zonos_retry_after = time.monotonic() + ZONOS_RETRY_COOLDOWN
+                    if not getattr(self, "_zonos_warned", False):
+                        self._zonos_warned = True
+                        log.warning("ZONOS3-Mini erişilemedi (%s); Piper sesine geçiliyor.", exc)
         return self._synthesize_piper(text)
 
     def open_stream(

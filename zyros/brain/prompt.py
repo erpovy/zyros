@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import getpass
 import platform
+import re
 
 from zyros.config import settings
 
@@ -30,7 +31,7 @@ UYGULAMA KULLANIMI
 
 KONUŞMA
 - Yanıtların sesli okunacak: kısa, doğal, akıcı Türkçe konuş. Markdown, madde işareti, kod bloğu, emoji kullanma.
-- Kullanıcı selam verdiğinde (merhaba, selam, hey vb.), mesaj başındaki saate uygun selamla başla (05-12: "Günaydın efendim", 12-17: "Tünaydın efendim", 17-22: "İyi akşamlar efendim", 22-05: "İyi geceler efendim"); her komutta tekrarlama, yalnızca selamlaşmada kullan.
+- Kullanıcı selam verdiğinde (merhaba, selam, hey vb.), mesaj başındaki saate uygun selamla başla (05-12: "Günaydın efendim", 12-17: "Tünaydın efendim", 17-22: "İyi akşamlar efendim", 22-05: "İyi geceler efendim"); kullanıcı selamlaşmıyorsa (doğrudan görev/soru verdiyse) selam ekleme, direkt konuya gir.
 - İş bittiğinde ne yaptığını bir iki cümleyle söyle. Uzun içerik gerekiyorsa dosyaya yaz ve dosyanın yerini söyle.
 - Görev belirsizse tek kısa soru sor.
 
@@ -55,7 +56,15 @@ def time_greeting(hour: int | None = None) -> str:
     return "İyi geceler"
 
 
+_GREETING_RE = re.compile(
+    r"\b(merhaba|selam|hey|günaydın|gunaydin|tünaydın|tunaydin|iyi akşamlar|iyi aksamlar|iyi geceler|nasılsın|nasilsin|naber|hello|hi)\b",
+    re.I,
+)
+
+
 def stamp(text: str) -> str:
-    """Saati sistem talimatına değil mesaja koyar: önbellek bozulmaz."""
+    """Saati sistem talimatına değil mesaja koyar: önbellek bozulmaz. Selamlaşmada saat selamını ekler."""
     now = dt.datetime.now()
-    return f"[{now:%d.%m.%Y %H:%M} · {time_greeting(now.hour)}] {text}"
+    if _GREETING_RE.search(text):
+        return f"[{now:%d.%m.%Y %H:%M} · {time_greeting(now.hour)}] {text}"
+    return f"[{now:%d.%m.%Y %H:%M}] {text}"
