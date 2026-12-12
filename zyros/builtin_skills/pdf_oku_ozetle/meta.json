@@ -1,0 +1,19 @@
+{
+  "description": "PDF, DOCX veya metin dosyalarının içeriğini temiz metin olarak okur ve özetlemeye hazır hale getirir.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Okunacak PDF, DOCX veya metin dosyasının yolu"
+      },
+      "max_chars": {
+        "type": "integer",
+        "description": "Döndürülecek azami karakter sayısı (varsayılan 8000)"
+      }
+    },
+    "required": ["path"]
+  },
+  "risks": [],
+  "version": 1
+}

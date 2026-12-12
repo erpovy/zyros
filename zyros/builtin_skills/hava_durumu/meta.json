@@ -1,0 +1,15 @@
+{
+  "description": "Belirtilen şehir için anlık hava durumu ve 3 günlük tahmini getirir.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "city": {
+        "type": "string",
+        "description": "Şehir adı (zorunlu; kullanıcı belirtmediyse ve hafızada kayıtlı şehri yoksa tahmin etme, önce kullanıcıya sor)"
+      }
+    },
+    "required": ["city"]
+  },
+  "risks": [],
+  "version": 1
+}

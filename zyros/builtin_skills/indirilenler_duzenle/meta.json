@@ -1,0 +1,19 @@
+{
+  "description": "İndirilenler (veya verilen) klasördeki dosyaları uzantılarına göre PDF, Belgeler, Gorseller, Arsivler, Kurulumlar alt klasörlerine düzenler.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "folder": {
+        "type": "string",
+        "description": "Düzenlenecek klasör yolu (boş bırakılırsa İndirilenler)"
+      },
+      "dry_run": {
+        "type": "boolean",
+        "description": "true verilirse dosya taşımadan yalnızca önizleme özeti döndürür"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "version": 1
+}

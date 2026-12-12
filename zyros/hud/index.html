@@ -182,29 +182,18 @@
           </div>
         </div>
 
-        <!-- Merkezi Akustik Çekirdek -->
-        <div id="voice-core" class="voice-core">
-          <button id="hero-orb" type="button" class="core-disc" title="Zyros'u uyandır veya sustur" aria-label="Ses çekirdeği">
-            <svg class="core-svg" viewBox="0 0 180 180" fill="none" aria-hidden="true">
-              <circle class="ring-outer" cx="90" cy="90" r="82" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="6 4"/>
-              <circle cx="90" cy="90" r="68" stroke="currentColor" stroke-opacity=".45" stroke-width="1.5"/>
-              <circle cx="90" cy="90" r="54" stroke="currentColor" stroke-opacity=".2"/>
-              <g id="bars" fill="currentColor">
-                <rect class="voice-bar" x="54" y="74" width="4" height="32" rx="2"/>
-                <rect class="voice-bar" x="63" y="64" width="4" height="52" rx="2"/>
-                <rect class="voice-bar" x="72" y="56" width="4" height="68" rx="2"/>
-                <rect class="voice-bar" x="81" y="48" width="4" height="84" rx="2"/>
-                <rect class="voice-bar" x="90" y="44" width="4" height="92" rx="2"/>
-                <rect class="voice-bar" x="99" y="52" width="4" height="76" rx="2"/>
-                <rect class="voice-bar" x="108" y="60" width="4" height="60" rx="2"/>
-                <rect class="voice-bar" x="117" y="70" width="4" height="40" rx="2"/>
-              </g>
-            </svg>
+        <!-- Merkezi Akustik Çekirdek (Speaking Orb) -->
+        <div id="voice-core" class="voice-core speaking-orb-root">
+          <button id="hero-orb" type="button" class="orb orb-btn" title="Zyros'u uyandır veya sustur" aria-label="Ses çekirdeği">
+            <canvas id="orb-halo" aria-hidden="true"></canvas>
+            <canvas id="orb-dots" aria-hidden="true"></canvas>
           </button>
           <div class="core-text">
             <h1 id="headline" class="headline-lg">Başlatılıyor</h1>
-            <p id="subline" class="body-lg muted" role="status" aria-live="polite">Sistemler hazırlanıyor</p>
+            <div id="orb-cap" class="cap" aria-live="polite"></div>
+            <p id="subline" class="body-md muted" role="status" aria-live="polite">Sistemler hazırlanıyor</p>
           </div>
+          <canvas id="orb-fx" class="fx" aria-hidden="true"></canvas>
         </div>
 
         <!-- Canlı Konuşma Dökümü (esnek tam yükseklik) -->
@@ -365,6 +354,7 @@
     </form>
   </div>
 
+<script src="speaking-orb.js"></script>
 <script src="hud.js"></script>
 </body>
 </html>

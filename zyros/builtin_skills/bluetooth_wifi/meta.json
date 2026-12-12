@@ -1,0 +1,21 @@
+{
+  "description": "Wi-Fi ve Bluetooth bağlantı durumunu gösterir ya da ilgili Windows ayar sayfasını açar.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "target": {
+        "type": "string",
+        "enum": ["status", "wifi", "bluetooth"],
+        "description": "Kontrol edilecek veya açılacak hedef"
+      },
+      "action": {
+        "type": "string",
+        "enum": ["status", "open_settings"],
+        "description": "status: mevcut durumu oku, open_settings: ayar penceresini aç"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "version": 1
+}

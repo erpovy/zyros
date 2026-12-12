@@ -1,0 +1,24 @@
+{
+  "description": "Tarih damgalı günlük not ekler, yapılacaklar listesi tutar, tamamlananları işaretler ve geçmiş günleri okur.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["add", "read", "todo", "done", "list_days"],
+        "description": "Yapılacak işlem"
+      },
+      "text": {
+        "type": "string",
+        "description": "Not veya yapılacak madde metni"
+      },
+      "date": {
+        "type": "string",
+        "description": "YYYY-MM-DD biçiminde tarih (boş bırakılırsa bugün)"
+      }
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "version": 1
+}

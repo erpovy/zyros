@@ -150,7 +150,7 @@ def run_hud(voice: bool) -> None:
 
     api = HudApi()
     window = webview.create_window(settings.name, str(Path(__file__).parent / "hud" / "index.html"), js_api=api,
-                                   width=1320, height=820, min_size=(760, 560), background_color="#0F131B")
+                                   width=1320, height=820, min_size=(760, 560), background_color="#070709")
     api._window = window
     last_level = {"mic": 0.0, "voice": 0.0}
     closing = threading.Event()

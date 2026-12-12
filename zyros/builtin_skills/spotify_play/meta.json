@@ -1,0 +1,15 @@
+{
+  "description": "Spotify masaüstü uygulamasında verilen şarkı veya sanatçıyı aratıp doğrudan oynatmayı başlatır.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "Çalınacak şarkı, sanatçı veya albüm adı (ör. 'Linkin Park In The End')"
+      }
+    },
+    "required": ["query"]
+  },
+  "risks": [],
+  "version": 1
+}

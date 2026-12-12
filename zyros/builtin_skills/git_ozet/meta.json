@@ -1,0 +1,19 @@
+{
+  "description": "Belirtilen (veya Zyros) proje klasörünün Git dalını, değişikliklerini ve son 5 commit'ini özetler; isterse VS Code'da açar.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Git proje klasörü (boş bırakılırsa Zyros)"
+      },
+      "open_vscode": {
+        "type": "boolean",
+        "description": "true ise projeyi VS Code içinde de açar"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "version": 1
+}

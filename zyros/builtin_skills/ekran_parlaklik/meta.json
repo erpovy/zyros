@@ -1,0 +1,20 @@
+{
+  "description": "Ekran parlaklığını (%0-100) veya Windows koyu/açık temasını ayarlar ya da mevcut durumu okur.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "brightness": {
+        "type": "integer",
+        "description": "Parlaklık yüzdesi (0-100)"
+      },
+      "theme": {
+        "type": "string",
+        "enum": ["dark", "light"],
+        "description": "dark (koyu) veya light (açık) tema"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "version": 1
+}

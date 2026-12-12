@@ -59,6 +59,20 @@
     list_screen_elements: "Arayüz öğelerini tara",
     read_screen_text: "Ekrandaki metni oku (OCR)",
     locate_on_screen: "Ekranda konum bul",
+    skill_spotify_play: "Spotify'da çal",
+    skill_youtube_play: "YouTube'da aç",
+    skill_hatirlatici_kur: "Hatırlatıcı",
+    skill_ekran_parlaklik: "Ekran & tema",
+    skill_bluetooth_wifi: "Wi-Fi & Bluetooth",
+    skill_indirilenler_duzenle: "Klasör düzenle",
+    skill_pdf_oku_ozetle: "Belge / PDF oku",
+    skill_hizli_dosya_bul: "Hızlı dosya ara",
+    skill_hava_durumu: "Hava durumu",
+    skill_doviz_altin: "Döviz & altın",
+    skill_gunluk_not: "Günlük notlar",
+    skill_sistem_saglik: "Sistem sağlığı",
+    skill_pencere_duzeni: "Pencere düzenle",
+    skill_git_ozet: "Git özeti",
   };
   const SLASH_COMMANDS = [
     { cmd: "/yeni", desc: "Konuşma geçmişini sıfırla", action: () => submitCommand("yeni konuşma") },
@@ -70,11 +84,19 @@
     { cmd: "/ayarlar", desc: "Beyin ve model ayarlarını aç", action: () => openSettings() },
   ];
 
+  const SEARCH_TOOLS = new Set([
+    "web_search", "fetch_page", "look_at_screen", "read_screen_text",
+    "list_screen_elements", "locate_on_screen", "skill_hizli_dosya_bul",
+    "skill_hava_durumu", "skill_doviz_altin",
+  ]);
+  const orb = window.SpeakingOrbEngine ? new window.SpeakingOrbEngine($("voice-core")) : null;
+  orb?.mount();
+
   let state = "booting";
   let mode = "approval";
   let mic = 0;
   let voice = 0;
-  let animTick = 0;
+  let orbDoneTimer = null;
   let micPaused = false;
   let ttsMuted = false;
   let pinned = false;
@@ -86,6 +108,23 @@
   let cmdHistory = [];
   let histIndex = -1;
   let slashIndex = 0;
+
+  function syncOrbState(nextState, prevState) {
+    if (!orb) return;
+    clearTimeout(orbDoneTimer);
+    if (nextState === "speaking") {
+      orb.setState("speaking");
+    } else if (nextState === "thinking" || nextState === "confirm") {
+      orb.setState("thinking");
+    } else if (nextState === "idle" && (prevState === "speaking" || prevState === "thinking")) {
+      orb.setState("done");
+      orbDoneTimer = setTimeout(() => {
+        if (state === "idle" || state === "listening") orb.setState("listening");
+      }, 1600);
+    } else {
+      orb.setState("listening");
+    }
+  }
 
   // --- DOM yardımcıları -----------------------------------------------------
   const el = (tag, cls, text) => {
@@ -519,10 +558,15 @@
   // --- Python -> HUD Olayları ----------------------------------------------
   const handlers = {
     state: (d) => {
+      const prev = state;
       state = d.state;
       document.body.dataset.state = d.state;
       $("headline").textContent = HEADLINES[d.state] || "";
       if (d.text) $("subline").textContent = d.text;
+      if (d.state === "thinking" || d.state === "booting" || d.state === "confirm") {
+        orb?.clearCaption();
+      }
+      syncOrbState(d.state, prev);
       $("thinking-bar").hidden = d.state !== "thinking";
       if (d.state === "thinking") $("thinking-text").textContent = d.text || "Düşünüyorum…";
       renderActionBtn();
@@ -561,17 +605,26 @@
       clearSteps();
       currentTurnTools = [];
       addMessage("user", "Sen", d.text);
+      orb?.sayText(d.text, { who: "user" });
     },
-    heard: (d) => addSys("🎙 " + d.text, "heard"),
+    heard: (d) => {
+      addSys("🎙 " + d.text, "heard");
+      orb?.sayText(d.text, { who: "user" });
+    },
     reply: (d) => {
       addMessage("reply", "Zyros", d.text, { tools: currentTurnTools.slice() });
       currentTurnTools = [];
       $("subline").textContent = d.text;
+      orb?.sayText(d.text, { who: "ai" });
     },
     log: (d) => addSys(d.text),
-    tool: (d) => addStep(d.name, d.args),
+    tool: (d) => {
+      addStep(d.name, d.args);
+      if (SEARCH_TOOLS.has(d.name)) orb?.setState("searching");
+    },
     tool_result: (d) => {
       finishStep(d.result);
+      if (state === "thinking") orb?.setState("thinking");
       if (d.name === "remember" || d.name === "forget") loadMemory();
       if (d.name === "create_skill" || d.name === "delete_skill") loadSkills();
     },
@@ -699,6 +752,7 @@
   $("reset").onclick = () => {
     $("log").replaceChildren();
     clearSteps();
+    orb?.clearCaption();
     api("send_text", "yeni konuşma");
   };
   $("mic-toggle").onclick = () => api("set_mic_paused", !micPaused);
@@ -809,25 +863,18 @@
     }
   });
 
-  // --- Ses Çubukları (Gerçek Mikrofon / Konuşma Seviyesi) -------------------
-  const bars = [...document.querySelectorAll(".voice-bar")];
-  function animate() {
-    animTick += 1;
-    const level = state === "speaking" ? voice : state === "listening" ? Math.max(mic, 0.08) : 0;
-    bars.forEach((bar, i) => {
-      let s;
-      if (state === "thinking") s = 0.35 + 0.3 * (0.5 + 0.5 * Math.sin(animTick / 9 - i * 0.7));
-      else if (level > 0) s = 0.25 + Math.min(level * 1.6, 0.75) * (0.55 + 0.45 * Math.sin(animTick / 4 + i * 1.3));
-      else s = 0.28 + 0.04 * Math.sin(animTick / 40 + i);
-      bar.style.transform = `scaleY(${s.toFixed(3)})`;
-      bar.style.opacity = (0.45 + s * 0.55).toFixed(2);
-    });
-    mic *= 0.92;
-    voice *= 0.9;
-    requestAnimationFrame(animate);
+  // --- Konuşma / Mikrofon Seviyesini Küreye Aktar ---------------------------
+  function feedOrbLevels() {
+    if (orb) {
+      const micLevel = state === "listening" && !micPaused ? Math.max(0.12, Math.min(1, mic * 1.4)) : 0.1;
+      orb.setLevel(micLevel);
+      orb.setExternalEnv(state === "speaking" ? Math.min(1, voice * 1.6) : 0);
+    }
+    mic *= 0.9;
+    voice *= 0.88;
+    requestAnimationFrame(feedOrbLevels);
   }
-  if (reduceMotion) bars.forEach((b) => { b.style.transform = "scaleY(.6)"; b.style.opacity = ".8"; });
-  else animate();
+  if (!reduceMotion) feedOrbLevels();
   renderMode(mode);
   renderMic();
   renderTts();

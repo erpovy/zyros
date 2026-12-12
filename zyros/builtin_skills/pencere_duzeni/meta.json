@@ -1,0 +1,24 @@
+{
+  "description": "Bir pencereyi ekranın soluna, sağına, tam ekranına yerleştirir veya iki pencereyi yan yana hizalar.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "layout": {
+        "type": "string",
+        "enum": ["sol", "sag", "tam", "yan_yana"],
+        "description": "Pencere düzeni"
+      },
+      "title": {
+        "type": "string",
+        "description": "Birinci pencere başlığı (ör. 'Chrome')"
+      },
+      "second_title": {
+        "type": "string",
+        "description": "yan_yana düzeninde sağa alınacak ikinci pencere başlığı"
+      }
+    },
+    "required": ["layout", "title"]
+  },
+  "risks": [],
+  "version": 1
+}

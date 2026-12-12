@@ -1,0 +1,15 @@
+{
+  "description": "YouTube'da arama yapıp ilk videoyu doğrudan tarayıcıda açar.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "YouTube'da açılacak video veya şarkı adı"
+      }
+    },
+    "required": ["query"]
+  },
+  "risks": [],
+  "version": 1
+}

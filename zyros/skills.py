@@ -18,11 +18,13 @@ from pathlib import Path
 from typing import Any
 
 from zyros import safety
+from zyros.config import settings
 from zyros.skill_runner import MARKER
 from zyros.tools.registry import Registry, Tool, schema
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,40}$")
 RUNNER = Path(__file__).with_name("skill_runner.py")
+BUILTIN_SKILLS_DIR = Path(__file__).resolve().parent / "builtin_skills"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RUN_TIMEOUT = 300
 PREFIX = "skill_"
@@ -47,11 +49,16 @@ def validate_code(code: str) -> str | None:
 
 
 def run_skill_file(path: Path, args: dict[str, Any], timeout: int = RUN_TIMEOUT) -> tuple[bool, str]:
+    env = {
+        **os.environ,
+        "PYTHONIOENCODING": "utf-8",
+        "ZYROS_DATA_DIR": os.environ.get("ZYROS_DATA_DIR") or str(settings.data_dir),
+    }
     try:
         proc = subprocess.run(
             [sys.executable, "-I", "-X", "utf8", str(RUNNER), str(path), json.dumps(args, ensure_ascii=False)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-            creationflags=NO_WINDOW, cwd=str(path.parent), env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            creationflags=NO_WINDOW, cwd=str(path.parent), env=env,
         )
     except subprocess.TimeoutExpired:
         return False, f"Zaman aşımı: yetenek {timeout} sn içinde bitmedi."
@@ -67,15 +74,50 @@ def run_skill_file(path: Path, args: dict[str, Any], timeout: int = RUN_TIMEOUT)
 
 
 class SkillManager:
-    def __init__(self, root: Path, registry: Registry, confirm: safety.Confirmer) -> None:
+    def __init__(
+        self,
+        root: Path,
+        registry: Registry,
+        confirm: safety.Confirmer,
+        builtin_root: Path | None = None,
+    ) -> None:
         self.root = root
         self.registry = registry
         self.confirm = confirm
+        self.builtin_root = builtin_root
+
+    def _disabled_path(self) -> Path:
+        return self.root / ".disabled.json"
+
+    def _load_disabled(self) -> set[str]:
+        p = self._disabled_path()
+        if not p.is_file():
+            return set()
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            return {str(x) for x in data} if isinstance(data, list) else set()
+        except (OSError, ValueError):
+            return set()
+
+    def _save_disabled(self, names: set[str]) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._disabled_path().write_text(json.dumps(sorted(names), ensure_ascii=False, indent=2), encoding="utf-8")
 
     # --- kayıt -----------------------------------------------------------
 
     def load_all(self) -> int:
         count = 0
+        disabled = self._load_disabled()
+        if self.builtin_root and self.builtin_root.is_dir():
+            for meta_file in sorted(self.builtin_root.glob("*/meta.json")):
+                name = meta_file.parent.name
+                if name in disabled or (self.root / name / "meta.json").is_file():
+                    continue
+                try:
+                    self._register(name, json.loads(meta_file.read_text(encoding="utf-8")), meta_file.with_name("skill.py"))
+                    count += 1
+                except (OSError, ValueError, KeyError):
+                    continue
         for meta_file in sorted(self.root.glob("*/meta.json")):
             try:
                 self._register(meta_file.parent.name, json.loads(meta_file.read_text(encoding="utf-8")))
@@ -84,11 +126,11 @@ class SkillManager:
                 continue  # bozuk yetenek atlanır, diğerleri yüklenir
         return count
 
-    def _register(self, name: str, meta: dict[str, Any]) -> None:
-        path = self.root / name / "skill.py"
+    def _register(self, name: str, meta: dict[str, Any], path: Path | None = None) -> None:
+        skill_path = path or (self.root / name / "skill.py")
 
         def call(**kwargs: Any) -> str:
-            ok, out = run_skill_file(path, kwargs)
+            ok, out = run_skill_file(skill_path, kwargs)
             return out if ok else f"Yetenek hata verdi (gerekirse create_skill ile düzelt):\n{out}"
 
         self.registry.add(Tool(
@@ -98,7 +140,7 @@ class SkillManager:
             func=call,
             risks=frozenset(meta.get("risks", [])),
             scan_args=True,
-            uses_input=uses_input_code(path.read_text(encoding="utf-8")),
+            uses_input=uses_input_code(skill_path.read_text(encoding="utf-8")),
         ))
 
     # --- araçlar ---------------------------------------------------------
@@ -142,38 +184,83 @@ class SkillManager:
         meta = {"description": description, "parameters": params, "risks": risks, "version": version}
         (staging / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         staging.rename(folder)
+        disabled = self._load_disabled()
+        if name in disabled:
+            disabled.discard(name)
+            self._save_disabled(disabled)
         self._register(name, meta)
         verb = "güncellendi" if is_update else "öğrenildi"
         return f"Yetenek {verb}: {PREFIX}{name} (sürüm {version}). Test çıktısı:\n{out[:1500]}"
 
     def list_skills(self) -> list[dict[str, Any]]:
-        result = []
+        items: dict[str, dict[str, Any]] = {}
+        disabled = self._load_disabled()
+        if self.builtin_root and self.builtin_root.is_dir():
+            for meta_file in sorted(self.builtin_root.glob("*/meta.json")):
+                name = meta_file.parent.name
+                if name in disabled:
+                    continue
+                try:
+                    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                    items[name] = {
+                        "tool": PREFIX + name,
+                        "description": meta["description"],
+                        "version": meta.get("version", 1),
+                        "risks": meta.get("risks", []),
+                        "builtin": True,
+                    }
+                except (OSError, ValueError, KeyError):
+                    continue
         for meta_file in sorted(self.root.glob("*/meta.json")):
+            name = meta_file.parent.name
             try:
                 meta = json.loads(meta_file.read_text(encoding="utf-8"))
-                result.append({"tool": PREFIX + meta_file.parent.name, "description": meta["description"],
-                               "version": meta.get("version", 1), "risks": meta.get("risks", [])})
+                items[name] = {
+                    "tool": PREFIX + name,
+                    "description": meta["description"],
+                    "version": meta.get("version", 1),
+                    "risks": meta.get("risks", []),
+                    "builtin": False,
+                }
             except (OSError, ValueError, KeyError):
                 continue
-        return result
+        return sorted(items.values(), key=lambda x: x["tool"])
 
     def show_skill(self, name: str) -> str:
         clean = name.removeprefix(PREFIX)
         if not NAME_RE.match(clean):
             return "Böyle bir yetenek yok."
         path = self.root / clean / "skill.py"
-        return path.read_text(encoding="utf-8") if path.exists() else "Böyle bir yetenek yok."
+        if path.exists():
+            return path.read_text(encoding="utf-8")
+        if self.builtin_root and clean not in self._load_disabled():
+            bpath = self.builtin_root / clean / "skill.py"
+            if bpath.exists():
+                return bpath.read_text(encoding="utf-8")
+        return "Böyle bir yetenek yok."
 
     def delete_skill(self, name: str) -> str:
         name = name.removeprefix(PREFIX)
-        folder = self.root / name
-        if not NAME_RE.match(name) or not folder.exists():
+        if not NAME_RE.match(name):
             return "Böyle bir yetenek yok."
-        trash = self.root / ".history" / f"{name}-silindi"
-        shutil.rmtree(trash, ignore_errors=True)
-        shutil.move(str(folder), str(trash))
+        folder = self.root / name
+        has_builtin = bool(self.builtin_root and (self.builtin_root / name / "skill.py").is_file())
+        disabled = self._load_disabled()
+        if not folder.exists() and (not has_builtin or name in disabled):
+            return "Böyle bir yetenek yok."
+        msg = ""
+        if folder.exists():
+            trash = self.root / ".history" / f"{name}-silindi"
+            shutil.rmtree(trash, ignore_errors=True)
+            shutil.move(str(folder), str(trash))
+            msg = f"Yetenek kaldırıldı (yedek: {trash})."
+        if has_builtin and name not in disabled:
+            disabled.add(name)
+            self._save_disabled(disabled)
+            if not msg:
+                msg = f"Yerleşik '{PREFIX}{name}' yeteneği devre dışı bırakıldı."
         self.registry.remove(PREFIX + name)
-        return f"Yetenek kaldırıldı (yedek: {trash})."
+        return msg
 
     def install_package(self, package: str) -> str:
         if not re.match(r"^[A-Za-z0-9_.\-\[\]=<>~!, ]+$", package):

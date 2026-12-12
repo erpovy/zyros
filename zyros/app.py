@@ -12,7 +12,7 @@ from zyros.brain.base import Brain
 from zyros.config import settings
 from zyros.inputlock import ESC_PRESSES, InputLock
 from zyros.memory import Memory
-from zyros.skills import SkillManager
+from zyros.skills import BUILTIN_SKILLS_DIR, SkillManager
 from zyros.tools import system as system_tools
 from zyros.tools.registry import Registry
 from zyros.voice.wake import is_yes, normalize, split_wake
@@ -89,7 +89,7 @@ class Zyros:
         system_tools.register(self.registry)
         self._register_vision()
         self.memory.register(self.registry)
-        skills = SkillManager(settings.skills_dir, self.registry, self.confirm)
+        skills = SkillManager(settings.skills_dir, self.registry, self.confirm, builtin_root=BUILTIN_SKILLS_DIR)
         self.skills = skills
         skills.register_tools()
         learned = skills.load_all()

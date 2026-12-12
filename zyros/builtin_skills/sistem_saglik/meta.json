@@ -1,0 +1,15 @@
+{
+  "description": "CPU, RAM, disk, pil, GPU sıcaklığı ve en çok bellek kullanan uygulamaların sistem sağlığı özetini verir.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "top_n": {
+        "type": "integer",
+        "description": "Listelenecek en ağır uygulama sayısı (varsayılan 5)"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "version": 1
+}

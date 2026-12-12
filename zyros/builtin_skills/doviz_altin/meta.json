@@ -1,0 +1,15 @@
+{
+  "description": "Güncel TCMB döviz kurlarını (USD, EUR, GBP, CHF) ve gram/çeyrek altın fiyatlarını getirir.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "symbols": {
+        "type": "string",
+        "description": "Virgülle ayrılmış döviz kodları (ör. 'USD,EUR'; boş bırakılırsa başlıca kurlar)"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "version": 1
+}

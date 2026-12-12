@@ -1,0 +1,31 @@
+{
+  "description": "Masaüstü, Belgeler, İndirilenler veya verilen klasör içinde dosya adı, uzantı ya da metin içeriğine göre hızlı arama yapar.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "Dosya adında aranacak metin (tümü için boş bırakılabilir)"
+      },
+      "folder": {
+        "type": "string",
+        "description": "Aranacak kök klasör (boş bırakılırsa Masaüstü, Belgeler, İndirilenler)"
+      },
+      "extension": {
+        "type": "string",
+        "description": "Uzantı filtresi (ör. 'pdf', '.docx')"
+      },
+      "content": {
+        "type": "string",
+        "description": "Metin dosyalarının içinde aranacak kelime (isteğe bağlı)"
+      },
+      "max_results": {
+        "type": "integer",
+        "description": "Azami sonuç sayısı (varsayılan 20)"
+      }
+    },
+    "required": ["query"]
+  },
+  "risks": [],
+  "version": 1
+}

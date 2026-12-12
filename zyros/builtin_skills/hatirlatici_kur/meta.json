@@ -1,0 +1,28 @@
+{
+  "description": "Belirtilen dakika veya saniye sonra sesli ve Windows bildirimli hatırlatıcı kurar ya da aktif hatırlatıcıları listeler. Kullanıcı süre veya konu belirtmediyse önce sor.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["set", "list"],
+        "description": "set: yeni hatırlatıcı kur, list: aktif olanları göster"
+      },
+      "message": {
+        "type": "string",
+        "description": "Hatırlatıcı mesajı"
+      },
+      "minutes": {
+        "type": "number",
+        "description": "Kaç dakika sonra hatırlatılacağı"
+      },
+      "seconds": {
+        "type": "number",
+        "description": "Ek saniye (isteğe bağlı)"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "version": 1
+}

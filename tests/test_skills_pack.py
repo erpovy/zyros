@@ -1,0 +1,229 @@
+"""Yerleşik 14 yetenek paketi ve SkillManager builtin_root testleri."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import zipfile
+from pathlib import Path
+
+import httpx
+import pytest
+
+from zyros import safety
+from zyros.skills import BUILTIN_SKILLS_DIR, SkillManager, run_skill_file, validate_code
+from zyros.tools.registry import Registry
+
+EXPECTED_SKILLS = {
+    "spotify_play",
+    "youtube_play",
+    "hatirlatici_kur",
+    "ekran_parlaklik",
+    "bluetooth_wifi",
+    "indirilenler_duzenle",
+    "pdf_oku_ozetle",
+    "hizli_dosya_bul",
+    "hava_durumu",
+    "doviz_altin",
+    "gunluk_not",
+    "sistem_saglik",
+    "pencere_duzeni",
+    "git_ozet",
+}
+
+
+def _load_module(name: str):
+    path = BUILTIN_SKILLS_DIR / name / "skill.py"
+    spec = importlib.util.spec_from_file_location(f"builtin_{name}", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_all_14_builtin_skills_load_and_validate(tmp_path):
+    assert BUILTIN_SKILLS_DIR.is_dir()
+    found_dirs = {p.name for p in BUILTIN_SKILLS_DIR.iterdir() if p.is_dir()}
+    assert found_dirs == EXPECTED_SKILLS
+
+    for name in EXPECTED_SKILLS:
+        skill_py = BUILTIN_SKILLS_DIR / name / "skill.py"
+        meta_json = BUILTIN_SKILLS_DIR / name / "meta.json"
+        assert skill_py.is_file()
+        assert meta_json.is_file()
+        assert validate_code(skill_py.read_text(encoding="utf-8")) is None
+        meta = json.loads(meta_json.read_text(encoding="utf-8"))
+        assert meta["description"]
+        assert meta["parameters"]["type"] == "object"
+
+    reg = Registry()
+    mgr = SkillManager(tmp_path, reg, safety.deny_all, builtin_root=BUILTIN_SKILLS_DIR)
+    assert mgr.load_all() == 14
+    listed = {item["tool"]: item for item in mgr.list_skills()}
+    assert set(listed) == {f"skill_{n}" for n in EXPECTED_SKILLS}
+    assert all(item["builtin"] is True for item in listed.values())
+
+
+def test_builtin_disable_show_and_user_override(tmp_path):
+    reg = Registry()
+    mgr = SkillManager(tmp_path, reg, safety.deny_all, builtin_root=BUILTIN_SKILLS_DIR)
+    assert mgr.load_all() == 14
+
+    assert "def run(" in mgr.show_skill("skill_hava_durumu")
+    assert "devre dışı" in mgr.delete_skill("skill_hava_durumu")
+    assert reg.get("skill_hava_durumu") is None
+    assert mgr.show_skill("skill_hava_durumu") == "Böyle bir yetenek yok."
+
+    # Yeniden yüklenince devre dışı kalmaya devam etmeli
+    reg2 = Registry()
+    mgr2 = SkillManager(tmp_path, reg2, safety.deny_all, builtin_root=BUILTIN_SKILLS_DIR)
+    assert mgr2.load_all() == 13
+    assert reg2.get("skill_hava_durumu") is None
+
+    # Kullanıcı aynı adla yeni yetenek oluşturunca tekrar etkinleşip override etmeli
+    out = mgr2.create_skill("hava_durumu", "özel", "def run(city='Ankara'):\n    return city\n")
+    assert "öğrenildi" in out
+    assert reg2.get("skill_hava_durumu") is not None
+
+
+def test_indirilenler_duzenle_dry_run_and_move(tmp_path):
+    (tmp_path / "fatura.pdf").write_bytes(b"pdf")
+    (tmp_path / "ekran.png").write_bytes(b"png")
+    (tmp_path / "paket.zip").write_bytes(b"zip")
+    (tmp_path / "indiriliyor.crdownload").write_bytes(b"part")
+    (tmp_path / "PDF").mkdir()
+    (tmp_path / "PDF" / "fatura.pdf").write_bytes(b"old")
+
+    skill_py = BUILTIN_SKILLS_DIR / "indirilenler_duzenle" / "skill.py"
+    ok, dry = run_skill_file(skill_py, {"folder": str(tmp_path), "dry_run": True})
+    assert ok and "[Önizleme]" in dry and "toplam 3 dosya" in dry
+    assert (tmp_path / "fatura.pdf").is_file()
+
+    ok, real = run_skill_file(skill_py, {"folder": str(tmp_path), "dry_run": False})
+    assert ok and "Düzenlendi" in real and "1 yarım indirme atlandı" in real
+    assert (tmp_path / "PDF" / "fatura_1.pdf").is_file()
+    assert (tmp_path / "Gorseller" / "ekran.png").is_file()
+    assert (tmp_path / "Arsivler" / "paket.zip").is_file()
+    assert (tmp_path / "indiriliyor.crdownload").is_file()
+
+
+def test_pdf_oku_ozetle_txt_docx_and_pdf(tmp_path):
+    skill_py = BUILTIN_SKILLS_DIR / "pdf_oku_ozetle" / "skill.py"
+
+    txt = tmp_path / "not.txt"
+    txt.write_text("Merhaba Zyros metin dosyası", encoding="utf-8")
+    ok, out = run_skill_file(skill_py, {"path": str(txt)})
+    assert ok and "Merhaba Zyros metin dosyası" in out
+
+    docx = tmp_path / "belge.docx"
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body><w:p><w:r><w:t>Birinci paragraf.</w:t></w:r></w:p>"
+        "<w:p><w:r><w:t>İkinci satır.</w:t></w:r></w:p></w:body></w:document>"
+    )
+    with zipfile.ZipFile(docx, "w") as zf:
+        zf.writestr("word/document.xml", doc_xml)
+    ok, out = run_skill_file(skill_py, {"path": str(docx)})
+    assert ok and "Birinci paragraf." in out and "İkinci satır." in out
+
+    pdf = tmp_path / "ornek.pdf"
+    pdf.write_bytes(
+        b"%PDF-1.4\n1 0 obj << /Length 44 >> stream\nBT /F1 12 Tf 72 712 Td (Merhaba PDF Dunyasi) Tj ET\nendstream endobj\n%%EOF"
+    )
+    ok, out = run_skill_file(skill_py, {"path": str(pdf)})
+    assert ok and "Merhaba PDF Dunyasi" in out
+
+
+def test_hizli_dosya_bul_filters(tmp_path):
+    sub = tmp_path / "projeler"
+    sub.mkdir()
+    (sub / "rapor_q4.md").write_text("Zyros yıllık özet içeriği", encoding="utf-8")
+    (sub / "rapor_q4.png").write_bytes(b"img")
+    (sub / "notlar.md").write_text("başka metin", encoding="utf-8")
+
+    skill_py = BUILTIN_SKILLS_DIR / "hizli_dosya_bul" / "skill.py"
+    ok, out = run_skill_file(
+        skill_py,
+        {"query": "rapor", "folder": str(tmp_path), "extension": "md", "content": "yıllık özet"},
+    )
+    assert ok and "rapor_q4.md" in out
+    assert "rapor_q4.png" not in out and "notlar.md" not in out
+
+
+def test_gunluk_not_crud_and_hatirlatici_validation(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZYROS_DATA_DIR", str(tmp_path))
+
+    note_py = BUILTIN_SKILLS_DIR / "gunluk_not" / "skill.py"
+    ok, out = run_skill_file(note_py, {"action": "add", "text": "Fatura gönderilecek", "date": "2026-12-12"})
+    assert ok and "2026-12-12 notlarına eklendi" in out
+
+    ok, _ = run_skill_file(note_py, {"action": "todo", "text": "Sunum hazırla", "date": "2026-12-12"})
+    assert ok
+    ok, out = run_skill_file(note_py, {"action": "done", "text": "Sunum", "date": "2026-12-12"})
+    assert ok and "tamamlandı" in out
+    ok, out = run_skill_file(note_py, {"action": "read", "date": "2026-12-12"})
+    assert ok and "Fatura gönderilecek" in out and "- [x] Sunum hazırla" in out
+    ok, out = run_skill_file(note_py, {"action": "list_days"})
+    assert ok and "2026-12-12" in out
+
+    rem_py = BUILTIN_SKILLS_DIR / "hatirlatici_kur" / "skill.py"
+    ok, out = run_skill_file(rem_py, {"action": "list"})
+    assert ok and out == "Aktif hatırlatıcı yok."
+    ok, out = run_skill_file(rem_py, {"action": "set", "message": "Test", "seconds": 0})
+    assert ok and out.startswith("HATA:")
+
+
+def test_sistem_saglik_and_git_ozet():
+    ok, health = run_skill_file(BUILTIN_SKILLS_DIR / "sistem_saglik" / "skill.py", {"top_n": 3})
+    assert ok and "CPU:" in health and "RAM:" in health
+
+    repo_root = Path(__file__).resolve().parent.parent
+    ok, git_out = run_skill_file(BUILTIN_SKILLS_DIR / "git_ozet" / "skill.py", {"path": str(repo_root)})
+    assert ok and "Dal:" in git_out and "Son commit'ler:" in git_out
+
+
+def test_hava_doviz_and_youtube_parsing_offline(monkeypatch):
+    hava = _load_module("hava_durumu")
+
+    def fake_weather_get(url, params=None, timeout=10):
+        req = httpx.Request("GET", url)
+        if "geocoding" in url:
+            return httpx.Response(200, request=req, json={"results": [{"name": "İstanbul", "country": "Türkiye", "latitude": 41.0, "longitude": 29.0}]})
+        return httpx.Response(200, request=req, json={
+            "current": {"temperature_2m": 16.5, "apparent_temperature": 15.0, "relative_humidity_2m": 65, "wind_speed_10m": 12.0, "weather_code": 2},
+            "daily": {"time": ["2026-12-12"], "temperature_2m_max": [18.0], "temperature_2m_min": [10.0], "weather_code": [1], "precipitation_probability_max": [10]},
+        })
+
+    monkeypatch.setattr(hava.httpx, "get", fake_weather_get)
+    hava_meta = json.loads((BUILTIN_SKILLS_DIR / "hava_durumu" / "meta.json").read_text(encoding="utf-8"))
+    assert "city" in hava_meta["parameters"]["required"]
+    assert hava.run("").startswith("HATA:")
+    w_out = hava.run("Istanbul")
+    assert "İstanbul (Türkiye): Parçalı bulutlu, 16.5°C" in w_out and "2026-12-12" in w_out
+
+    doviz = _load_module("doviz_altin")
+    tcmb_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Tarih_Date Tarih="12.12.2026">'
+        '<Currency CurrencyCode="USD"><ForexBuying>35.10</ForexBuying><ForexSelling>35.20</ForexSelling></Currency>'
+        '<Currency CurrencyCode="EUR"><ForexBuying>37.00</ForexBuying><ForexSelling>37.15</ForexSelling></Currency>'
+        "</Tarih_Date>"
+    )
+
+    def fake_doviz_get(url, timeout=10, headers=None):
+        req = httpx.Request("GET", url)
+        if "tcmb.gov.tr" in url:
+            return httpx.Response(200, request=req, text=tcmb_xml)
+        if "truncgil.com" in url:
+            return httpx.Response(200, request=req, json={"gram-altin": {"Alış": "3100", "Satış": "3125"}})
+        raise httpx.ConnectError("skip", request=req)
+
+    monkeypatch.setattr(doviz.httpx, "get", fake_doviz_get)
+    d_out = doviz.run("USD,EUR")
+    assert "USD/TRY: Alış 35.10 / Satış 35.20" in d_out and "Gram Altın: Alış 3100 TL / Satış 3125 TL" in d_out
+
+    yt = _load_module("youtube_play")
+    opened = []
+    monkeypatch.setattr(yt.httpx, "get", lambda *a, **kw: httpx.Response(200, request=httpx.Request("GET", a[0]), text='{"videoId":"dQw4w9WgXcQ"}'))
+    monkeypatch.setattr(yt.webbrowser, "open", lambda u: opened.append(u) or True)
+    y_out = yt.run("test")
+    assert opened == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"] and "dQw4w9WgXcQ" in y_out
