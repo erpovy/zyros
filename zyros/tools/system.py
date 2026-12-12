@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import webbrowser
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from zyros.config import settings
 from zyros.tools.registry import Registry, Tool, schema
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+MAX_FETCH_BYTES = 2 * 1024 * 1024
 
 
 def _ps(command: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
@@ -85,16 +87,31 @@ def open_url(url: str) -> str:
     return f"Tarayıcıda açıldı: {url}"
 
 
-def web_search(query: str, max_results: int = 6) -> list[dict[str, Any]]:
+def web_search(query: str, max_results: int = 6) -> list[dict[str, Any]] | str:
     from ddgs import DDGS
-    results = DDGS().text(query, region="tr-tr", max_results=max(1, min(int(max_results), 15)))
+    from ddgs.exceptions import DDGSException
+    try:
+        results = DDGS().text(query, region="tr-tr", max_results=max(1, min(int(max_results), 15)))
+    except DDGSException:
+        return "Arama sonucu bulunamadı; farklı anahtar kelimelerle tekrar dene."
     return [{"title": r.get("title"), "url": r.get("href"), "snippet": r.get("body")} for r in results]
 
 
 def fetch_page(url: str) -> str:
-    resp = httpx.get(url, follow_redirects=True, timeout=20, headers={"User-Agent": "Mozilla/5.0 Zyros"})
-    resp.raise_for_status()
-    text = re.sub(r"(?is)<(script|style|noscript|svg).*?</\1>", " ", resp.text)
+    if not re.match(r"^https?://", url):
+        url = "https://" + url
+    chunks: list[bytes] = []
+    total = 0
+    with httpx.stream("GET", url, follow_redirects=True, timeout=20,
+                      headers={"User-Agent": "Mozilla/5.0 Zyros"}) as resp:
+        resp.raise_for_status()
+        for chunk in resp.iter_bytes():
+            chunks.append(chunk)
+            total += len(chunk)
+            if total >= MAX_FETCH_BYTES:
+                break
+    raw = b"".join(chunks)[:MAX_FETCH_BYTES].decode("utf-8", errors="replace")
+    text = re.sub(r"(?is)<(script|style|noscript|svg).*?</\1>", " ", raw)
     text = re.sub(r"(?s)<[^>]+>", " ", text)
     return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
@@ -121,13 +138,15 @@ def write_file(path: str, content: str, append: bool = False) -> str:
 
 def move_path(source: str, destination: str) -> str:
     import shutil
-    dest = shutil.move(os.path.expanduser(source), os.path.expanduser(destination))
+    src = os.path.expandvars(os.path.expanduser(source))
+    dst = os.path.expandvars(os.path.expanduser(destination))
+    dest = shutil.move(src, dst)
     return f"Taşındı: {dest}"
 
 
 def delete_path(path: str) -> str:
     """Geri dönüşüm kutusuna gönderir (kalıcı silmez)."""
-    p = Path(os.path.expanduser(path)).resolve()
+    p = Path(os.path.expandvars(os.path.expanduser(path))).resolve()
     if not p.exists():
         return f"Bulunamadı: {p}"
     method = "DeleteDirectory" if p.is_dir() else "DeleteFile"
@@ -150,8 +169,19 @@ def screenshot() -> str:
 def type_text(text: str) -> str:
     import pyperclip
     import pyautogui
+    prev = None
+    try:
+        prev = pyperclip.paste()
+    except Exception:
+        pass
     pyperclip.copy(text)  # Türkçe karakterler için yapıştırma
     pyautogui.hotkey("ctrl", "v")
+    if prev is not None:
+        time.sleep(0.05)
+        try:
+            pyperclip.copy(prev)
+        except Exception:
+            pass
     return "Metin yazıldı."
 
 
@@ -241,7 +271,7 @@ def _overwrite_risk(args: dict[str, Any]) -> set[str]:
 
 
 def _move_risk(args: dict[str, Any]) -> set[str]:
-    dest = Path(os.path.expanduser(str(args.get("destination", ""))))
+    dest = Path(os.path.expandvars(os.path.expanduser(str(args.get("destination", "")))))
     return {"delete"} if dest.is_file() else set()
 
 
@@ -261,7 +291,7 @@ def register(reg: Registry) -> None:
         Tool("run_python", "Python kodu çalıştırır (geçici iş, hesaplama, veri işleme). print ile çıktı ver.",
              s({"code": str_, "timeout": int_}, ["code"]), run_python, scan_args=True),
         Tool("open_app", "Bir uygulamayı adıyla açar (Başlat menüsü kısayollarında arar). Örn: 'chrome', 'spotify', 'not defteri' için 'notepad'.",
-             s({"name": str_}), open_app, uses_input=True),
+             s({"name": str_}), open_app, scan_args=True, uses_input=True),
         Tool("open_url", "Varsayılan tarayıcıda bir web adresi açar. YouTube araması için https://www.youtube.com/results?search_query=... kullan.",
              s({"url": str_}), open_url, scan_args=True, uses_input=True),
         Tool("web_search", "İnternette arama yapar; başlık, adres ve özet döndürür.",

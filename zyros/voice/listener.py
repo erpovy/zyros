@@ -97,7 +97,10 @@ class Listener:
             try:
                 with sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=FRAME, callback=callback):
                     while self._running.is_set():
-                        frame = self._audio.get()
+                        try:
+                            frame = self._audio.get(timeout=0.5)
+                        except queue.Empty:
+                            continue
                         if self.is_muted():  # Zyros konuşurken kendi sesini duymasın
                             segmenter.reset()
                             continue
@@ -114,7 +117,10 @@ class Listener:
 
     def _transcribe(self) -> None:
         while self._running.is_set():
-            segment = self._segments.get()
+            try:
+                segment = self._segments.get(timeout=0.5)
+            except queue.Empty:
+                continue
             try:
                 text = self.recognizer.transcribe(segment)
             except Exception:

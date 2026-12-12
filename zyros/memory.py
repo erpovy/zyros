@@ -65,6 +65,10 @@ class Memory:
             return "Henüz kullanıcı hakkında kayıtlı bilgi yok."
         return "\n".join(f"- [{i}] {t}" for i, t in reversed(facts))
 
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
     def register(self, reg: Registry) -> None:
         str_ = {"type": "string"}
         reg.add(Tool("remember", "Kullanıcı hakkında kalıcı bir bilgi/tercih kaydeder (isim, sık kullanılan klasör, alışkanlık). "

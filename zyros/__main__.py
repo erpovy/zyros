@@ -48,6 +48,11 @@ def run_text() -> None:
             if text.lower() in ("çık", "exit", "quit"):
                 break
             if text:
+                if zyros.is_reset(text):
+                    if zyros.brain:
+                        zyros.brain.reset()
+                    zyros.say("Yeni bir sayfa açtım.")
+                    continue
                 zyros.busy.acquire()  # _run kilidi kendisi bırakır; terminalde eşzamanlı çalıştırılır
                 zyros._run(text)
     except (EOFError, KeyboardInterrupt):
@@ -107,8 +112,11 @@ def run_hud(voice: bool) -> None:
                                    width=1240, height=780, min_size=(720, 560), background_color="#04080f")
     api._window = window
     last_level = {"mic": 0.0, "voice": 0.0}
+    closing = threading.Event()
 
     def ui(event: str, data: dict[str, Any]) -> None:
+        if closing.is_set():
+            return
         if event in last_level:
             now = time.monotonic()
             if now - last_level[event] < LEVEL_INTERVAL:
@@ -119,6 +127,11 @@ def run_hud(voice: bool) -> None:
         except Exception:
             logging.getLogger(__name__).debug("HUD olayı gönderilemedi: %s", event)
 
+    def on_closing() -> None:
+        closing.set()
+        if api._zyros:
+            api._zyros.shutdown()
+
     def start() -> None:
         zyros = Zyros(ui, voice=voice)
         api._zyros = zyros
@@ -128,10 +141,10 @@ def run_hud(voice: bool) -> None:
             logging.getLogger(__name__).exception("Başlatma hatası")
             ui("state", {"state": "confirm", "text": f"Başlatılamadı: {exc}"})
 
+    window.events.closing += on_closing
     window.events.loaded += lambda: threading.Thread(target=start, name="boot", daemon=True).start()
     webview.start()
-    if api._zyros:
-        api._zyros.shutdown()
+    on_closing()
 
 
 def main() -> None:

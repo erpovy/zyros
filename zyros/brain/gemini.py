@@ -40,10 +40,15 @@ class GeminiBrain(LocalBrain):
     def headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {vault.get(KEY_NAME)}"}
 
+    def vision_error_message(self) -> str:
+        return f"{self.label} görüntüyü işleyemedi."
+
     def error_message(self, exc: httpx.HTTPError) -> str:
         status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
         if status == 429:
             return "Gemini ücretsiz kullanım sınırına ulaştım. Biraz sonra tekrar dene."
         if status in (401, 403):
             return "Gemini anahtarı geçersiz görünüyor."
+        if status is not None:
+            return f"Gemini isteği reddetti (HTTP {status})."
         return "Gemini'ye bağlanamadım. İnternet bağlantısını kontrol et."

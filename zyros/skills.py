@@ -149,13 +149,19 @@ class SkillManager:
     def list_skills(self) -> list[dict[str, Any]]:
         result = []
         for meta_file in sorted(self.root.glob("*/meta.json")):
-            meta = json.loads(meta_file.read_text(encoding="utf-8"))
-            result.append({"tool": PREFIX + meta_file.parent.name, "description": meta["description"],
-                           "version": meta.get("version", 1), "risks": meta.get("risks", [])})
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                result.append({"tool": PREFIX + meta_file.parent.name, "description": meta["description"],
+                               "version": meta.get("version", 1), "risks": meta.get("risks", [])})
+            except (OSError, ValueError, KeyError):
+                continue
         return result
 
     def show_skill(self, name: str) -> str:
-        path = self.root / name.removeprefix(PREFIX) / "skill.py"
+        clean = name.removeprefix(PREFIX)
+        if not NAME_RE.match(clean):
+            return "Böyle bir yetenek yok."
+        path = self.root / clean / "skill.py"
         return path.read_text(encoding="utf-8") if path.exists() else "Böyle bir yetenek yok."
 
     def delete_skill(self, name: str) -> str:

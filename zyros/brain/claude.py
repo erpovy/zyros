@@ -5,9 +5,7 @@ Elle döngü kullanılır çünkü silme/ödeme araçları çalışmadan önce k
 from __future__ import annotations
 
 import logging
-import os
-from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import anthropic
 
@@ -20,23 +18,33 @@ log = logging.getLogger(__name__)
 MAX_HISTORY_MESSAGES = 120
 
 
-def has_credentials() -> bool:
-    """API anahtarı/jetonu veya `ant auth login` profili var mı."""
-    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
-        return True
-    return (Path.home() / ".config" / "anthropic").exists()
-
-
 class ClaudeBrain(Brain):
     label = "Claude"
 
-    def __init__(self, registry: Registry, facts: callable, confirm) -> None:
+    def __init__(self, registry: Registry, facts: Callable[[], str], confirm) -> None:
         super().__init__(registry, facts, confirm)
         self.client = anthropic.Anthropic()
         self.messages: list[dict[str, Any]] = []
 
     def reset(self) -> None:
         self.messages = []
+
+    def see(self, prompt: str, image_b64: str) -> str:
+        try:
+            response = self.client.beta.messages.create(
+                model=settings.claude_model,
+                max_tokens=1024,
+                messages=[{"role": "user", "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": image_b64}},
+                    {"type": "text", "text": prompt},
+                ]}],
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+            )
+        except anthropic.APIError as exc:
+            log.error("Claude görüntü hatası: %s", exc)
+            raise RuntimeError(f"Claude görüntüyü işleyemedi: {type(exc).__name__}.") from exc
+        return "".join(b.text for b in response.content if b.type == "text").strip()
 
     def _tools(self) -> list[dict[str, Any]]:
         return [{"name": t.name, "description": t.description, "input_schema": t.parameters}

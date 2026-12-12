@@ -217,7 +217,8 @@ body[data-state="booting"] { --core: var(--outline); }
 .icon-btn:hover { background: var(--surface-highest); color: var(--primary); }
 .text-btn { background: none; border: 0; padding: var(--g-xs) var(--g-sm); border-radius: var(--r-sm); color: var(--primary); font-size: 12px; }
 .text-btn:hover { background: var(--surface-mid); }
-button:disabled { opacity: .5; cursor: wait; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+#settings-save:disabled { cursor: wait; }
 
 /* --- sağ: işlem akışı --- */
 .flow-head { display: flex; align-items: center; justify-content: space-between; gap: var(--g-sm); }

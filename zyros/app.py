@@ -40,9 +40,9 @@ def save_brain(choice: str) -> None:
 
 
 def build_brain(registry: Registry, memory: Memory, confirm, choice: str) -> Brain:
-    from zyros.brain import claude
     if choice == "claude":
-        return claude.ClaudeBrain(registry, memory.prompt_block, confirm)
+        from zyros.brain.claude import ClaudeBrain
+        return ClaudeBrain(registry, memory.prompt_block, confirm)
     if choice == "gemini":
         from zyros.brain.gemini import GeminiBrain
         return GeminiBrain(registry, memory.prompt_block, confirm)
@@ -67,6 +67,8 @@ class Zyros:
         self._confirm_pending = False
         self._state = "booting"
         self.mic_paused = False
+        self._stopped = threading.Event()
+        self._hotkey = None
         self.input_lock = InputLock(self._on_lock_change)
         self.registry.on_input = self.input_lock.acquire
 
@@ -111,7 +113,7 @@ class Zyros:
     def _bind_hotkey(self) -> None:
         try:
             import keyboard
-            keyboard.add_hotkey(settings.hotkey, self.wake)
+            self._hotkey = keyboard.add_hotkey(settings.hotkey, self.wake)
         except Exception:
             log.exception("Kısayol tuşu bağlanamadı")
 
@@ -123,8 +125,7 @@ class Zyros:
 
     def _idle_ticker(self) -> None:
         """Dinleme penceresi dolunca beklemeye döner."""
-        while True:
-            time.sleep(0.5)
+        while not self._stopped.wait(0.5):
             if self._state == "listening" and time.monotonic() > self.awake_until:
                 self.state("idle")
 
@@ -132,13 +133,14 @@ class Zyros:
         """HUD'a 2 sn'de bir sistem ölçümü gönderir (GPU 6 sn'de bir)."""
         from zyros import telemetry
         tick = 0
-        while True:
+        while not self._stopped.is_set():
             try:
                 self.ui("telemetry", telemetry.snapshot(include_gpu=tick % 3 == 0))
             except Exception:
                 log.debug("Telemetri alınamadı", exc_info=True)
             tick += 1
-            time.sleep(TELEMETRY_SECONDS)
+            if self._stopped.wait(TELEMETRY_SECONDS):
+                break
 
     def set_mic_paused(self, paused: bool) -> None:
         self.mic_paused = bool(paused)
@@ -182,22 +184,33 @@ class Zyros:
             return
         self.submit(command)
 
+    @staticmethod
+    def is_reset(command: str) -> bool:
+        norm = normalize(command)
+        return any(p in norm for p in RESET_PHRASES) and len(norm.split()) <= 3
+
+    def _run_reset(self) -> None:
+        try:
+            if self.brain:
+                self.brain.reset()
+            self.say("Yeni bir sayfa açtım.")
+        finally:
+            self.busy.release()
+
     def submit(self, command: str) -> None:
         """Sesli veya yazılı komutu arka planda çalıştırır."""
+        if not self.brain:
+            return
         norm = normalize(command)
         if norm in STOP_WORDS:
             if self.speaker:
                 self.speaker.stop()
             return
-        if any(p in norm for p in RESET_PHRASES) and len(norm.split()) <= 3:
+        if self.is_reset(command):
             if not self.busy.acquire(blocking=False):
                 self.ui("log", {"text": "Görev sürerken sıfırlanamaz."})
                 return
-            try:
-                self.brain.reset()
-                self.say("Yeni bir sayfa açtım.")
-            finally:
-                self.busy.release()
+            threading.Thread(target=self._run_reset, name="reset", daemon=True).start()
             return
         if not self.busy.acquire(blocking=False):
             self.ui("log", {"text": "Önceki görev sürüyor; bitince tekrar söyle."})
@@ -275,14 +288,14 @@ class Zyros:
             if choice == self.brain_choice and not model_changed:  # anahtar her çağrıda okunur
                 save_brain(choice)
                 return f"Kaydedildi. Beyin: {self.brain.label}"
-            return self._swap_brain(choice, old_model)
+            return self._swap_brain(choice, old_model, restore_model=model is not None)
         except Exception as exc:
             log.error("Beyin değiştirilemedi: %s", type(exc).__name__)
             return f"Değiştirilemedi: {exc}" if isinstance(exc, RuntimeError) else "Değiştirilemedi."
         finally:
             self.busy.release()
 
-    def _swap_brain(self, choice: str, old_model: Path) -> str:
+    def _swap_brain(self, choice: str, old_model: Path, restore_model: bool = False) -> str:
         """Yeni beyni kurar. Yerel→yerel model değişiminde aynı port için önce eski sunucu kapatılır;
         yeni model açılamazsa eski model geri yüklenir."""
         old = self.brain
@@ -292,8 +305,9 @@ class Zyros:
         try:
             new = build_brain(self.registry, self.memory, self.confirm, choice)
         except Exception:
-            if closed_first:
+            if restore_model or closed_first:
                 prefs.save(local_model=str(old_model))
+            if closed_first:
                 self.brain = build_brain(self.registry, self.memory, self.confirm, "local")
             raise
         if not closed_first:
@@ -340,11 +354,30 @@ class Zyros:
             self._confirm_event.set()
 
     def shutdown(self) -> None:
-        self.input_lock.release()
-        if self.listener:
+        stopped = getattr(self, "_stopped", None)
+        if stopped:
+            if stopped.is_set():
+                return
+            stopped.set()
+        if getattr(self, "input_lock", None):
+            self.input_lock.release()
+        if getattr(self, "_confirm_pending", False):
+            self._confirm_pending = False
+            self._confirm_result = False
+            self._confirm_event.set()
+        hotkey = getattr(self, "_hotkey", None)
+        if hotkey is not None:
+            try:
+                import keyboard
+                keyboard.remove_hotkey(hotkey)
+            except Exception:
+                pass
+            self._hotkey = None
+        if getattr(self, "listener", None):
             self.listener.stop()
-        if self.speaker:
+        if getattr(self, "speaker", None):
             self.speaker.stop()
-        close = getattr(self.brain, "close", None)
-        if close:
-            close()
+        self._close(getattr(self, "brain", None))
+        mem = getattr(self, "memory", None)
+        if mem is not None:
+            mem.close()

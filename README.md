@@ -14,7 +14,7 @@ Windows bilgisayarını sesle yöneten, görevleri araçlarla gerçekten yapan v
 - Yalnızca **"Zyros"** dersen "Efendim?" der ve sonraki cümleni dinler.
 - Zyros yanıt verdikten sonra 10 saniye boyunca uyandırma kelimesine gerek kalmadan dinlemeye devam eder.
 - **Ctrl+Alt+Z**: konuşmayı keser ve dinlemeye başlar.
-- **"dur" / "sus"**: konuşmayı keser. **"yeni konuşma"**: konuşma geçmişini sıfırlar.
+- **"dur" / "sus"** (yazılı/dinlerken), **Ctrl+Alt+Z** veya HUD durdur düğmesi: konuşmayı keser. **"yeni konuşma"**: konuşma geçmişini sıfırlar. (Zyros konuşurken yankıyı önlemek için mikrofon kapatılır; konuşmayı sesin ortasında kesmek için Ctrl+Alt+Z veya HUD düğmesini kullan.)
 - HUD'daki yazı kutusundan yazarak da komut verebilirsin.
 
 ## Ekranı görme
@@ -86,7 +86,7 @@ Model ve ses dosyaları Qaira'dan (`E:\QairaData`) okunur, kopyalanmaz:
 
 Proje yapısı:
 - `zyros/app.py`: orkestratör.
-- `zyros/brain/`: Claude ve yerel model.
+- `zyros/brain/`: Claude, Gemini ve yerel model.
 - `zyros/tools/`: araçlar.
 - `zyros/skills.py`: yetenek üretme.
 - `zyros/voice/`: konuşma tanıma, seslendirme, uyandırma kelimesi.

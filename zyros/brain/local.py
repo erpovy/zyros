@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import subprocess
 from pathlib import Path
 import time
@@ -74,23 +75,25 @@ def server_alive() -> bool:
         return False
 
 
-def start_server(model: Path, mmproj: Path | None = None) -> subprocess.Popen | None:
+def start_server(model: Path, mmproj: Path | None = None, api_key: str = "") -> subprocess.Popen | None:
+    port = settings.llama_url.rsplit(":", 1)[-1].strip("/")
     if server_alive():
         running = served_model()
         if running and Path(running).resolve() != model.resolve():
-            raise RuntimeError(f"8090 portunda başka bir model çalışıyor ({Path(running).stem}); önce onu kapat.")
+            raise RuntimeError(f"{port} portunda başka bir model çalışıyor ({Path(running).stem}); önce onu kapat.")
         return None
     if not settings.llama_server.exists() or not model.is_file():
         raise RuntimeError(f"Yerel model bulunamadı: {settings.llama_server} / {model}")
-    port = settings.llama_url.rsplit(":", 1)[-1].strip("/")
     # -ngl verilmez: --fit katmanları GPU belleğine sığacak kadar yerleştirir (büyük modeller de açılır).
     cmd = [str(settings.llama_server), "-m", str(model), "--host", "127.0.0.1", "--port", port,
            "-c", str(settings.llama_ctx), "--fit", "on", "-np", "1", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0",
            "-b", "256", "-ub", "64", "--jinja", "--reasoning-format", "deepseek", "--alias", "zyros-local"]
     cmd += ["--mmproj", str(mmproj)] if mmproj else ["--no-mmproj"]
-    log_file = (settings.data_dir / "llama-server.log").open("w", encoding="utf-8")
-    proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
-                            cwd=str(settings.llama_server.parent))
+    if api_key:
+        cmd += ["--api-key", api_key]
+    with (settings.data_dir / "llama-server.log").open("w", encoding="utf-8") as log_file:
+        proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
+                                cwd=str(settings.llama_server.parent))
     deadline = time.monotonic() + START_TIMEOUT
     while time.monotonic() < deadline:
         if proc.poll() is not None:
@@ -112,14 +115,17 @@ class LocalBrain(Brain):
         return f"{settings.llama_url}/v1/chat/completions"
 
     def headers(self) -> dict[str, str]:
-        return {}
+        token = getattr(self, "_api_key", "")
+        return {"Authorization": f"Bearer {token}"} if token else {}
 
     def __init__(self, registry, facts, confirm) -> None:
         super().__init__(registry, facts, confirm)
         self.model_path = current_model()
         self.label = f"Yerel ({self.model_path.stem})"
         self.mmproj = find_mmproj(self.model_path)
-        self.process = start_server(self.model_path, self.mmproj)
+        token = secrets.token_urlsafe(24)
+        self.process = start_server(self.model_path, self.mmproj, api_key=token)
+        self._api_key = token if self.process is not None else ""
         self.messages: list[dict[str, Any]] = []
 
     def reset(self) -> None:
@@ -144,6 +150,10 @@ class LocalBrain(Brain):
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]
 
+    def vision_error_message(self) -> str:
+        return (f"{self.label} görüntüyü işleyemedi; bu model ekranı göremiyor olabilir "
+                "(yerelde görüntü destekli model: gemma-4-E4B).")
+
     def see(self, prompt: str, image_b64: str) -> str:
         body = {"model": self.model, "max_tokens": 800, "temperature": 0.2,
                 "messages": [{"role": "user", "content": [
@@ -154,9 +164,16 @@ class LocalBrain(Brain):
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
             log.error("Görüntü isteği reddedildi: %s %s", exc.response.status_code, exc.response.text[:300])
-            raise RuntimeError(f"{self.label} görüntüyü işleyemedi; bu model ekranı göremiyor olabilir "
-                               "(yerelde görüntü destekli model: gemma-4-E4B).") from exc
-        return (resp.json()["choices"][0]["message"].get("content") or "").strip()
+            if exc.response.status_code in (401, 403, 429):
+                raise RuntimeError(self.error_message(exc)) from exc
+            raise RuntimeError(self.vision_error_message()) from exc
+        except httpx.HTTPError as exc:
+            log.error("Görüntü isteği başarısız: %s", exc)
+            raise RuntimeError(self.error_message(exc)) from exc
+        choices = resp.json().get("choices") or []
+        if not choices:
+            raise RuntimeError(f"{self.label} görüntü için boş yanıt döndürdü.")
+        return (choices[0]["message"].get("content") or "").strip()
 
     def error_message(self, exc: httpx.HTTPError) -> str:
         return "Yerel modelle bağlantı kurulamadı."
@@ -178,10 +195,11 @@ class LocalBrain(Brain):
             if not calls:
                 return (message.get("content") or "").strip() or "Tamam."
             for call in calls:
-                name = call["function"]["name"]
+                fn = call.get("function") or {}
+                name = fn.get("name") or ""
                 try:
-                    args = json.loads(call["function"].get("arguments") or "{}")
-                except json.JSONDecodeError:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except (json.JSONDecodeError, TypeError):
                     args = None
                 emit("tool", {"name": name, "args": args})
                 output = (self.registry.execute(name, args, self.confirm) if isinstance(args, dict)

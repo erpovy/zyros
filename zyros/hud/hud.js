@@ -16,6 +16,7 @@
     lock_screen: "Ekranı kilitle", remember: "Hafızaya kaydet", forget: "Hafızadan sil", recall: "Hafızada ara",
     conversation_history: "Konuşma geçmişi", create_skill: "Yeni yetenek yaz", list_skills: "Yetenekleri listele",
     show_skill: "Yetenek kodunu göster", delete_skill: "Yeteneği kaldır", install_package: "Paket kur",
+    look_at_screen: "Ekranı gör", locate_on_screen: "Ekranda konum bul",
   };
 
   let state = "booting", mic = 0, voice = 0, t = 0, micPaused = false, voiceEnabled = true;
@@ -212,7 +213,7 @@
     renderModels(info);
     $("gemini-key").value = ""; $("settings-status").textContent = "";
     syncFields(); $("settings").hidden = false;
-    document.querySelector('input[name="brain"]:checked').focus();
+    (document.querySelector('input[name="brain"]:checked') || document.querySelector('input[name="brain"]'))?.focus();
   }
   $("settings-open").onclick = openSettings;
   $("pick-model").onclick = async () => {
@@ -225,6 +226,7 @@
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const choice = selectedBrain(), key = $("gemini-key").value.trim();
+    if (!choice) { $("settings-status").textContent = "Lütfen bir beyin seç."; return; }
     const model = choice === "local" ? $("local-model").value : "";
     $("settings-save").disabled = true;
     $("settings-status").textContent = choice === "local" ? "Yerel model yükleniyor, bir dakika sürebilir…" : "Kaydediliyor…";

@@ -16,6 +16,7 @@ import io
 import logging
 import os
 import re
+import threading
 from ctypes import wintypes
 from dataclasses import dataclass
 
@@ -23,6 +24,7 @@ log = logging.getLogger(__name__)
 MAX_SIDE = {"window": 1280, "screen": 2048}
 WDA_EXCLUDEFROMCAPTURE = 0x11
 SCALE = 1000
+SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 76, 77, 78, 79
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,8 @@ def _user32():
     u = ctypes.WinDLL("user32", use_last_error=True)
     u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     u.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+    u.GetSystemMetrics.argtypes = [ctypes.c_int]
+    u.GetSystemMetrics.restype = ctypes.c_int
     return u
 
 
@@ -68,19 +72,36 @@ def target_window():
     return None
 
 
+def clamp_box(win_box: tuple[int, int, int, int], bounds: tuple[int, int, int, int]) -> tuple[int, int, int, int] | None:
+    """Pencere dikdörtgenini sanal ekran sınırlarına kırpar; çok küçükse None döner."""
+    wl, wt, ww, wh = win_box
+    vx, vy, vw, vh = bounds
+    x1, y1 = max(wl, vx), max(wt, vy)
+    x2, y2 = min(wl + ww, vx + vw), min(wt + wh, vy + vh)
+    return (x1, y1, x2 - x1, y2 - y1) if x2 - x1 >= 20 and y2 - y1 >= 20 else None
+
+
+def _virtual_bounds() -> tuple[int, int, int, int]:
+    u = _user32()
+    return (u.GetSystemMetrics(SM_XVIRTUALSCREEN), u.GetSystemMetrics(SM_YVIRTUALSCREEN),
+            u.GetSystemMetrics(SM_CXVIRTUALSCREEN), u.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+
+
 def capture(area: str = "window") -> Shot:
-    import pyautogui
+    from PIL import ImageGrab
     hide_own_windows()
-    screen_w, screen_h = pyautogui.size()
     win = target_window() if area == "window" else None
-    if win:
-        left, top = max(win.left, 0), max(win.top, 0)
-        width, height = min(win.width, screen_w - left), min(win.height, screen_h - top)
-        image, title = pyautogui.screenshot(region=(left, top, width, height)), win.title
+    box = clamp_box((win.left, win.top, win.width, win.height), _virtual_bounds()) if win else None
+    if win and box:
+        left, top, width, height = box
+        image = ImageGrab.grab(bbox=(left, top, left + width, top + height), all_screens=True)
+        title = win.title
     else:
-        left, top, width, height = 0, 0, screen_w, screen_h
-        image, title = pyautogui.screenshot(), "tüm ekran"
-    image.thumbnail((MAX_SIDE["window" if win else "screen"],) * 2)
+        image = ImageGrab.grab()
+        left, top = 0, 0
+        width, height = image.size
+        title = "tüm ekran"
+    image.thumbnail((MAX_SIDE["window" if win and box else "screen"],) * 2)
     buf = io.BytesIO()
     image.save(buf, format="PNG")
     return Shot(base64.b64encode(buf.getvalue()).decode("ascii"), left, top, width, height, title)
@@ -123,7 +144,8 @@ LOCATE_PROMPT = ('Screenshot of a computer window ({title}). Detect "{target}". 
 FILLER = re.compile(r"\b(düğmesi|düğme|butonu|buton|bağlantısı|bağlantı|linki|simgesi|ikonu|alanı|kutusu|sekmesi|menüsü)\b")
 UIA_IS_OFFSCREEN = 30022
 TREE_SCOPE_DESCENDANTS = 4
-_uia_client = None
+_uia_mod_lock = threading.Lock()
+_uia_mod = None
 
 
 def _clean(text: str) -> str:
@@ -145,23 +167,23 @@ def best_match(items: list[tuple[str, tuple[int, int, int, int]]], target: str):
     return best
 
 
-def _uia():
-    global _uia_client
-    if _uia_client is None:
-        import comtypes.client
-        comtypes.client.GetModule("UIAutomationCore.dll")
-        from comtypes.gen import UIAutomationClient as U
-        _uia_client = comtypes.client.CreateObject(U.CUIAutomation, interface=U.IUIAutomation)
-    return _uia_client
+def _uia_create():
+    global _uia_mod
+    import comtypes.client
+    with _uia_mod_lock:
+        if _uia_mod is None:
+            comtypes.client.GetModule("UIAutomationCore.dll")
+            from comtypes.gen import UIAutomationClient as U
+            _uia_mod = U
+    return comtypes.client.CreateObject(_uia_mod.CUIAutomation, interface=_uia_mod.IUIAutomation)
 
 
-def uia_items(hwnd: int) -> list[tuple[str, tuple[int, int, int, int]]]:
-    """Penceredeki ekranda görünen, adı olan arayüz öğeleri."""
-    import comtypes
-    comtypes.CoInitialize()  # araçlar ayrı iş parçacığında çalışır
-    uia = _uia()
-    found = uia.ElementFromHandle(hwnd).FindAll(
-        TREE_SCOPE_DESCENDANTS, uia.CreatePropertyCondition(UIA_IS_OFFSCREEN, False))
+def _uia_items_in_apt(hwnd: int) -> list[tuple[str, tuple[int, int, int, int]]]:
+    uia = _uia_create()
+    root = uia.ElementFromHandle(hwnd)
+    if not root:
+        return []
+    found = root.FindAll(TREE_SCOPE_DESCENDANTS, uia.CreatePropertyCondition(UIA_IS_OFFSCREEN, False))
     items = []
     for i in range(found.Length):
         el = found.GetElement(i)
@@ -169,6 +191,16 @@ def uia_items(hwnd: int) -> list[tuple[str, tuple[int, int, int, int]]]:
         if el.CurrentName:
             items.append((el.CurrentName, (r.left, r.top, r.right, r.bottom)))
     return items
+
+
+def uia_items(hwnd: int) -> list[tuple[str, tuple[int, int, int, int]]]:
+    """Penceredeki ekranda görünen, adı olan arayüz öğeleri."""
+    import comtypes
+    comtypes.CoInitialize()  # araçlar ayrı iş parçacığında çalışır
+    try:
+        return _uia_items_in_apt(hwnd)
+    finally:
+        comtypes.CoUninitialize()
 
 
 def locate_by_name(target: str, area: str):

@@ -501,3 +501,184 @@ def test_locate_uses_ui_automation_first(monkeypatch):
     monkeypatch.setattr(vision, "locate_by_name", lambda target, area: ("Kaydet", (100, 200, 140, 220)))
     out = vision.locate(lambda p, i: pytest.fail("görüntüye gerek yok"), "Kaydet")
     assert "x=120, y=210" in out and "kesin" in out
+
+
+# --- ikinci denetim regresyon testleri ----------------------------------------
+
+def test_clamp_box_multimonitor_and_offscreen():
+    from zyros.vision import clamp_box
+    bounds = (-1920, 0, 3840, 1080)  # sol monitör + ana monitör
+    assert clamp_box((-1500, 50, 800, 600), bounds) == (-1500, 50, 800, 600)
+    assert clamp_box((-2100, -100, 500, 400), bounds) == (-1920, 0, 320, 300)
+    assert clamp_box((5000, 5000, 400, 300), bounds) is None
+
+
+def test_uia_items_per_call_and_uninitializes(monkeypatch):
+    import sys
+    import types
+    from zyros import vision
+
+    events = []
+
+    class FakeRect:
+        left, top, right, bottom = 10, 20, 30, 40
+
+    class FakeEl:
+        CurrentName = "Kaydet"
+        CurrentBoundingRectangle = FakeRect()
+
+    class FakeFound:
+        Length = 1
+        def GetElement(self, i):
+            return FakeEl()
+
+    class FakeRoot:
+        def FindAll(self, scope, cond):
+            if events.count("init") == 2:
+                raise RuntimeError("boom")
+            return FakeFound()
+
+    class FakeUia:
+        def CreatePropertyCondition(self, prop, val):
+            return None
+        def ElementFromHandle(self, hwnd):
+            return FakeRoot()
+
+    def fake_create():
+        events.append("create")
+        return FakeUia()
+
+    fake_comtypes = types.SimpleNamespace(
+        CoInitialize=lambda: events.append("init"),
+        CoUninitialize=lambda: events.append("uninit"),
+    )
+    monkeypatch.setitem(sys.modules, "comtypes", fake_comtypes)
+    monkeypatch.setattr(vision, "_uia_create", fake_create)
+
+    items = vision.uia_items(123)
+    assert items == [("Kaydet", (10, 20, 30, 40))]
+    with pytest.raises(RuntimeError, match="boom"):
+        vision.uia_items(123)
+    assert events == ["init", "create", "uninit", "init", "create", "uninit"]
+
+
+def test_claude_brain_see_sends_image_block(monkeypatch):
+    from zyros.brain import claude
+
+    captured = {}
+
+    class FakeMessages:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return type("Resp", (), {"content": [type("B", (), {"type": "text", "text": "Not defteri açık."})()]})()
+
+    fake_client = type("Client", (), {"beta": type("Beta", (), {"messages": FakeMessages()})()})()
+    monkeypatch.setattr(claude.anthropic, "Anthropic", lambda: fake_client)
+    brain = claude.ClaudeBrain(Registry(), lambda: "", safety.deny_all)
+    assert brain.see("Ne var?", "QUJD") == "Not defteri açık."
+    content = captured["messages"][0]["content"]
+    assert content[0]["type"] == "image" and content[0]["source"]["data"] == "QUJD"
+    assert content[1] == {"type": "text", "text": "Ne var?"}
+
+
+def test_set_brain_gemini_to_local_failure_restores_old_model(tmp_path, monkeypatch):
+    import threading
+    from zyros import app, prefs
+    from zyros.brain import local
+
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+    old_m, new_m = tmp_path / "old.gguf", tmp_path / "new.gguf"
+    old_m.write_bytes(b"x")
+    new_m.write_bytes(b"x")
+    prefs.save(brain="gemini", local_model=str(old_m))
+
+    def fail_build(r, m, c, choice):
+        raise RuntimeError("açılamadı")
+
+    monkeypatch.setattr(app, "build_brain", fail_build)
+    z = object.__new__(app.Zyros)
+    z.registry = z.memory = z.confirm = None
+    z.busy, z.ui = threading.Lock(), lambda *a: None
+    z.brain, z.brain_choice = type("G", (), {"label": "Gemini"})(), "gemini"
+
+    msg = z.set_brain("local", "", str(new_m))
+    assert "açılamadı" in msg
+    assert local.current_model() == old_m
+    assert app.saved_brain() == "gemini"
+
+
+def test_gemini_vision_and_http_error_messages(monkeypatch):
+    import httpx
+    from zyros.brain import gemini
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    brain = gemini.GeminiBrain(Registry(), lambda: "", safety.deny_all)
+
+    def fail_status(code):
+        def _post(url, json, headers, timeout):
+            return httpx.Response(code, request=httpx.Request("POST", url), text="err")
+        return _post
+
+    monkeypatch.setattr(httpx, "post", fail_status(429))
+    with pytest.raises(RuntimeError, match="sınır"):
+        brain.see("?", "QUJD")
+
+    monkeypatch.setattr(httpx, "post", fail_status(400))
+    with pytest.raises(RuntimeError) as exc_info:
+        brain.see("?", "QUJD")
+    assert "gemma-4" not in str(exc_info.value) and "görüntüyü işleyemedi" in str(exc_info.value)
+
+
+def test_show_skill_rejects_path_traversal_and_list_skips_corrupt(tmp_path):
+    mgr = SkillManager(tmp_path, Registry(), confirm=safety.deny_all)
+    mgr.create_skill("merhaba", "selam", "def run():\n    return 'ok'\n")
+    bad = tmp_path / "bozuk"
+    bad.mkdir()
+    (bad / "meta.json").write_text("{not-json", encoding="utf-8")
+
+    assert mgr.show_skill("../secret") == "Böyle bir yetenek yok."
+    assert mgr.show_skill("skill_../secret") == "Böyle bir yetenek yok."
+    skills = mgr.list_skills()
+    assert [s["tool"] for s in skills] == ["skill_merhaba"]
+
+
+def test_app_shutdown_is_idempotent_and_closes_memory(tmp_path, monkeypatch):
+    from dataclasses import replace
+    import threading
+    from zyros import app
+
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path))
+    z = app.Zyros(lambda *a: None, voice=False)
+    z.memory.remember("test bilgisi")
+    closed = []
+    z.brain = type("B", (), {"close": lambda self: closed.append("brain")})()
+
+    done = threading.Event()
+    z._confirm_pending = True
+    def waiter():
+        z._confirm_event.wait(2)
+        done.set()
+    t = threading.Thread(target=waiter, daemon=True)
+    t.start()
+
+    z.shutdown()
+    z.shutdown()  # ikinci çağrı güvenle atlanır
+    t.join(timeout=1)
+    assert done.is_set()
+    assert closed == ["brain"]
+    with pytest.raises(Exception):
+        z.memory.facts()  # SQLite bağlantısı kapatıldı
+
+
+def test_web_search_handles_ddgs_exception(monkeypatch):
+    import ddgs
+    from ddgs.exceptions import DDGSException
+    from zyros.tools import system
+
+    class FakeDDGS:
+        def text(self, *args, **kwargs):
+            raise DDGSException("No results found.")
+
+    monkeypatch.setattr(ddgs, "DDGS", FakeDDGS)
+    out = system.web_search("olmayan sorgu")
+    assert isinstance(out, str) and "bulunamadı" in out

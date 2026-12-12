@@ -99,8 +99,14 @@ class InputLock:
 
     def release(self) -> None:
         with self._mutex:
-            if self.active and self._thread_id:
-                _user32().PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+            thread = self._thread
+            tid = self._thread_id
+            if thread is not None and thread.is_alive() and tid:
+                _user32().PostThreadMessageW(tid, WM_QUIT, 0, 0)
+            else:
+                thread = None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2)
 
     def _notify(self, locked: bool) -> None:
         # Kanca iş parçacığı asla bekletilmez; yoksa Windows kancayı zaman aşımına sokar.
