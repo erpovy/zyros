@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zyros</title>
+<title>Zyros Komuta Merkezi</title>
 <link rel="stylesheet" href="hud.css">
 </head>
 <body data-state="booting">
-  <!-- Simge seti (çevrimdışı çalışsın diye satır içi) -->
+  <!-- Çevrimdışı satır içi simge seti -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="i-desktop" viewBox="0 0 24 24"><path d="M3 4h18v12H3zM8 20h8M12 16v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5.5" width="4" height="13" rx="1" fill="currentColor"/><rect x="13.5" y="5.5" width="4" height="13" rx="1" fill="currentColor"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
     <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
     <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
@@ -22,12 +23,24 @@
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
     <symbol id="i-speed" viewBox="0 0 24 24"><path d="M4 16a8 8 0 1 1 16 0M12 16l4-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
     <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3.5L9 6h6l1.5 2H20v11H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
-    <symbol id="i-brain" viewBox="0 0 24 24"><path d="M9 4.5a3 3 0 0 0-3 3 3 3 0 0 0-1.5 5.5A3 3 0 0 0 9 18.5V4.5zM15 4.5a3 3 0 0 1 3 3 3 3 0 0 1 1.5 5.5 3 3 0 0 1-4.5 5.5V4.5zM9 19.5h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2.8" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+    <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V6l11-2v12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="17.5" cy="16" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-volume-off" viewBox="0 0 24 24"><path d="M11 5L6 9H3v6h3l5 4V5zM22 9l-6 6M16 9l6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3v2H7v-2l3-3-1-5zM12 14v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 6h16v12H4zM8 10l3 2.5L8 15M13 15h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
   </svg>
 
   <div class="app">
-    <!-- Üst komuta çubuğu -->
+    <!-- Üst Komuta Çubuğu -->
     <header class="topbar">
+      <!-- Marka & Yerel Gizlilik Kilidi -->
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
@@ -39,56 +52,89 @@
         <div class="brand-text">
           <div class="row">
             <span class="title-md">ZYROS ÇEKİRDEK</span>
-            <span id="brain-badge" class="badge badge-success" role="status">Yerel • Çevrimdışı</span>
+            <button id="brain-badge" type="button" class="badge badge-success" role="status" title="Beyin ve model ayarlarını aç">Yerel • Çevrimdışı</button>
           </div>
-          <span id="brain-line" class="mono-sm muted">beyin: —</span>
+          <span id="brain-line" class="mono-sm muted">beyin: — • 0 Byte Bulut Aktarımı</span>
         </div>
       </div>
 
+      <!-- Çalışma Modu Seçici -->
+      <div role="tablist" aria-label="Çalışma modu" class="mode-switcher">
+        <button role="tab" id="mode-approval" data-mode="approval" aria-selected="true" tabindex="0" type="button" class="mode-tab active">Kritik Onay</button>
+        <button role="tab" id="mode-live" data-mode="live" aria-selected="false" tabindex="-1" type="button" class="mode-tab">Canlı Uygula</button>
+        <button role="tab" id="mode-plan" data-mode="plan" aria-selected="false" tabindex="-1" type="button" class="mode-tab">Önce Planla</button>
+      </div>
+
+      <!-- Aktif Pencere & Kontroller -->
       <div class="topbar-right">
-        <div class="chip" title="Etkin pencere">
+        <div class="chip" title="Etkin masaüstü penceresi">
           <svg class="ic primary" aria-hidden="true"><use href="#i-desktop"/></svg>
           <span id="active-window" class="mono-sm">Aktif: —</span>
         </div>
         <span id="lock-chip" class="badge badge-warning" role="status" hidden>
           <svg class="ic-sm" aria-hidden="true"><use href="#i-lock"/></svg> Girdi kilitli • Esc ×3
         </span>
-        <button id="settings-open" type="button" class="icon-btn" aria-label="Ayarlar" title="Ayarlar">
+        <button id="tts-toggle" type="button" class="icon-btn" aria-pressed="false" title="Sesli yanıtı aç/kapat" aria-label="Sesli yanıtı aç/kapat">
+          <svg class="ic" aria-hidden="true"><use id="tts-icon" href="#i-volume"/></svg>
+        </button>
+        <button id="pin-toggle" type="button" class="icon-btn" aria-pressed="false" title="Pencereyi üstte tut" aria-label="Pencereyi üstte tut">
+          <svg class="ic" aria-hidden="true"><use href="#i-pin"/></svg>
+        </button>
+        <button id="settings-open" type="button" class="icon-btn" title="Beyin ve model ayarları (Ctrl+,)" aria-label="Ayarlar">
           <svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg>
         </button>
-        <button id="stop" type="button" class="icon-btn" aria-label="Konuşmayı sustur" title="Konuşmayı sustur">
-          <svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg>
+        <button id="stop" type="button" class="icon-btn" title="Konuşmayı durdur / mikrofonu duraklat" aria-label="Durdur veya duraklat">
+          <svg class="ic" aria-hidden="true"><use id="stop-icon" href="#i-pause"/></svg>
         </button>
       </div>
     </header>
 
+    <!-- 3 Sütunlu Asimetrik Komuta Kokpiti -->
     <main class="cockpit">
-      <!-- SOL: modeller, telemetri, hızlı komutlar -->
+      <!-- SOL SÜTUN: Modeller, Telemetri, Hızlı Makrolar -->
       <aside class="rail rail-left">
         <article class="card">
           <header class="card-head">
             <h2 class="title-md">Modeller</h2>
-            <span class="dot dot-success" role="status" aria-label="Modeller hazır"></span>
+            <button id="brain-card-btn" type="button" class="dot-btn" title="Model değiştir" aria-label="Model değiştir">
+              <span class="dot dot-success" role="status"></span>
+            </button>
           </header>
           <div class="kv-list">
             <div class="kv">
-              <div class="kv-text"><span id="model-brain" class="label-lg">—</span><span class="mono-sm muted">Akıl yürütme</span></div>
-              <span id="model-brain-state" class="mono-sm success">Hazır</span>
+              <div class="kv-text">
+                <span id="model-brain" class="label-lg">—</span>
+                <span class="mono-sm muted">Akıl Yürütme</span>
+              </div>
+              <span id="model-latency" class="mono-sm success">Hazır</span>
             </div>
             <div class="kv">
-              <div class="kv-text"><span class="label-lg">Whisper small</span><span class="mono-sm muted">Ses tanıma (TR)</span></div>
+              <div class="kv-text">
+                <span class="label-lg">Whisper small</span>
+                <span class="mono-sm muted">Ses Tanıma (TR)</span>
+              </div>
               <span id="model-asr-state" class="mono-sm success">Hazır</span>
             </div>
             <div class="kv">
-              <div class="kv-text"><span class="label-lg">Piper Fahrettin</span><span class="mono-sm muted">Türkçe ses</span></div>
+              <div class="kv-text">
+                <span class="label-lg">Piper Fahrettin</span>
+                <span class="mono-sm muted">Türkçe Ses</span>
+              </div>
               <span id="model-tts-state" class="mono-sm primary">Hazır</span>
+            </div>
+            <div class="kv">
+              <div class="kv-text">
+                <span class="label-lg">UIA + Windows OCR</span>
+                <span class="mono-sm muted">Ekran Algılama</span>
+              </div>
+              <span class="mono-sm primary">Hazır</span>
             </div>
           </div>
         </article>
 
         <article class="card">
           <header class="card-head">
-            <h2 class="title-md">Donanım</h2>
+            <h2 class="title-md">Donanım Telemetrisi</h2>
             <span id="gpu-temp" class="mono-sm muted">—</span>
           </header>
           <div class="meter">
@@ -100,36 +146,45 @@
             <div class="bar"><div id="ram-bar" class="bar-fill alt"></div></div>
           </div>
           <div class="meter-row divider-top">
-            <span class="label-sm muted">CPU yükü</span><span id="cpu-text" class="mono-sm">—</span>
+            <span class="label-sm muted">CPU Yükü</span>
+            <span id="cpu-text" class="mono-sm">—</span>
           </div>
         </article>
 
         <section class="macros" aria-labelledby="macros-title">
-          <h2 id="macros-title" class="label-sm muted">Hızlı komutlar</h2>
+          <h2 id="macros-title" class="label-sm muted">Hızlı Sesli Makrolar</h2>
           <button type="button" class="macro" data-macro="Sistem durumunu kısaca özetle">
-            <span class="macro-head"><span class="label-lg">Sistem Sağlığı</span><svg class="ic primary" aria-hidden="true"><use href="#i-speed"/></svg></span>
-            <span class="body-md muted">CPU, bellek, disk ve pil durumunu söyler.</span>
+            <span class="macro-head"><span class="label-lg">Sistem Sağlığı Özeti</span><svg class="ic primary" aria-hidden="true"><use href="#i-speed"/></svg></span>
+            <span class="body-md muted">CPU, bellek, disk ve pil durumunu denetler.</span>
+          </button>
+          <button type="button" class="macro" data-macro="Ekrandaki yazıları oku ve kısaca özetle">
+            <span class="macro-head"><span class="label-lg">Ekranı Oku (OCR)</span><svg class="ic primary" aria-hidden="true"><use href="#i-eye"/></svg></span>
+            <span class="body-md muted">Çevrimdışı Windows OCR ile metni çıkarır.</span>
+          </button>
+          <button type="button" class="macro" data-prefill="Spotify'da Linkin Park - In the End şarkısını aç">
+            <span class="macro-head"><span class="label-lg">Spotify'da Müzik Aç</span><svg class="ic primary" aria-hidden="true"><use href="#i-music"/></svg></span>
+            <span class="body-md muted">Uygulamada arayıp doğrudan şarkıyı başlatır.</span>
           </button>
           <button type="button" class="macro" data-macro="Ekran görüntüsü al">
-            <span class="macro-head"><span class="label-lg">Ekran Görüntüsü</span><svg class="ic primary" aria-hidden="true"><use href="#i-camera"/></svg></span>
-            <span class="body-md muted">Ekranı kaydeder, dosya yolunu verir.</span>
-          </button>
-          <button type="button" class="macro" data-macro="Öğrendiğin yetenekleri ve hakkımda bildiklerini kısaca söyle">
-            <span class="macro-head"><span class="label-lg">Neler Öğrendin?</span><svg class="ic primary" aria-hidden="true"><use href="#i-brain"/></svg></span>
-            <span class="body-md muted">Yetenekleri ve hafızadaki bilgileri özetler.</span>
+            <span class="macro-head"><span class="label-lg">Ekran Görüntüsü Al</span><svg class="ic primary" aria-hidden="true"><use href="#i-camera"/></svg></span>
+            <span class="body-md muted">Anlık yakalar ve dosya yolunu söyler.</span>
           </button>
         </section>
       </aside>
 
-      <!-- ORTA: ses çekirdeği ve konuşma -->
+      <!-- ORTA SAHNE: Akustik Çekirdek & Geniş Canlı Konuşma Dökümü -->
       <section class="stage" aria-label="Zyros">
         <div class="stage-head">
-          <span id="mic-badge" class="badge badge-status" role="status">Mikrofon açılıyor</span>
-          <span id="hotkey-text" class="mono-sm muted"></span>
+          <span id="mic-badge" class="badge badge-status" role="status">Dinleniyor • Mikrofon Açık</span>
+          <div class="row">
+            <span id="latency-badge" class="mono-sm muted" hidden></span>
+            <span id="hotkey-text" class="mono-sm muted"></span>
+          </div>
         </div>
 
+        <!-- Merkezi Akustik Çekirdek -->
         <div id="voice-core" class="voice-core">
-          <div class="core-disc">
+          <button id="hero-orb" type="button" class="core-disc" title="Zyros'u uyandır veya sustur" aria-label="Ses çekirdeği">
             <svg class="core-svg" viewBox="0 0 180 180" fill="none" aria-hidden="true">
               <circle class="ring-outer" cx="90" cy="90" r="82" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="6 4"/>
               <circle cx="90" cy="90" r="68" stroke="currentColor" stroke-opacity=".45" stroke-width="1.5"/>
@@ -145,69 +200,138 @@
                 <rect class="voice-bar" x="117" y="70" width="4" height="40" rx="2"/>
               </g>
             </svg>
-          </div>
+          </button>
           <div class="core-text">
             <h1 id="headline" class="headline-lg">Başlatılıyor</h1>
             <p id="subline" class="body-lg muted" role="status" aria-live="polite">Sistemler hazırlanıyor</p>
           </div>
         </div>
 
+        <!-- Canlı Konuşma Dökümü (esnek tam yükseklik) -->
         <div class="transcript">
           <div class="transcript-head">
-            <h2 class="label-sm muted">Konuşma dökümü</h2>
-            <button id="reset" type="button" class="text-btn">Yeni konuşma</button>
+            <div class="row">
+              <h2 class="label-sm muted">Canlı Konuşma Dökümü</h2>
+              <div id="thinking-bar" class="thinking-pill" hidden>
+                <span class="pulse-dot" aria-hidden="true"></span>
+                <span id="thinking-text" class="mono-sm">Düşünüyorum…</span>
+              </div>
+            </div>
+            <button id="reset" type="button" class="text-btn" title="Yeni konuşma (Ctrl+L)">Yeni konuşma</button>
           </div>
-          <ol id="log" class="feed" aria-live="polite"></ol>
+
+          <div id="feed-wrap" class="feed-wrap">
+            <ol id="log" class="feed" aria-live="polite"></ol>
+            <button id="scroll-bottom" type="button" class="scroll-bottom" hidden>
+              <svg class="ic-sm" aria-hidden="true"><use href="#i-chevron"/></svg>
+              <span>En alta in</span>
+            </button>
+          </div>
         </div>
 
-        <form id="prompt" class="dock" autocomplete="off">
-          <button id="mic-toggle" type="button" class="btn-primary" aria-pressed="false">
-            <svg class="ic" aria-hidden="true"><use id="mic-icon" href="#i-mic"/></svg>
-            <span id="mic-label" class="label-lg">Dinliyor</span>
-          </button>
-          <label for="text" class="sr-only">Komut</label>
-          <input id="text" class="input" placeholder="Bir komut yaz veya “Zyros …” diye seslen">
-          <button type="submit" class="icon-btn" aria-label="Komutu gönder">
-            <svg class="ic" aria-hidden="true"><use href="#i-send"/></svg>
-          </button>
-        </form>
+        <!-- Alt Ses ve Metin Giriş Alanı -->
+        <div class="dock-wrap">
+          <div id="slash-menu" class="slash-menu" role="listbox" hidden></div>
+          <form id="prompt" class="dock" autocomplete="off">
+            <button id="mic-toggle" type="button" class="btn-primary" aria-pressed="false" title="Mikrofonu aç/kapat (Ctrl+M)">
+              <svg class="ic" aria-hidden="true"><use id="mic-icon" href="#i-mic"/></svg>
+              <span id="mic-label" class="label-lg">Dinliyor</span>
+            </button>
+            <button id="slash-btn" type="button" class="icon-btn" title="Hızlı komutlar (/)" aria-label="Hızlı komutlar">
+              <svg class="ic" aria-hidden="true"><use href="#i-sparkle"/></svg>
+            </button>
+            <label for="text" class="sr-only">Sesli veya yazılı komut</label>
+            <textarea id="text" class="input" rows="1" placeholder="Bir komut söyle veya yaz (Enter gönderir, / hızlı komutlar)…"></textarea>
+            <button id="action-btn" type="submit" class="icon-btn primary-action" aria-label="Komutu gönder" title="Gönder">
+              <svg class="ic" aria-hidden="true"><use id="action-icon" href="#i-send"/></svg>
+            </button>
+          </form>
+        </div>
       </section>
 
-      <!-- SAĞ: işlem akışı ve onay kapısı -->
+      <!-- SAĞ SÜTUN: İşlem Akışı, Hafıza, Yetenekler ve Kritik Onay -->
       <aside class="rail rail-right">
-        <div class="flow-head">
-          <div>
-            <h2 class="headline-md">İşlem Akışı</h2>
-            <span class="body-md muted">Silme ve ödemede onay istenir</span>
+        <!-- Alt Sekme Çubuğu -->
+        <nav class="rail-tabs" role="tablist" aria-label="Sağ panel sekmeleri">
+          <button id="tab-steps" type="button" class="rail-tab active" role="tab" aria-selected="true" data-tab="steps">
+            <span>Akış</span><span id="step-counter" class="badge-numeric">0/0</span>
+          </button>
+          <button id="tab-memory" type="button" class="rail-tab" role="tab" aria-selected="false" data-tab="memory">
+            <span>Hafıza</span><span id="mem-badge" class="badge-numeric">0</span>
+          </button>
+          <button id="tab-skills" type="button" class="rail-tab" role="tab" aria-selected="false" data-tab="skills">
+            <span>Yetenekler</span><span id="skill-badge" class="badge-numeric">0</span>
+          </button>
+        </nav>
+
+        <!-- Sekme 1: İşlem Akışı + Onay Kapısı -->
+        <div id="pane-steps" class="rail-pane active" role="tabpanel">
+          <div class="flow-head">
+            <div>
+              <h2 class="headline-md">İşlem Akışı</h2>
+              <span id="mode-summary" class="body-md muted">Kritik işlemlerde onay istenir</span>
+            </div>
+            <button id="clear-steps" type="button" class="text-btn">Temizle</button>
           </div>
-          <span id="step-counter" class="badge badge-numeric" role="status">0/0</span>
+
+          <ol id="steps" class="steps">
+            <li class="step-empty body-md muted">Henüz işlem yok. Bir görev verdiğinde adımlar ve sonuçları burada görünür.</li>
+          </ol>
+
+          <!-- Kritik Onay Kartı -->
+          <article id="approval" class="card approval" role="alertdialog" aria-labelledby="approval-title" aria-describedby="approval-q" hidden>
+            <div class="approval-bar"><div id="approval-progress" class="approval-progress"></div></div>
+            <header class="card-head">
+              <div class="row">
+                <svg class="ic secondary" aria-hidden="true"><use href="#i-shield"/></svg>
+                <h3 id="approval-title" class="title-md">Kritik Onay Gerekli</h3>
+              </div>
+              <span id="approval-timer" class="mono-sm secondary">45 sn</span>
+            </header>
+            <p id="approval-q" class="body-md"></p>
+            <footer class="row">
+              <button id="yes" type="button" class="btn-danger">
+                <svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg><span>Onayla</span>
+              </button>
+              <button id="no" type="button" class="btn-secondary"><span>Reddet</span></button>
+            </footer>
+          </article>
         </div>
 
-        <article id="approval" class="card approval" role="alertdialog" aria-labelledby="approval-title" aria-describedby="approval-q" hidden>
-          <header class="card-head">
-            <div class="row">
-              <svg class="ic secondary" aria-hidden="true"><use href="#i-shield"/></svg>
-              <h3 id="approval-title" class="title-md">Kritik Onay Gerekli</h3>
-            </div>
-            <span id="approval-timer" class="mono-sm secondary"></span>
-          </header>
-          <p id="approval-q" class="body-md"></p>
-          <footer class="row">
-            <button id="yes" type="button" class="btn-danger">
-              <svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg><span class="label-lg">Onayla</span>
+        <!-- Sekme 2: Kalıcı Hafıza -->
+        <div id="pane-memory" class="rail-pane" role="tabpanel" hidden>
+          <form id="mem-form" class="row" autocomplete="off">
+            <input id="mem-input" class="input-sm" placeholder="Yeni bilgi ekle…">
+            <button type="submit" class="icon-btn sm" title="Hafızaya ekle" aria-label="Hafızaya ekle">
+              <svg class="ic-sm" aria-hidden="true"><use href="#i-plus"/></svg>
             </button>
-            <button id="no" type="button" class="btn-secondary"><span class="label-lg">Reddet</span></button>
-          </footer>
-        </article>
+          </form>
+          <input id="mem-search" class="input-sm" type="search" placeholder="Hafızada ara…">
+          <ul id="mem-list" class="item-list">
+            <li class="step-empty body-md muted">Henüz kayıtlı bilgi yok.</li>
+          </ul>
+        </div>
 
-        <ol id="steps" class="steps">
-          <li class="step-empty body-md muted">Henüz işlem yok. Bir görev verdiğinde adımlar burada görünür.</li>
-        </ol>
+        <!-- Sekme 3: Öğrenilmiş Yetenekler -->
+        <div id="pane-skills" class="rail-pane" role="tabpanel" hidden>
+          <div class="flow-head">
+            <span class="label-sm muted">Öğrenilmiş Yetenekler</span>
+            <button id="skill-refresh" type="button" class="icon-btn sm" title="Yenile" aria-label="Yenile">
+              <svg class="ic-sm" aria-hidden="true"><use href="#i-refresh"/></svg>
+            </button>
+          </div>
+          <ul id="skill-list" class="item-list">
+            <li class="step-empty body-md muted">Henüz öğrenilmiş yetenek yok.</li>
+          </ul>
+        </div>
       </aside>
     </main>
   </div>
 
-  <!-- Beyin ayarları -->
+  <!-- Bildirimler -->
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <!-- Beyin Ayarları Modalı -->
   <div id="settings" class="overlay" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
     <form id="settings-form" class="modal" autocomplete="off">
       <h2 id="settings-title" class="headline-md">Beyin ayarları</h2>
@@ -218,23 +342,20 @@
         <label class="opt"><input type="radio" name="brain" value="gemini">
           <span><span class="label-lg">Gemini 4 Hydrogen</span><small class="body-md muted">Ücretsiz katman, internet ister. Daha hızlı ve akıllı.</small></span></label>
       </fieldset>
+      <p id="claude-note" class="info-note" hidden>Şu an `.env` üzerinden <strong>Claude</strong> beyni etkin. Değiştirmek istemezsen Kapat'a bas.</p>
       <div id="local-fields">
         <label for="local-model" class="label-sm muted">Yerel model</label>
         <div class="row">
           <select id="local-model" class="input"></select>
           <button type="button" id="pick-model" class="btn-secondary"><span class="label-lg">Dosya seç…</span></button>
         </div>
-        <p class="body-md muted">Araç çağırmayı destekleyen modeller (Qwen 3, Qwen 2.5, Llama 3.x, Gemma, Phi-4) en iyi
-          sonucu verir. Modelin GPU belleğine sığmayan kısmı RAM'de çalışır; büyük model daha yavaş yanıt verir.
-          Değiştirmek bir dakika kadar sürebilir.</p>
+        <p class="body-md muted">Araç çağırmayı destekleyen modeller (Gemma 4, Qwen 3/2.5, Llama 3.x, Phi-4) en iyi sonucu verir. GPU belleğine sığmayan kısım RAM'de çalışır.</p>
       </div>
       <div id="gemini-fields">
         <label for="gemini-key" class="label-sm muted">Gemini API anahtarı</label>
         <input id="gemini-key" class="input" type="password" spellcheck="false" placeholder="Yeni anahtar yapıştır">
         <p id="key-hint" class="body-md muted"></p>
-        <p class="body-md muted">Anahtarı aistudio.google.com/apikey adresinden al; ücret çıkmaması için faturalandırması kapalı
-          bir projede oluştur. Anahtar bu bilgisayarda Windows Kimlik Bilgisi Yöneticisi'nde saklanır.
-          Ücretsiz katmanda komutların Google tarafından ürün geliştirmede kullanılabilir.</p>
+        <p class="body-md muted">Anahtar Windows Kimlik Bilgisi Yöneticisi'nde saklanır (.env'e yazılmaz).</p>
       </div>
       <p id="settings-status" class="body-md primary" role="status" aria-live="polite"></p>
       <div class="row end">

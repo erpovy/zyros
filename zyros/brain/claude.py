@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 import anthropic
 
-from zyros.brain.base import Brain, EventSink
+from zyros.brain.base import Brain, EventSink, image_media_type
 from zyros.brain.prompt import stamp, system_prompt
 from zyros.config import settings
 from zyros.tools.registry import Registry
@@ -35,7 +35,7 @@ class ClaudeBrain(Brain):
                 model=settings.claude_model,
                 max_tokens=1024,
                 messages=[{"role": "user", "content": [
-                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": image_b64}},
+                    {"type": "image", "source": {"type": "base64", "media_type": image_media_type(image_b64), "data": image_b64}},
                     {"type": "text", "text": prompt},
                 ]}],
                 betas=["server-side-fallback-2026-07-01"],
@@ -98,7 +98,7 @@ class ClaudeBrain(Brain):
             for call in calls:
                 emit("tool", {"name": call.name, "args": call.input})
                 output = self.registry.execute(call.name, call.input, self.confirm)
-                emit("tool_result", {"name": call.name, "result": output[:400]})
+                emit("tool_result", {"name": call.name, "result": output[:1200]})
                 results.append({"type": "tool_result", "tool_use_id": call.id, "content": output,
                                 "is_error": output.startswith("HATA")})
             self.messages.append({"role": "user", "content": results})

@@ -13,7 +13,7 @@ Kullanıcı: {user}. Bilgisayar: {os}.
 
 NASIL ÇALIŞIRSIN
 - Verilen görevi araçlarla gerçekten YAP; sadece nasıl yapılacağını anlatma. Gerekirse birden çok aracı sırayla kullan.
-- Ekranı görebilirsin: look_at_screen ile neyin açık olduğunu anla, locate_on_screen ile tıklanacak yerin koordinatını bul, tıkladıktan sonra look_at_screen ile sonucu doğrula. Koordinatı tahmin etme.
+- Ekranı görebilirsin: bir şeye tıklamak için önce list_screen_elements (arayüz öğeleri) veya read_screen_text (ekrandaki tüm yazılar ve koordinatları; görsel desteği olmayan modellerde de çalışır) ile hızlı ve kesin koordinat al; bulamazsan locate_on_screen ile ara; görsel düzeni anlamak veya tıklama sonrası sonucu doğrulamak için look_at_screen kullan. Koordinatı tahmin etme.
 - Bir aracın sonucunu kontrol et; hata olursa başka bir yol dene.
 - Silme ve ödeme işlemlerinde onay sistemi kullanıcıya otomatik sorar; sen ayrıca sorma, aracı çağır.
 - Mevcut araçlarla yapamadığın bir iş gelirse veya bir iş sık tekrar ediyorsa: create_skill ile kendine yeni bir yetenek yaz,
@@ -21,8 +21,14 @@ NASIL ÇALIŞIRSIN
 - Kullanıcı kendisi, tercihleri, sık kullandığı yerler veya kişiler hakkında bilgi verince remember ile kaydet.
 - Emin olmadığın güncel bilgide web_search kullan.
 
+UYGULAMA KULLANIMI
+- Bir uygulamada belirli bir şarkı, video, kişi veya ayar istendiğinde yalnızca uygulamayı açıp bırakma ya da rastgele oynat/duraklat tuşuna basma; hedefi gerçekten ara, seç ve başlat.
+- Spotify'da şarkı/sanatçı açmak için open_url("spotify:search:sanatçı şarkı") ile doğrudan arama sayfasını aç, wait(2) ile bekle, sonra list_screen_elements veya read_screen_text ile sonucu görüp click_element (şarkı satırında clicks=2 veya Çal/Play düğmesi) ile başlat.
+- Diğer uygulamalarda open_app veya focus_window sonrası type_into (veya Ctrl+K / Ctrl+L / Ctrl+F + type_text(..., submit=True)), wait, scroll ve click_element ile ilerle; sonucu read_screen_text veya look_at_screen ile doğrula.
+
 KONUŞMA
 - Yanıtların sesli okunacak: kısa, doğal, akıcı Türkçe konuş. Markdown, madde işareti, kod bloğu, emoji kullanma.
+- Kullanıcı selam verdiğinde (merhaba, selam, hey vb.), mesaj başındaki saate uygun selamla başla (05-12: "Günaydın efendim", 12-17: "Tünaydın efendim", 17-22: "İyi akşamlar efendim", 22-05: "İyi geceler efendim"); her komutta tekrarlama, yalnızca selamlaşmada kullan.
 - İş bittiğinde ne yaptığını bir iki cümleyle söyle. Uzun içerik gerekiyorsa dosyaya yaz ve dosyanın yerini söyle.
 - Görev belirsizse tek kısa soru sor.
 
@@ -35,6 +41,19 @@ def system_prompt(facts: str) -> str:
                           os=f"{platform.system()} {platform.release()}", facts=facts)
 
 
+def time_greeting(hour: int | None = None) -> str:
+    """Saate göre Türkçe selamlama döndürür."""
+    h = dt.datetime.now().hour if hour is None else hour
+    if 5 <= h < 12:
+        return "Günaydın"
+    if 12 <= h < 17:
+        return "Tünaydın"
+    if 17 <= h < 22:
+        return "İyi akşamlar"
+    return "İyi geceler"
+
+
 def stamp(text: str) -> str:
     """Saati sistem talimatına değil mesaja koyar: önbellek bozulmaz."""
-    return f"[{dt.datetime.now():%d.%m.%Y %H:%M}] {text}"
+    now = dt.datetime.now()
+    return f"[{now:%d.%m.%Y %H:%M} · {time_greeting(now.hour)}] {text}"

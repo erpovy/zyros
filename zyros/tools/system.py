@@ -20,6 +20,11 @@ from zyros.tools.registry import Registry, Tool, schema
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_FETCH_BYTES = 2 * 1024 * 1024
+APP_URI_SCHEMES = (
+    "spotify:", "ms-settings:", "mailto:", "discord:", "steam:",
+    "whatsapp:", "tg:", "vscode:", "calculator:", "ms-clock:",
+)
+APP_OPEN_WAIT = 5.0
 
 
 def _ps(command: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
@@ -67,20 +72,92 @@ def _start_menu_shortcuts() -> list[Path]:
     return found
 
 
-def open_app(name: str) -> str:
+def _pid_of(hwnd: int) -> int:
+    try:
+        import ctypes
+        from ctypes import wintypes
+        pid = wintypes.DWORD()
+        ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return pid.value
+    except Exception:
+        return 0
+
+
+def _other_windows():
+    try:
+        import pygetwindow
+        me = os.getpid()
+        return [
+            w for w in pygetwindow.getAllWindows()
+            if w.title and w.title.strip() and _pid_of(w._hWnd) != me
+        ]
+    except Exception:
+        return []
+
+
+def _find_window_by_name(name: str):
+    q = name.strip().lower()
+    if not q:
+        return None
+    for win in _other_windows():
+        if q in win.title.lower():
+            return win
+    return None
+
+
+def _activate_window(win) -> None:
+    try:
+        if getattr(win, "isMinimized", False):
+            win.restore()
+        win.activate()
+    except Exception:
+        pass
+
+
+def open_app(name: str, wait_ready: bool = True) -> str:
+    existing = _find_window_by_name(name)
+    if existing:
+        _activate_window(existing)
+        time.sleep(0.2)
+        return f"Zaten açıktı, öne getirildi: {existing.title}"
+
+    before_hwnds = {w._hWnd for w in _other_windows()}
     query = name.lower().strip()
     matches = [p for p in _start_menu_shortcuts() if query in p.stem.lower()]
+    launched = ""
     if matches:
         best = min(matches, key=lambda p: len(p.stem))
         os.startfile(str(best))
-        return f"Açıldı: {best.stem}"
-    proc = _ps(f"Start-Process {_ps_quote(name)}", 20)
-    if proc.returncode == 0:
-        return f"Başlatıldı: {name}"
-    return f"'{name}' bulunamadı. Başlat menüsünde eşleşen kısayol yok. Hata: {proc.stderr.strip()[:300]}"
+        launched = best.stem
+    else:
+        proc = _ps(f"Start-Process {_ps_quote(name)}", 20)
+        if proc.returncode != 0:
+            return f"'{name}' bulunamadı. Başlat menüsünde eşleşen kısayol yok. Hata: {proc.stderr.strip()[:300]}"
+        launched = name
+
+    if wait_ready:
+        deadline = time.monotonic() + APP_OPEN_WAIT
+        while time.monotonic() < deadline:
+            win = _find_window_by_name(name)
+            if not win:
+                for w in _other_windows():
+                    if w._hWnd not in before_hwnds and getattr(w, "visible", True) and getattr(w, "width", 100) > 80 and getattr(w, "height", 100) > 80:
+                        win = w
+                        break
+            if win:
+                _activate_window(win)
+                time.sleep(0.3)
+                return f"Açıldı ve hazır: {win.title}"
+            time.sleep(0.25)
+    return f"Açıldı: {launched}"
 
 
 def open_url(url: str) -> str:
+    url = url.strip()
+    if url.lower().startswith(APP_URI_SCHEMES):
+        url = url.replace(" ", "%20")
+        os.startfile(url)
+        return f"Uygulama bağlantısı açıldı: {url}"
     if not re.match(r"^https?://", url):
         url = "https://" + url
     webbrowser.open(url)
@@ -166,7 +243,7 @@ def screenshot() -> str:
     return f"Ekran görüntüsü kaydedildi: {path}"
 
 
-def type_text(text: str) -> str:
+def type_text(text: str, submit: bool = False) -> str:
     import pyperclip
     import pyautogui
     prev = None
@@ -176,13 +253,34 @@ def type_text(text: str) -> str:
         pass
     pyperclip.copy(text)  # Türkçe karakterler için yapıştırma
     pyautogui.hotkey("ctrl", "v")
+    if submit:
+        time.sleep(0.05)
+        pyautogui.press("enter")
     if prev is not None:
         time.sleep(0.05)
         try:
             pyperclip.copy(prev)
         except Exception:
             pass
-    return "Metin yazıldı."
+    return "Metin yazıldı ve Enter'a basıldı." if submit else "Metin yazıldı."
+
+
+def wait(seconds: float) -> str:
+    sec = max(0.1, min(float(seconds), 15.0))
+    time.sleep(sec)
+    return f"{sec:.1f} saniye beklendi."
+
+
+def scroll(direction: str = "down", amount: int = 5, x: int | None = None, y: int | None = None) -> str:
+    import pyautogui
+    steps = max(1, min(int(amount), 30))
+    up = direction.strip().lower() in ("up", "yukarı", "yukari")
+    delta = steps * 120 * (1 if up else -1)
+    if x is not None and y is not None:
+        pyautogui.scroll(delta, x=int(x), y=int(y))
+    else:
+        pyautogui.scroll(delta)
+    return f"{'Yukarı' if up else 'Aşağı'} kaydırıldı ({steps})."
 
 
 def press_keys(keys: str) -> str:
@@ -292,7 +390,7 @@ def register(reg: Registry) -> None:
              s({"code": str_, "timeout": int_}, ["code"]), run_python, scan_args=True),
         Tool("open_app", "Bir uygulamayı adıyla açar (Başlat menüsü kısayollarında arar). Örn: 'chrome', 'spotify', 'not defteri' için 'notepad'.",
              s({"name": str_}), open_app, scan_args=True, uses_input=True),
-        Tool("open_url", "Varsayılan tarayıcıda bir web adresi açar. YouTube araması için https://www.youtube.com/results?search_query=... kullan.",
+        Tool("open_url", "Tarayıcıda web adresi veya masaüstü uygulama bağlantısı açar (ör. 'spotify:search:sanatçı şarkı', 'ms-settings:sound', YouTube için https://www.youtube.com/results?search_query=...).",
              s({"url": str_}), open_url, scan_args=True, uses_input=True),
         Tool("web_search", "İnternette arama yapar; başlık, adres ve özet döndürür.",
              s({"query": str_, "max_results": int_}, ["query"]), web_search),
@@ -306,8 +404,15 @@ def register(reg: Registry) -> None:
              dynamic_risks=_move_risk),
         Tool("delete_path", "Dosya/klasörü geri dönüşüm kutusuna gönderir.", s({"path": str_}), delete_path, risks=frozenset({"delete"})),
         Tool("screenshot", "Ekran görüntüsü alıp dosyaya kaydeder.", s({}), screenshot),
-        Tool("type_text", "Etkin pencereye metin yazar.", s({"text": str_}), type_text, scan_args=True,
+        Tool("type_text", "Etkin pencereye metin yazar; submit=true verilirse ardından Enter'a basar.",
+             s({"text": str_, "submit": {"type": "boolean"}}, ["text"]), type_text, scan_args=True,
              dynamic_risks=_active_window_risk, uses_input=True),
+        Tool("wait", "Uygulamanın açılması veya arama sonuçlarının yüklenmesi için kısa süre bekler (0.1-15 sn).",
+             s({"seconds": {"type": "number"}}, ["seconds"]), wait),
+        Tool("scroll", "Etkin pencerede veya verilen koordinatta sayfayı yukarı/aşağı kaydırır.",
+             s({"direction": {"type": "string", "enum": ["down", "up", "aşağı", "yukarı"]},
+                "amount": int_, "x": int_, "y": int_}, []),
+             scroll, uses_input=True),
         Tool("press_keys", "Klavye kısayolu basar. Örn: 'ctrl+c', 'alt+tab', 'win+d', 'enter'.", s({"keys": str_}), press_keys,
              dynamic_risks=_active_window_risk, uses_input=True),
         Tool("mouse_click", "Ekranda koordinata tıklar.",

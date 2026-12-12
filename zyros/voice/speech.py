@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import threading
+import unicodedata
 import wave
 
 import numpy as np
@@ -36,11 +37,44 @@ def sentences(text: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
+_FENCED_CODE_RE = re.compile(r"(```|~~~).*?(?:\1|$)", re.S)
+_THINK_RE = re.compile(r"<think>.*?</think>", re.I | re.S)
+_HTML_TAG_RE = re.compile(r"</?[a-zA-Z][a-zA-Z0-9_-]*(?:\s+[^<>]*)?/?>", re.S)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(https?://[^)]+\)")
+_JSON_LIKE_RE = re.compile(r'\{[^{}]*"[^"\n]+"\s*:[^{}]*\}|\[[^\[\]]*"[^"\n]+"\s*:[^\[\]]*\]')
+_CODE_LINE_RE = re.compile(
+    r"^\s*(?:def |class |import |from \S+ import |return\b|async def |const |let |var |function |"
+    r"SELECT |INSERT |UPDATE |DELETE |CREATE TABLE|//|/\*|\*/|PS>|C:\\>|>>>|\$\s).*$",
+    re.MULTILINE,
+)
+_EMOJI_MOD_RE = re.compile(r"[0-9#*]\uFE0F?\u20E3|[\uFE0E\uFE0F\u20E3\u200D]")
+_STRIP_CATS = frozenset({"So", "Sk", "Cf"})
+_KEEP_SYMBOLS = frozenset({"°"})
+
+
 def clean_for_speech(text: str) -> str:
-    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = unicodedata.normalize("NFC", text)
+    text = _THINK_RE.sub(" ", text)
+    text = _FENCED_CODE_RE.sub(" ", text)
+    text = _INLINE_CODE_RE.sub(" ", text)
+    text = _HTML_TAG_RE.sub(" ", text)
+    for _ in range(3):
+        updated = _JSON_LIKE_RE.sub(" ", text)
+        if updated == text:
+            break
+        text = updated
+    text = _CODE_LINE_RE.sub(" ", text)
+    text = _MD_LINK_RE.sub(r"\1", text)
     text = re.sub(r"https?://\S+", "bağlantı", text)
-    text = re.sub(r"[*_#`>|]+", " ", text)
-    return re.sub(r"[ \t]+", " ", text).strip()
+    text = _EMOJI_MOD_RE.sub(" ", text)
+    text = "".join(" " if (unicodedata.category(ch) in _STRIP_CATS and ch not in _KEEP_SYMBOLS) else ch for ch in text)
+    text = re.sub(r"[*_#`>|~]+", " ", text)
+    text = re.sub(r"\(\s*\)|\[\s*\]", " ", text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"[ \t]+([,.;:!?])", r"\1", text)
+    lines = [line.strip() for line in text.splitlines()]
+    return "\n".join(line for line in lines if line)
 
 
 class Speaker:

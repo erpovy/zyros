@@ -102,6 +102,47 @@ class HudApi:
         if self._zyros and self._zyros.speaker:
             self._zyros.speaker.stop()
 
+    def wake(self) -> None:
+        if self._zyros:
+            self._zyros.wake()
+
+    def set_tts_muted(self, muted: bool) -> None:
+        if self._zyros:
+            self._zyros.set_tts_muted(bool(muted))
+
+    def set_on_top(self, enabled: bool) -> bool:
+        if not self._window:
+            return False
+        try:
+            self._window.on_top = bool(enabled)
+            return bool(self._window.on_top)
+        except Exception:
+            return False
+
+    def memory_list(self) -> list[dict[str, Any]]:
+        return self._zyros.memory_list() if self._zyros else []
+
+    def memory_add(self, text: str) -> list[dict[str, Any]]:
+        return self._zyros.memory_add(str(text)[:500]) if self._zyros else []
+
+    def memory_delete(self, fact_id: int) -> list[dict[str, Any]]:
+        return self._zyros.memory_delete(int(fact_id)) if self._zyros else []
+
+    def skills_list(self) -> list[dict[str, Any]]:
+        return self._zyros.skills_list() if self._zyros else []
+
+    def skill_code(self, name: str) -> str:
+        return self._zyros.skill_code(str(name)[:80]) if self._zyros else ""
+
+    def skill_delete(self, name: str) -> list[dict[str, Any]]:
+        return self._zyros.skill_delete(str(name)[:80]) if self._zyros else []
+
+    def history(self) -> list[dict[str, Any]]:
+        return self._zyros.recent_messages(24) if self._zyros else []
+
+    def set_mode(self, mode: str) -> str:
+        return self._zyros.set_mode(str(mode)) if self._zyros else "approval"
+
 
 def run_hud(voice: bool) -> None:
     import webview
@@ -109,7 +150,7 @@ def run_hud(voice: bool) -> None:
 
     api = HudApi()
     window = webview.create_window(settings.name, str(Path(__file__).parent / "hud" / "index.html"), js_api=api,
-                                   width=1240, height=780, min_size=(720, 560), background_color="#04080f")
+                                   width=1320, height=820, min_size=(760, 560), background_color="#0F131B")
     api._window = window
     last_level = {"mic": 0.0, "voice": 0.0}
     closing = threading.Event()
@@ -153,6 +194,8 @@ def main() -> None:
     parser.add_argument("--no-voice", action="store_true", help="arayüz açılır, mikrofon/ses kapalı")
     args = parser.parse_args()
     setup_logging()
+    from zyros.vision import ensure_dpi_aware
+    ensure_dpi_aware()
     if args.text:
         run_text()
     else:

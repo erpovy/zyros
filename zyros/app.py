@@ -27,6 +27,13 @@ RESET_PHRASES = ("yeni konusma", "konuyu degistir", "sifirla")
 
 UiSink = Callable[[str, dict[str, Any]], None]
 BRAINS = ("local", "gemini", "claude")
+MODES = ("approval", "live", "plan")
+
+
+def saved_mode() -> str:
+    """HUD'da seçilen çalışma modu (varsayılan: approval)."""
+    mode = prefs.load().get("mode")
+    return mode if mode in MODES else "approval"
 
 
 def saved_brain() -> str:
@@ -67,6 +74,9 @@ class Zyros:
         self._confirm_pending = False
         self._state = "booting"
         self.mic_paused = False
+        self.tts_muted = False
+        self.mode = saved_mode()
+        self.skills: SkillManager | None = None
         self._stopped = threading.Event()
         self._hotkey = None
         self.input_lock = InputLock(self._on_lock_change)
@@ -80,6 +90,7 @@ class Zyros:
         self._register_vision()
         self.memory.register(self.registry)
         skills = SkillManager(settings.skills_dir, self.registry, self.confirm)
+        self.skills = skills
         skills.register_tools()
         learned = skills.load_all()
         self.ui("log", {"text": f"{len(self.registry.all())} araç hazır ({learned} öğrenilmiş yetenek)."})
@@ -106,9 +117,12 @@ class Zyros:
             self._bind_hotkey()
         threading.Thread(target=self._idle_ticker, name="ticker", daemon=True).start()
         threading.Thread(target=self._telemetry_loop, name="telemetry", daemon=True).start()
-        self.ui("setup", {"voice": self.voice_enabled, "hotkey": settings.hotkey})
+        self.ui("setup", {"voice": self.voice_enabled, "hotkey": settings.hotkey, "mode": self.mode})
+        self.ui("mode", {"mode": self.mode})
+        self.ui("tts_state", {"muted": self.tts_muted})
+        self.ui("history", {"messages": self.recent_messages(24)})
         self.state("idle", f"Hazır. '{settings.name}' diye seslen veya {settings.hotkey} kısayolunu kullan.")
-        self.say(f"{settings.name} çevrim içi. Emrindeyim.")
+        self.say(f"{settings.name} görev başında. Merhaba efendim.")
 
     def _bind_hotkey(self) -> None:
         try:
@@ -146,14 +160,46 @@ class Zyros:
         self.mic_paused = bool(paused)
         self.ui("mic_state", {"paused": self.mic_paused})
 
+    def set_tts_muted(self, muted: bool) -> None:
+        self.tts_muted = bool(muted)
+        if self.tts_muted and self.speaker:
+            self.speaker.stop()
+        self.ui("tts_state", {"muted": self.tts_muted})
+
+    def memory_list(self) -> list[dict[str, Any]]:
+        return [{"id": i, "text": t} for i, t in self.memory.facts()]
+
+    def memory_add(self, text: str) -> list[dict[str, Any]]:
+        self.memory.remember(text)
+        return self.memory_list()
+
+    def memory_delete(self, fact_id: int) -> list[dict[str, Any]]:
+        self.memory.forget(int(fact_id))
+        return self.memory_list()
+
+    def skills_list(self) -> list[dict[str, Any]]:
+        return self.skills.list_skills() if self.skills else []
+
+    def skill_code(self, name: str) -> str:
+        return self.skills.show_skill(name) if self.skills else ""
+
+    def skill_delete(self, name: str) -> list[dict[str, Any]]:
+        if self.skills:
+            self.skills.delete_skill(name)
+        return self.skills_list()
+
+    def recent_messages(self, limit: int = 24) -> list[dict[str, Any]]:
+        return [{"role": r, "text": t, "created": c} for r, t, c in self.memory.recent_log(limit)]
+
     def say(self, text: str) -> None:
         self.ui("reply", {"text": text})
         self.memory.log("zyros", text)
-        if self.speaker:
+        spoke = bool(self.speaker and not getattr(self, "tts_muted", False))
+        if spoke:
             self.state("speaking")
             self.speaker.say(text, on_level=lambda v: self.ui("voice", {"level": v}))
-        self.awake_until = time.monotonic() + AWAKE_SECONDS
-        self.state("listening" if self.speaker else "idle")
+            self.awake_until = time.monotonic() + AWAKE_SECONDS
+        self.state("listening" if spoke else "idle")
 
     def wake(self) -> None:
         if self.speaker and self.speaker.speaking.is_set():
@@ -218,13 +264,31 @@ class Zyros:
         self.awake_until = 0.0
         threading.Thread(target=self._run, args=(command,), name="task", daemon=True).start()
 
+    def set_mode(self, mode: str) -> str:
+        if mode in MODES:
+            self.mode = mode
+            prefs.save(mode=mode)
+            self.ui("mode", {"mode": mode})
+        return getattr(self, "mode", "approval")
+
+    def _apply_mode(self, command: str) -> str:
+        mode = getattr(self, "mode", "approval")
+        if mode == "plan":
+            return ("[MOD: ÖNCE PLANLA — Önce yapacağın adımları kullanıcıya kısaca sun; "
+                    "kullanıcı açıkça onay/devam vermeden sistem değiştiren araçları çalıştırma.]\n" + command)
+        if mode == "live":
+            return "[MOD: CANLI UYGULA — Gereksiz soru sormadan görev adımlarını doğrudan uygula.]\n" + command
+        return command
+
     def _run(self, command: str) -> None:
         try:
             self.memory.log("user", command)
             self.ui("user", {"text": command})
             self.state("thinking", "Düşünüyorum")
             self.input_lock.reset()
-            reply = self.brain.respond(command, self.ui)
+            t0 = time.monotonic()
+            reply = self.brain.respond(self._apply_mode(command), self.ui)
+            self.ui("latency", {"ms": round((time.monotonic() - t0) * 1000)})
             self.input_lock.release()
             self.say(reply)
         except Exception as exc:
@@ -249,10 +313,40 @@ class Zyros:
             schema({"question": {"type": "string"}, "area": area}, ["question"]),
             lambda question, area="window": vision.describe(see, question, area)))
         self.registry.add(Tool(
+            "list_screen_elements",
+            "Ekrandaki tıklanabilir/yazılabilir arayüz öğelerini (düğme, sekme, metin kutusu, bağlantı) ad ve kesin (x, y) "
+            "koordinatlarıyla anında listeler. Görüntü modelinden çok daha hızlı ve kesindir; tıklamadan önce ilk tercih olarak kullan.",
+            schema({"area": area, "filter": {"type": "string", "description": "İsteğe bağlı metin filtresi"}}, []),
+            lambda area="window", filter="": vision.list_elements(area, filter)))
+        self.registry.add(Tool(
+            "read_screen_text",
+            "Ekrandaki yazıları Windows'un çevrimdışı OCR motoruyla birebir metin ve (x, y) koordinatlarıyla okur. "
+            "Hızlıdır, küçük yazıları uydurmaz ve görsel desteği olmayan modellerde de çalışır.",
+            schema({"area": area, "filter": {"type": "string", "description": "İsteğe bağlı metin filtresi"}}, []),
+            lambda area="window", filter="": vision.read_text(area, filter)))
+        self.registry.add(Tool(
             "locate_on_screen",
             "Ekranda bir öğenin (düğme, bağlantı, alan, simge) konumunu bulur ve mouse_click için ekran koordinatı verir.",
             schema({"target": {"type": "string"}, "area": area}, ["target"]),
             lambda target, area="window": vision.locate(see, target, area)))
+        self.registry.add(Tool(
+            "click_element",
+            "Ekrandaki bir öğeyi (düğme, şarkı, sekme, bağlantı, metin) otomatik bulup doğrudan tıklar "
+            "(UIA → OCR → görsel). Çift tıklamak için clicks=2 ver.",
+            schema({"target": {"type": "string"}, "area": area,
+                    "clicks": {"type": "integer"}, "button": {"type": "string"}}, ["target"]),
+            lambda target, area="window", clicks=1, button="left": vision.click_element(
+                see, target, area, clicks, button),
+            scan_args=True, dynamic_risks=system_tools._active_window_risk, uses_input=True))
+        self.registry.add(Tool(
+            "type_into",
+            "Ekrandaki bir arama/metin kutusunu bulur, tıklar, temizler, metni yazar ve submit=true ise Enter'a basar. "
+            "Uygulama içi arama ve mesaj yazma için ilk tercih.",
+            schema({"target": {"type": "string"}, "text": {"type": "string"},
+                    "submit": {"type": "boolean"}, "clear": {"type": "boolean"}, "area": area}, ["target", "text"]),
+            lambda target, text, submit=False, clear=True, area="window": vision.type_into(
+                see, target, text, submit, clear, area),
+            scan_args=True, dynamic_risks=system_tools._active_window_risk, uses_input=True))
 
     # --- girdi kilidi ----------------------------------------------------------
 

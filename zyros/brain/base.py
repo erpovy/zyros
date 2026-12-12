@@ -9,6 +9,11 @@ from zyros.tools.registry import Registry
 EventSink = Callable[[str, dict[str, Any]], None]
 
 
+def image_media_type(image_b64: str) -> str:
+    """Base64 başlığından görüntü MIME türünü belirler (JPEG veya PNG)."""
+    return "image/jpeg" if image_b64.startswith("/9j/") else "image/png"
+
+
 class Brain:
     label = "?"
 

@@ -19,10 +19,10 @@ Windows bilgisayarını sesle yöneten, görevleri araçlarla gerçekten yapan v
 
 ## Ekranı görme
 
-`look_at_screen` ekran görüntüsü alıp soruyu yanıtlar; `locate_on_screen` bir düğmenin/alanın ekran koordinatını
-bulur. Varsayılan alan Zyros dışındaki en öndeki penceredir (`area: "screen"` tüm ekran). Zyros'un kendi penceresi
-yakalamaya girmez. Görme için beyin görüntü desteklemeli: Gemini veya yanında `mmproj-*.gguf` bulunan yerel model
-(gemma-4-E4B). Yerel Gemma'nın konum bulması kaba olabilir; Zyros tıkladıktan sonra sonucu tekrar bakarak doğrular.
+- `list_screen_elements`: Windows UI Automation ile penceredeki tıklanabilir/yazılabilir öğeleri (`düğme`, `sekme`, `metin kutusu`, `bağlantı`) kesin `(x, y)` koordinatlarıyla anında listeler.
+- `read_screen_text`: Windows'un yerleşik çevrimdışı OCR motoruyla (`Windows.Media.Ocr`) ekrandaki yazıları birebir metin ve koordinat olarak okur; görsel desteği olmayan yerel modellerde de çalışır.
+- `locate_on_screen`: sırasıyla UIA adı, OCR metni, Set-of-Mark numaralı kutular ve gerekirse 2 aşamalı yakınlaştırmalı görüntü algılama (`box_2d` crop & zoom) ile hedef koordinatı bulur.
+- `look_at_screen`: ekran görüntüsü alıp görsel durumu sorar veya tıklama sonrası doğrular. Varsayılan alan Zyros dışındaki en öndeki penceredir (`area: "screen"` tüm ekran). Zyros'un kendi penceresi yakalamaya girmez. Görsel modeller (Gemini, Claude veya `mmproj-*.gguf` bulunan yerel model) JPEG ile hızlandırılır.
 
 ## Yerel model seçimi
 

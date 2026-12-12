@@ -671,14 +671,538 @@ def test_app_shutdown_is_idempotent_and_closes_memory(tmp_path, monkeypatch):
 
 
 def test_web_search_handles_ddgs_exception(monkeypatch):
-    import ddgs
-    from ddgs.exceptions import DDGSException
+    import sys
+    import types
     from zyros.tools import system
+
+    class FakeDDGSException(Exception):
+        pass
 
     class FakeDDGS:
         def text(self, *args, **kwargs):
-            raise DDGSException("No results found.")
+            raise FakeDDGSException("No results found.")
 
-    monkeypatch.setattr(ddgs, "DDGS", FakeDDGS)
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=FakeDDGS))
+    monkeypatch.setitem(sys.modules, "ddgs.exceptions", types.SimpleNamespace(DDGSException=FakeDDGSException))
     out = system.web_search("olmayan sorgu")
     assert isinstance(out, str) and "bulunamadı" in out
+
+
+# --- Faz 1: görsel okuma & SoM testleri ------------------------------------
+
+def test_image_media_type_detects_jpeg_and_png(monkeypatch):
+    import httpx
+    from zyros.brain import claude, local
+    from zyros.brain.base import image_media_type
+
+    assert image_media_type("/9j/abc") == "image/jpeg"
+    assert image_media_type("iVBORabc") == "image/png"
+    assert image_media_type("QUJD") == "image/png"
+
+    posted = {}
+    def fake_post(url, json, headers, timeout):
+        posted["url"] = json["messages"][0]["content"][1]["image_url"]["url"]
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setattr(local, "start_server", lambda *a, **kw: None)
+    lb = local.LocalBrain(Registry(), lambda: "", safety.deny_all)
+    assert lb.see("?", "/9j/xyz") == "ok"
+    assert posted["url"].startswith("data:image/jpeg;base64,")
+
+    captured = {}
+    class FakeMessages:
+        def create(self, **kwargs):
+            captured["media"] = kwargs["messages"][0]["content"][0]["source"]["media_type"]
+            return type("Resp", (), {"content": [type("B", (), {"type": "text", "text": "ok"})()]})()
+
+    fake_client = type("Client", (), {"beta": type("Beta", (), {"messages": FakeMessages()})()})()
+    monkeypatch.setattr(claude.anthropic, "Anthropic", lambda: fake_client)
+    cb = claude.ClaudeBrain(Registry(), lambda: "", safety.deny_all)
+    assert cb.see("?", "/9j/xyz") == "ok"
+    assert captured["media"] == "image/jpeg"
+
+
+def test_best_element_prefers_interactive_over_static_text():
+    from zyros.vision import UiElement, best_element
+
+    static_el = UiElement("Kaydet", (10, 10, 80, 30), control_type=50020, interactive=False)
+    button_el = UiElement("Kaydet", (100, 100, 180, 130), control_type=50000, interactive=True)
+    picked = best_element([static_el, button_el], "Kaydet")
+    assert picked == button_el
+
+
+def test_parse_mark_formats():
+    from zyros.vision import parse_mark
+
+    assert parse_mark('{"mark": 7}') == 7
+    assert parse_mark("mark: 12") == 12
+    assert parse_mark('{"box_2d": null}') is None
+    assert parse_mark('{"mark": 0}') is None
+
+
+def test_annotate_som_and_locate_uses_mark_exact_center(monkeypatch):
+    from PIL import Image
+    from zyros import vision
+
+    img = Image.new("RGB", (200, 100), color="white")
+    b64 = vision._encode_jpeg(img)
+    shot = vision.Shot(b64, left=100, top=50, width=400, height=200, title="TestPencere", hwnd=999)
+    el1 = vision.UiElement("İptal", (120, 70, 180, 110), control_type=50000, interactive=True)
+    el2 = vision.UiElement("", (300, 130, 380, 170), control_type=50000, interactive=True)
+
+    monkeypatch.setattr(vision, "capture", lambda area: shot)
+    monkeypatch.setattr(vision, "locate_by_name", lambda target, area: None)
+    monkeypatch.setattr(vision, "_som_elements_for_shot", lambda s: [el1, el2])
+
+    seen_b64 = []
+    def fake_see(prompt, image_b64):
+        seen_b64.append(image_b64)
+        assert "[1]..[2]" in prompt
+        return '{"mark": 2}'
+
+    out = vision.locate(fake_see, "mavi simge")
+    assert seen_b64 and seen_b64[0].startswith("/9j/")
+    assert "x=340, y=150" in out and "kesin" in out and "#2" in out
+
+
+def test_locate_som_falls_back_to_box_2d(monkeypatch):
+    from PIL import Image
+    from zyros import vision
+
+    img = Image.new("RGB", (200, 100), color="white")
+    shot = vision.Shot(vision._encode_jpeg(img), left=1000, top=200, width=2000, height=1000, title="Tuval", hwnd=999)
+    el1 = vision.UiElement("Aç", (1020, 220, 1080, 260), control_type=50000, interactive=True)
+
+    monkeypatch.setattr(vision, "capture", lambda area: shot)
+    monkeypatch.setattr(vision, "locate_by_name", lambda target, area: None)
+    monkeypatch.setattr(vision, "_som_elements_for_shot", lambda s: [el1])
+
+    out = vision.locate(lambda p, i: '[{"box_2d": [200, 400, 300, 600], "label": "çizim"}]', "çizim")
+    assert "x=2000, y=450" in out and "yaklaşık" in out
+
+
+def test_list_elements_formats_and_filters(monkeypatch):
+    from zyros import vision
+
+    fake_win = type("Win", (), {"_hWnd": 555, "title": "Not Defteri"})()
+    elements = [
+        vision.UiElement("Dosya", (10, 10, 50, 30), control_type=50011, interactive=True),
+        vision.UiElement("Kaydet", (60, 10, 120, 30), control_type=50000, interactive=True),
+        vision.UiElement("Kaydet etiketi", (60, 50, 160, 70), control_type=50020, interactive=False),
+    ]
+    monkeypatch.setattr(vision, "target_window", lambda: fake_win)
+    monkeypatch.setattr(vision, "uia_elements", lambda hwnd, include_unnamed=False: elements)
+
+    out = vision.list_elements("window", "kaydet")
+    assert "[Not Defteri] 1 etkileşimli öğe:" in out
+    assert '[1] düğme "Kaydet" -> (90, 20)' in out
+    assert "Kaydet etiketi" not in out
+
+
+# --- Faz 2: Windows OCR ve 2 aşamalı Crop & Zoom testleri -------------------
+
+def test_ocr_parse_payload_scales_and_handles_single_dict():
+    from zyros.ocr import parse_ocr_payload
+
+    payload = '{"lines": {"t": "Kaydet", "w": {"t": "Kaydet", "x": 10, "y": 20, "w": 50, "h": 20}}}'
+    lines = parse_ocr_payload(payload, origin=(100, 200), scale=(2.0, 1.5))
+    assert len(lines) == 1
+    assert lines[0].text == "Kaydet"
+    assert lines[0].rect == (120, 230, 220, 260)
+    assert lines[0].center == (170, 245)
+
+
+def test_ocr_find_text_matches_exact_word_span():
+    from zyros.ocr import OcrLine, OcrWord, find_text
+
+    line = OcrLine(
+        "Dosya Kaydet Çıkış",
+        (10, 10, 200, 30),
+        words=(
+            OcrWord("Dosya", (10, 10, 60, 30)),
+            OcrWord("Kaydet", (70, 10, 130, 30)),
+            OcrWord("Çıkış", (140, 10, 200, 30)),
+        ),
+    )
+    hit = find_text([line], "'Kaydet' düğmesi")
+    assert hit == ("Kaydet", (70, 10, 130, 30))
+
+
+def test_ocr_real_image_smoke():
+    from PIL import Image, ImageDraw, ImageFont
+    from zyros import ocr
+
+    img = Image.new("RGB", (400, 120), color="white")
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.load_default(size=36)
+    draw.text((30, 35), "KAYDET 2026", fill="black", font=font)
+    lines = ocr.recognize_image(img, timeout=15)
+    assert lines, "Windows OCR boş döndü"
+    joined = " ".join(l.text.lower() for l in lines)
+    assert "kaydet" in joined or "2026" in joined
+
+
+def test_locate_uses_ocr_before_vision_model(monkeypatch):
+    from zyros import vision
+
+    shot = vision.Shot("b64", left=100, top=50, width=800, height=600, title="Ayarlar", hwnd=0)
+    monkeypatch.setattr(vision, "locate_by_name", lambda target, area: None)
+    monkeypatch.setattr(vision, "capture", lambda area: shot)
+    monkeypatch.setattr(vision, "locate_by_ocr", lambda s, target: ("Uygula", (300, 400, 360, 430)))
+
+    out = vision.locate(lambda p, i: pytest.fail("OCR bulduğunda görüntü modeline gidilmemeli"), "Uygula düğmesi")
+    assert "x=330, y=415" in out and "kesin" in out and "OCR" in out
+
+
+def test_zoom_crop_box_clamps_and_centers():
+    from zyros import vision
+
+    shot = vision.Shot("b64", left=100, top=50, width=1000, height=800, title="W")
+    cl, ct, cw, ch = vision.zoom_crop_box(shot, 10, 10)  # sol üst köşeye yakın
+    assert cl == 100 and ct == 50
+    assert cw == 350 and ch == 320
+    cl2, ct2, cw2, ch2 = vision.zoom_crop_box(shot, 500, 500, (450, 450, 550, 550))
+    assert cl2 + cw2 // 2 in range(595, 606)
+    assert ct2 + ch2 // 2 in range(445, 456)
+
+
+def test_locate_two_stage_crop_zoom_refines_coordinates(monkeypatch):
+    from PIL import Image
+    from zyros import vision
+
+    raw = Image.new("RGB", (1000, 800), color="white")
+    shot = vision.Shot(vision._encode_jpeg(raw), left=100, top=50, width=1000, height=800, title="Harita", hwnd=0, raw_image=raw)
+    monkeypatch.setattr(vision, "locate_by_name", lambda target, area: None)
+    monkeypatch.setattr(vision, "capture", lambda area: shot)
+    monkeypatch.setattr(vision, "locate_by_ocr", lambda s, target: None)
+
+    prompts = []
+    def fake_see(prompt, image_b64):
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            return '[{"box_2d": [480, 480, 520, 520], "label": "hedef"}]'  # merkez (500, 500) -> ekran (600, 450)
+        assert "Zoomed high-resolution crop" in prompt
+        return '[{"box_2d": [0, 0, 200, 200], "label": "hedef"}]'  # crop içinde (100, 100) -> %10 sol üst
+
+    out = vision.locate(fake_see, "hedef")
+    assert len(prompts) == 2
+    # crop: cl=600-175=425, cw=350 -> 425 + 0.1*350 = 460; ct=450-160=290, ch=320 -> 290 + 0.1*320 = 322
+    assert "x=460, y=322" in out and "yakınlaştırılmış" in out
+
+
+def test_read_text_formats_and_filters(monkeypatch):
+    from PIL import Image
+    from zyros import ocr, vision
+
+    fake_img = Image.new("RGB", (200, 100), color="white")
+    monkeypatch.setattr(vision, "_grab", lambda area="window": (fake_img, 0, 0, 200, 100, "Tarayıcı", 123))
+    monkeypatch.setattr(
+        ocr, "recognize_image",
+        lambda img, origin, screen_size: [
+            ocr.OcrLine("Dosya Menüsü", (10, 10, 110, 30)),
+            ocr.OcrLine("Giriş Yap", (120, 10, 190, 30)),
+        ],
+    )
+    out = vision.read_text("window", "giriş")
+    assert "[Tarayıcı] OCR metni (1 satır):" in out
+    assert '- "Giriş Yap" @(155, 20)' in out
+    assert "Dosya Menüsü" not in out
+
+
+def test_time_greeting_and_stamp():
+    from zyros.brain.prompt import stamp, time_greeting
+
+    assert time_greeting(6) == "Günaydın"
+    assert time_greeting(13) == "Tünaydın"
+    assert time_greeting(19) == "İyi akşamlar"
+    assert time_greeting(23) == "İyi geceler"
+    assert time_greeting(2) == "İyi geceler"
+
+    stamped = stamp("merhaba")
+    assert "merhaba" in stamped
+    assert any(g in stamped for g in ("Günaydın", "Tünaydın", "İyi akşamlar", "İyi geceler"))
+
+
+def test_clean_for_speech_strips_emojis_code_and_keeps_turkish():
+    from zyros.voice.speech import clean_for_speech
+
+    sample = (
+        "<think>gizli akıl yürütme</think>"
+        "🚀 **Merhaba** 😊 ⚠️ 1️⃣ 🇹🇷! Sıcaklık 24°C, %85 ve 150₺.\n"
+        "Ayrıntı için [Google](https://google.com) ve `list_screen_elements` aracına bak.\n"
+        "```python\ndef run():\n    return 42\n```\n"
+        "~~~\necho test\n~~~\n"
+        '{"tool": "click", "x": 10}\n'
+        "def helper(x):\n"
+        "<b>Tamamlandı</b> ✅"
+    )
+    cleaned = clean_for_speech(sample)
+    for bad in ("🚀", "😊", "⚠️", "1️⃣", "🇹🇷", "✅", "gizli akıl yürütme", "def run", "list_screen_elements", "echo test", '"tool"', "def helper", "<b>"):
+        assert bad not in cleaned
+    assert "Merhaba!" in cleaned
+    assert "24°C, %85 ve 150₺." in cleaned
+    assert "Google" in cleaned
+    assert "Tamamlandı" in cleaned
+
+    assert clean_for_speech("🚀 ✅ ```python\nprint(1)\n```") == ""
+
+
+# --- Uygulama kullanma becerileri testleri ----------------------------------
+
+def test_open_url_supports_app_uri_schemes_and_encodes_spaces(monkeypatch):
+    import os
+    import webbrowser
+    from zyros.tools import system
+
+    started, browsed = [], []
+    monkeypatch.setattr(os, "startfile", lambda target: started.append(target), raising=False)
+    monkeypatch.setattr(webbrowser, "open", lambda target: browsed.append(target))
+
+    out1 = system.open_url("spotify:search:Linkin Park In the End")
+    assert started == ["spotify:search:Linkin%20Park%20In%20the%20End"]
+    assert browsed == [] and "Uygulama bağlantısı" in out1
+
+    out2 = system.open_url("example.com")
+    assert browsed == ["https://example.com"] and "Tarayıcıda" in out2
+
+
+def test_open_app_focuses_existing_window_or_waits_for_new(monkeypatch, tmp_path):
+    import os
+    from zyros.tools import system
+
+    events = []
+
+    class FakeWin:
+        def __init__(self, hwnd, title, minimized=False):
+            self._hWnd = hwnd
+            self.title = title
+            self.isMinimized = minimized
+            self.visible = True
+            self.width, self.height = 800, 600
+        def restore(self):
+            self.isMinimized = False
+            events.append(("restore", self.title))
+        def activate(self):
+            events.append(("activate", self.title))
+
+    win_existing = FakeWin(11, "Spotify Premium", minimized=True)
+    monkeypatch.setattr(system, "_other_windows", lambda: [win_existing])
+    monkeypatch.setattr(system.time, "sleep", lambda s: None)
+    out = system.open_app("spotify")
+    assert "Zaten açıktı" in out and events == [("restore", "Spotify Premium"), ("activate", "Spotify Premium")]
+
+    # Yeni açılan pencereyi bekleme durumu
+    events.clear()
+    lnk = tmp_path / "Spotify.lnk"
+    lnk.write_text("", encoding="utf-8")
+    monkeypatch.setattr(system, "_start_menu_shortcuts", lambda: [lnk])
+    monkeypatch.setattr(os, "startfile", lambda p: events.append(("startfile", p)), raising=False)
+
+    win_new = FakeWin(22, "Spotify Free")
+    polls = {"n": 0}
+    def fake_other():
+        polls["n"] += 1
+        return [] if polls["n"] < 3 else [win_new]
+
+    monkeypatch.setattr(system, "_other_windows", fake_other)
+    out2 = system.open_app("spotify")
+    assert "Açıldı ve hazır: Spotify Free" == out2
+    assert ("activate", "Spotify Free") in events
+
+
+def test_best_element_prefer_input_finds_edit_box_for_generic_search():
+    from zyros.vision import UiElement, best_element
+
+    btn = UiElement("Ara", (10, 10, 80, 35), control_type=50000, interactive=True)
+    edit_same = UiElement("Ara", (100, 10, 300, 40), control_type=50004, interactive=True)
+    assert best_element([btn, edit_same], "Ara", prefer_input=True) == edit_same
+
+    spotify_search = UiElement("Ne çalmak istiyorsun?", (120, 12, 420, 44), control_type=50004, interactive=True)
+    home_btn = UiElement("Ana Sayfa", (20, 12, 90, 44), control_type=50000, interactive=True)
+    assert best_element([home_btn, spotify_search], "Arama kutusu", prefer_input=True) == spotify_search
+
+
+def test_click_element_and_type_into_actions_and_safety(monkeypatch):
+    import sys
+    import types
+    from zyros import app, vision
+
+    actions = []
+    fake_pyautogui = types.SimpleNamespace(
+        click=lambda x, y, clicks=1, button="left": actions.append(("click", x, y, clicks, button)),
+        hotkey=lambda *keys: actions.append(("hotkey", keys)),
+        press=lambda key: actions.append(("press", key)),
+    )
+    clip = {"val": "eski pano"}
+    fake_pyperclip = types.SimpleNamespace(
+        paste=lambda: clip["val"],
+        copy=lambda v: clip.__setitem__("val", v),
+    )
+    monkeypatch.setitem(sys.modules, "pyautogui", fake_pyautogui)
+    monkeypatch.setitem(sys.modules, "pyperclip", fake_pyperclip)
+    monkeypatch.setattr(vision.time, "sleep", lambda s: None)
+    monkeypatch.setattr(
+        vision, "resolve_target",
+        lambda see, target, area="window", prefer_input=False: (250, 350, "kesin; test"),
+    )
+
+    out_click = vision.click_element(lambda *a: "", "In the End", clicks=2)
+    assert "tıklandı: (250, 350)" in out_click
+    assert ("click", 250, 350, 2, "left") in actions
+
+    actions.clear()
+    out_type = vision.type_into(lambda *a: "", "Ara", "Linkin Park", submit=True)
+    assert "yazıldı" in out_type and "Enter" in out_type
+    assert ("click", 250, 350, 1, "left") in actions
+    assert ("hotkey", ("ctrl", "a")) in actions
+    assert ("hotkey", ("ctrl", "v")) in actions
+    assert ("press", "enter") in actions
+    assert clip["val"] == "eski pano"
+
+    # Registry üzerinde scan_args + on_input doğrulaması
+    z = app.Zyros(lambda *a: None, voice=False)
+    try:
+        z.brain = type("B", (), {"see": lambda self, p, i: ""})()
+        z._register_vision()
+        input_calls = []
+        z.registry.on_input = lambda: input_calls.append(1)
+        blocked = z.registry.execute("type_into", {"target": "Kart", "text": "card_number = 1234"}, safety.deny_all)
+        assert "ONAYLAMADI" in blocked and input_calls == []
+    finally:
+        z.shutdown()
+
+
+def test_wait_and_scroll_tools(monkeypatch):
+    import sys
+    import types
+    from zyros.tools import system
+
+    scrolled = []
+    slept = []
+    monkeypatch.setitem(sys.modules, "pyautogui", types.SimpleNamespace(
+        scroll=lambda delta, **kw: scrolled.append((delta, kw)),
+    ))
+    monkeypatch.setattr(system.time, "sleep", lambda s: slept.append(s))
+
+    assert system.wait(25) == "15.0 saniye beklendi."
+    assert slept == [15.0]
+    assert system.scroll("up", 3, x=50, y=60) == "Yukarı kaydırıldı (3)."
+    assert scrolled == [(360, {"x": 50, "y": 60})]
+
+
+# --- HUD arka uç & DOM bütünlük testleri ------------------------------------
+
+def test_hud_backend_helpers_tts_memory_skills_and_history(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros import app
+    from zyros.skills import SkillManager
+
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    events = []
+    z = app.Zyros(lambda ev, data: events.append((ev, data)), voice=False)
+    try:
+        z.skills = SkillManager(tmp_path / "skills", z.registry, safety.deny_all)
+        z.skills.root.mkdir(parents=True, exist_ok=True)
+        z.skills.create_skill("selam_test", "test", "def run():\n    return 'ok'\n")
+
+        # TTS sessize alma
+        spoke = []
+        z.speaker = type("Spk", (), {
+            "say": lambda self, t, on_level=None: spoke.append(t),
+            "stop": lambda self: spoke.append("STOP"),
+            "speaking": type("Ev", (), {"is_set": lambda self: False})(),
+        })()
+        z.set_tts_muted(True)
+        assert ("tts_state", {"muted": True}) in events
+        z.say("sessiz yanıt")
+        assert spoke == ["STOP"]
+
+        # Hafıza CRUD
+        items = z.memory_add("Favori editör VS Code")
+        assert len(items) == 1 and "VS Code" in items[0]["text"]
+        assert z.memory_delete(items[0]["id"]) == []
+
+        # Yetenek listeleme / kod / silme
+        skills = z.skills_list()
+        assert [s["tool"] for s in skills] == ["skill_selam_test"]
+        assert "def run():" in z.skill_code("skill_selam_test")
+        assert z.skill_delete("skill_selam_test") == []
+
+        # Konuşma geçmişi
+        hist = z.recent_messages(10)
+        assert any(m["text"] == "sessiz yanıt" for m in hist)
+    finally:
+        z.shutdown()
+
+
+def test_hud_html_ids_match_js_references():
+    import re
+    from pathlib import Path
+
+    hud_dir = Path(__file__).resolve().parent.parent / "zyros" / "hud"
+    html = (hud_dir / "index.html").read_text(encoding="utf-8")
+    js = (hud_dir / "hud.js").read_text(encoding="utf-8")
+
+    html_ids = set(re.findall(r'\bid="([^"]+)"', html))
+    js_ids = set(re.findall(r'\$\("([^"]+)"\)', js))
+    missing = sorted(js_ids - html_ids)
+    assert missing == [], f"index.html içinde eksik ID'ler: {missing}"
+
+
+def test_local_api_key_persistent_and_unauthorized_server_recovery(tmp_path, monkeypatch):
+    from dataclasses import replace
+    import httpx
+    from zyros.brain import local
+
+    monkeypatch.setattr(local, "settings", replace(local.settings, data_dir=tmp_path))
+    k1 = local.local_api_key()
+    k2 = local.local_api_key()
+    assert k1 and k1 == k2
+
+    # start_server None döndürse bile (mevcut Zyros sunucusuna bağlanınca) token gönderilmeli
+    monkeypatch.setattr(local, "start_server", lambda *a, **kw: None)
+    brain = local.LocalBrain(Registry(), lambda: "", safety.deny_all)
+    assert brain.headers()["Authorization"] == f"Bearer {k1}"
+
+    # 401 durumu için anlaşılır hata mesajı
+    err401 = httpx.HTTPStatusError(
+        "401",
+        request=httpx.Request("POST", "http://127.0.0.1:8090/v1/chat/completions"),
+        response=httpx.Response(401),
+    )
+    assert "401" in brain.error_message(err401)
+
+    # Yetkisiz (401 -> served_model() is None) sunucu temizlenemezse açık hata fırlatmalı
+    monkeypatch.undo()
+    monkeypatch.setattr(local, "settings", replace(local.settings, data_dir=tmp_path))
+    monkeypatch.setattr(local, "server_alive", lambda: True)
+    monkeypatch.setattr(local, "served_model", lambda: None)
+    monkeypatch.setattr(local, "_stop_zyros_server", lambda port: False)
+    with pytest.raises(RuntimeError, match="erişim reddedildi"):
+        local.start_server(tmp_path / "istenen.gguf")
+
+
+def test_execution_mode_roundtrip_and_prompt_prefix(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros import app, prefs
+
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path))
+    events = []
+    z = app.Zyros(lambda ev, data: events.append((ev, data)), voice=False)
+    try:
+        assert z.mode == "approval"
+        assert z.set_mode("plan") == "plan"
+        assert app.saved_mode() == "plan"
+        assert "ÖNCE PLANLA" in z._apply_mode("dosya yaz")
+
+        assert z.set_mode("live") == "live"
+        assert "CANLI UYGULA" in z._apply_mode("dosya yaz")
+
+        assert z.set_mode("invalid") == "live"  # geçersiz mod yoksayılır
+        assert z.set_mode("approval") == "approval"
+        assert z._apply_mode("dosya yaz") == "dosya yaz"
+        assert ("mode", {"mode": "plan"}) in events
+    finally:
+        z.shutdown()

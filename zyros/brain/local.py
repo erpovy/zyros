@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 
 from zyros import prefs
-from zyros.brain.base import Brain, EventSink
+from zyros.brain.base import Brain, EventSink, image_media_type
 from zyros.brain.prompt import stamp, system_prompt
 from zyros.config import settings
 
@@ -60,10 +60,36 @@ def find_mmproj(model: Path) -> Path | None:
     return None
 
 
+def _existing_api_key() -> str:
+    key_file = settings.data_dir / "llama.key"
+    try:
+        return key_file.read_text(encoding="utf-8").strip() if key_file.is_file() else ""
+    except OSError:
+        return ""
+
+
+def local_api_key() -> str:
+    """Yerel llama-server için kalıcı yerel erişim anahtarı döndürür."""
+    existing = _existing_api_key()
+    if existing:
+        return existing
+    token = secrets.token_urlsafe(24)
+    try:
+        (settings.data_dir / "llama.key").write_text(token, encoding="utf-8")
+    except OSError:
+        pass
+    return token
+
+
 def served_model() -> str | None:
     """Çalışan llama-server'ın yüklediği model dosyası (bilinmiyorsa None)."""
+    key = _existing_api_key()
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
     try:
-        return httpx.get(f"{settings.llama_url}/props", timeout=2).json().get("model_path")
+        resp = httpx.get(f"{settings.llama_url}/props", headers=headers, timeout=2)
+        if resp.status_code != 200:
+            return None
+        return resp.json().get("model_path")
     except (httpx.HTTPError, ValueError):
         return None
 
@@ -75,13 +101,40 @@ def server_alive() -> bool:
         return False
 
 
+def _stop_zyros_server(port: str) -> bool:
+    """Aynı portta kalmış eski Zyros llama-server sürecini sonlandırır."""
+    import psutil
+    stopped = False
+    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+        try:
+            cmdline = " ".join(proc.info.get("cmdline") or [])
+            if "zyros-local" in cmdline and str(port) in cmdline:
+                proc.terminate()
+                try:
+                    proc.wait(STOP_TIMEOUT)
+                except psutil.TimeoutExpired:
+                    proc.kill()
+                stopped = True
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    if stopped:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and server_alive():
+            time.sleep(0.2)
+    return stopped
+
+
 def start_server(model: Path, mmproj: Path | None = None, api_key: str = "") -> subprocess.Popen | None:
     port = settings.llama_url.rsplit(":", 1)[-1].strip("/")
     if server_alive():
         running = served_model()
-        if running and Path(running).resolve() != model.resolve():
-            raise RuntimeError(f"{port} portunda başka bir model çalışıyor ({Path(running).stem}); önce onu kapat.")
-        return None
+        if running and Path(running).resolve() == model.resolve():
+            return None
+        _stop_zyros_server(port)
+        if server_alive():
+            if running:
+                raise RuntimeError(f"{port} portunda başka bir model çalışıyor ({Path(running).stem}); önce onu kapat.")
+            raise RuntimeError(f"{port} portunda başka bir sunucu çalışıyor (erişim reddedildi); önce onu kapat.")
     if not settings.llama_server.exists() or not model.is_file():
         raise RuntimeError(f"Yerel model bulunamadı: {settings.llama_server} / {model}")
     # -ngl verilmez: --fit katmanları GPU belleğine sığacak kadar yerleştirir (büyük modeller de açılır).
@@ -123,9 +176,9 @@ class LocalBrain(Brain):
         self.model_path = current_model()
         self.label = f"Yerel ({self.model_path.stem})"
         self.mmproj = find_mmproj(self.model_path)
-        token = secrets.token_urlsafe(24)
+        token = local_api_key()
         self.process = start_server(self.model_path, self.mmproj, api_key=token)
-        self._api_key = token if self.process is not None else ""
+        self._api_key = token
         self.messages: list[dict[str, Any]] = []
 
     def reset(self) -> None:
@@ -138,6 +191,11 @@ class LocalBrain(Brain):
                 self.process.wait(STOP_TIMEOUT)  # port boşalsın; yeni model hemen başlatılabilsin
             except subprocess.TimeoutExpired:
                 self.process.kill()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and server_alive():
+                time.sleep(0.15)
+        else:
+            _stop_zyros_server(settings.llama_url.rsplit(":", 1)[-1].strip("/"))
 
     def _tools(self) -> list[dict[str, Any]]:
         return [{"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}
@@ -158,7 +216,7 @@ class LocalBrain(Brain):
         body = {"model": self.model, "max_tokens": 800, "temperature": 0.2,
                 "messages": [{"role": "user", "content": [
                     {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image_b64}"}}]}]}
+                    {"type": "image_url", "image_url": {"url": f"data:{image_media_type(image_b64)};base64,{image_b64}"}}]}]}
         try:
             resp = httpx.post(self.endpoint, json=body, headers=self.headers(), timeout=180)
             resp.raise_for_status()
@@ -176,6 +234,10 @@ class LocalBrain(Brain):
         return (choices[0]["message"].get("content") or "").strip()
 
     def error_message(self, exc: httpx.HTTPError) -> str:
+        if isinstance(exc, httpx.HTTPStatusError):
+            if exc.response.status_code == 401:
+                return "Yerel model sunucusu yetki hatası verdi (401). Ayarlar'dan modeli yeniden seç."
+            return f"Yerel model sunucusu hata verdi (HTTP {exc.response.status_code})."
         return "Yerel modelle bağlantı kurulamadı."
 
     def respond(self, text: str, emit: EventSink) -> str:
@@ -204,7 +266,7 @@ class LocalBrain(Brain):
                 emit("tool", {"name": name, "args": args})
                 output = (self.registry.execute(name, args, self.confirm) if isinstance(args, dict)
                           else "HATA: argümanlar geçerli JSON değil.")
-                emit("tool_result", {"name": name, "result": output[:400]})
+                emit("tool_result", {"name": name, "result": output[:1200]})
                 self.messages.append({"role": "tool", "tool_call_id": call.get("id", name), "content": output})
         self.reset()
         return "Adım sınırına ulaştım; görev yarım kalmış olabilir."
