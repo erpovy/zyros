@@ -1,0 +1,350 @@
+"""Zyros orkestratörü: ses, beyin, araçlar, hafıza, yetenekler ve HUD'u birbirine bağlar."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from zyros import prefs, vault
+from zyros.brain.base import Brain
+from zyros.config import settings
+from zyros.inputlock import ESC_PRESSES, InputLock
+from zyros.memory import Memory
+from zyros.skills import SkillManager
+from zyros.tools import system as system_tools
+from zyros.tools.registry import Registry
+from zyros.voice.wake import is_yes, normalize, split_wake
+
+log = logging.getLogger(__name__)
+
+AWAKE_SECONDS = 10          # uyandıktan / yanıttan sonra uyandırma kelimesiz dinleme süresi
+CONFIRM_TIMEOUT = 45
+TELEMETRY_SECONDS = 2
+STOP_WORDS = {"dur", "sus", "yeter", "kes", "tamam dur", "sessiz ol"}
+RESET_PHRASES = ("yeni konusma", "konuyu degistir", "sifirla")
+
+UiSink = Callable[[str, dict[str, Any]], None]
+BRAINS = ("local", "gemini", "claude")
+
+
+def saved_brain() -> str:
+    """HUD'da seçilen beyin; seçim yoksa ayarlardaki (varsayılan: local)."""
+    choice = prefs.load().get("brain")
+    return choice if choice in BRAINS else settings.brain
+
+
+def save_brain(choice: str) -> None:
+    prefs.save(brain=choice)
+
+
+def build_brain(registry: Registry, memory: Memory, confirm, choice: str) -> Brain:
+    from zyros.brain import claude
+    if choice == "claude":
+        return claude.ClaudeBrain(registry, memory.prompt_block, confirm)
+    if choice == "gemini":
+        from zyros.brain.gemini import GeminiBrain
+        return GeminiBrain(registry, memory.prompt_block, confirm)
+    from zyros.brain.local import LocalBrain
+    return LocalBrain(registry, memory.prompt_block, confirm)
+
+
+class Zyros:
+    def __init__(self, ui: UiSink, voice: bool = True) -> None:
+        self.ui = ui
+        self.voice_enabled = voice
+        self.registry = Registry()
+        self.memory = Memory(settings.db_path)
+        self.speaker = None
+        self.listener = None
+        self.brain: Brain | None = None
+        self.brain_choice = ""
+        self.awake_until = 0.0
+        self.busy = threading.Lock()
+        self._confirm_event = threading.Event()
+        self._confirm_result = False
+        self._confirm_pending = False
+        self._state = "booting"
+        self.mic_paused = False
+        self.input_lock = InputLock(self._on_lock_change)
+        self.registry.on_input = self.input_lock.acquire
+
+    # --- başlatma --------------------------------------------------------
+
+    def boot(self) -> None:
+        self.state("booting", "Sistemler başlatılıyor")
+        system_tools.register(self.registry)
+        self._register_vision()
+        self.memory.register(self.registry)
+        skills = SkillManager(settings.skills_dir, self.registry, self.confirm)
+        skills.register_tools()
+        learned = skills.load_all()
+        self.ui("log", {"text": f"{len(self.registry.all())} araç hazır ({learned} öğrenilmiş yetenek)."})
+        self.state("booting", "Beyin yükleniyor")
+        choice = saved_brain()
+        try:
+            self.brain = build_brain(self.registry, self.memory, self.confirm, choice)
+        except RuntimeError as exc:
+            if choice == "local":
+                raise
+            self.ui("log", {"text": f"{exc} Yerel modele geçiyorum."})
+            self.brain = build_brain(self.registry, self.memory, self.confirm, "local")
+            choice = "local"
+        self.brain_choice = choice
+        self.ui("brain", {"label": self.brain.label, "kind": choice})
+        if self.voice_enabled:
+            self.state("booting", "Ses sistemleri yükleniyor")
+            from zyros.voice.listener import Listener
+            from zyros.voice.speech import Speaker
+            self.speaker = Speaker()
+            self.listener = Listener(self.on_heard, lambda v: self.ui("mic", {"level": v}),
+                                     lambda: self.mic_paused or self.speaker.speaking.is_set())
+            self.listener.start()
+            self._bind_hotkey()
+        threading.Thread(target=self._idle_ticker, name="ticker", daemon=True).start()
+        threading.Thread(target=self._telemetry_loop, name="telemetry", daemon=True).start()
+        self.ui("setup", {"voice": self.voice_enabled, "hotkey": settings.hotkey})
+        self.state("idle", f"Hazır. '{settings.name}' diye seslen veya {settings.hotkey} kısayolunu kullan.")
+        self.say(f"{settings.name} çevrim içi. Emrindeyim.")
+
+    def _bind_hotkey(self) -> None:
+        try:
+            import keyboard
+            keyboard.add_hotkey(settings.hotkey, self.wake)
+        except Exception:
+            log.exception("Kısayol tuşu bağlanamadı")
+
+    # --- durum ve konuşma ---------------------------------------------------
+
+    def state(self, name: str, text: str = "") -> None:
+        self._state = name
+        self.ui("state", {"state": name, "text": text})
+
+    def _idle_ticker(self) -> None:
+        """Dinleme penceresi dolunca beklemeye döner."""
+        while True:
+            time.sleep(0.5)
+            if self._state == "listening" and time.monotonic() > self.awake_until:
+                self.state("idle")
+
+    def _telemetry_loop(self) -> None:
+        """HUD'a 2 sn'de bir sistem ölçümü gönderir (GPU 6 sn'de bir)."""
+        from zyros import telemetry
+        tick = 0
+        while True:
+            try:
+                self.ui("telemetry", telemetry.snapshot(include_gpu=tick % 3 == 0))
+            except Exception:
+                log.debug("Telemetri alınamadı", exc_info=True)
+            tick += 1
+            time.sleep(TELEMETRY_SECONDS)
+
+    def set_mic_paused(self, paused: bool) -> None:
+        self.mic_paused = bool(paused)
+        self.ui("mic_state", {"paused": self.mic_paused})
+
+    def say(self, text: str) -> None:
+        self.ui("reply", {"text": text})
+        self.memory.log("zyros", text)
+        if self.speaker:
+            self.state("speaking")
+            self.speaker.say(text, on_level=lambda v: self.ui("voice", {"level": v}))
+        self.awake_until = time.monotonic() + AWAKE_SECONDS
+        self.state("listening" if self.speaker else "idle")
+
+    def wake(self) -> None:
+        if self.speaker and self.speaker.speaking.is_set():
+            self.speaker.stop()
+        self.awake_until = time.monotonic() + AWAKE_SECONDS
+        self.state("listening", "Dinliyorum")
+
+    # --- giriş -----------------------------------------------------------
+
+    def on_heard(self, text: str) -> None:
+        """Mikrofondan gelen her cümle buraya düşer."""
+        if self._confirm_pending:
+            answer = is_yes(text)
+            if answer is not None:
+                self.ui("heard", {"text": text})
+                self.answer_confirmation(answer)
+            return
+        woke, rest = split_wake(text, settings.wake_words)
+        awake = time.monotonic() < self.awake_until
+        if not woke and not awake:
+            return  # uyandırma kelimesi yok, Zyros'a söylenmemiş
+        command = rest if woke else text
+        self.ui("heard", {"text": text})
+        if not command:
+            self.wake()
+            if self.speaker:
+                self.speaker.say("Efendim?")
+            return
+        self.submit(command)
+
+    def submit(self, command: str) -> None:
+        """Sesli veya yazılı komutu arka planda çalıştırır."""
+        norm = normalize(command)
+        if norm in STOP_WORDS:
+            if self.speaker:
+                self.speaker.stop()
+            return
+        if any(p in norm for p in RESET_PHRASES) and len(norm.split()) <= 3:
+            if not self.busy.acquire(blocking=False):
+                self.ui("log", {"text": "Görev sürerken sıfırlanamaz."})
+                return
+            try:
+                self.brain.reset()
+                self.say("Yeni bir sayfa açtım.")
+            finally:
+                self.busy.release()
+            return
+        if not self.busy.acquire(blocking=False):
+            self.ui("log", {"text": "Önceki görev sürüyor; bitince tekrar söyle."})
+            return
+        self.awake_until = 0.0
+        threading.Thread(target=self._run, args=(command,), name="task", daemon=True).start()
+
+    def _run(self, command: str) -> None:
+        try:
+            self.memory.log("user", command)
+            self.ui("user", {"text": command})
+            self.state("thinking", "Düşünüyorum")
+            self.input_lock.reset()
+            reply = self.brain.respond(command, self.ui)
+            self.input_lock.release()
+            self.say(reply)
+        except Exception as exc:
+            log.exception("Görev hatası")
+            self.say(f"Bir sorun çıktı: {type(exc).__name__}.")
+        finally:
+            self.input_lock.release()
+            self.busy.release()
+
+    # --- ekranı görme -----------------------------------------------------------
+
+    def _register_vision(self) -> None:
+        from zyros import vision
+        from zyros.tools.registry import Tool, schema
+        area = {"type": "string", "enum": ["window", "screen"],
+                "description": "window: Zyros dışındaki en öndeki pencere (varsayılan, okunaklı); screen: tüm ekran"}
+        see = lambda prompt, image: self.brain.see(prompt, image)  # noqa: E731 - beyin çalışırken değişebilir
+        self.registry.add(Tool(
+            "look_at_screen",
+            "EKRANI GÖR: ekran görüntüsü alıp soruyu yanıtlar (ne açık, ne yazıyor, hata var mı, sayfa yüklendi mi). "
+            "Bir şeye tıklamadan veya yazmadan önce ve sonra durumu doğrulamak için kullan.",
+            schema({"question": {"type": "string"}, "area": area}, ["question"]),
+            lambda question, area="window": vision.describe(see, question, area)))
+        self.registry.add(Tool(
+            "locate_on_screen",
+            "Ekranda bir öğenin (düğme, bağlantı, alan, simge) konumunu bulur ve mouse_click için ekran koordinatı verir.",
+            schema({"target": {"type": "string"}, "area": area}, ["target"]),
+            lambda target, area="window": vision.locate(see, target, area)))
+
+    # --- girdi kilidi ----------------------------------------------------------
+
+    def _on_lock_change(self, locked: bool) -> None:
+        self.ui("lock", {"locked": locked})
+        if locked:
+            self.ui("log", {"text": f"Fare ve klavye kilitlendi. Acil açmak için Esc'ye {ESC_PRESSES} kez bas."})
+            if self.speaker:
+                self.speaker.say("Fare ve klavyeyi kısa süre kilitliyorum.")
+        else:
+            self.ui("log", {"text": "Fare ve klavye kilidi açıldı."})
+
+    # --- beyin değiştirme (HUD ayarları) ---------------------------------------
+
+    def set_brain(self, choice: str, api_key: str = "", local_model: str = "") -> str:
+        """Beyni / yerel modeli çalışırken değiştirir; anahtar verilirse Kimlik Bilgisi Yöneticisi'ne kaydeder."""
+        from zyros.brain.local import current_model
+        if choice not in BRAINS:
+            return "Bilinmeyen beyin seçimi."
+        model = Path(local_model) if local_model else None
+        if model and (model.suffix.lower() != ".gguf" or not model.is_file()):
+            return "Model dosyası bulunamadı (.gguf olmalı)."
+        if not self.busy.acquire(blocking=False):
+            return "Görev sürerken beyin değiştirilemez."
+        try:
+            if api_key.strip():
+                from zyros.brain.gemini import KEY_NAME
+                vault.put(KEY_NAME, api_key)
+            old_model = current_model()
+            if model:
+                prefs.save(local_model=str(model))
+            model_changed = choice == "local" and model is not None and model.resolve() != old_model.resolve()
+            if choice == self.brain_choice and not model_changed:  # anahtar her çağrıda okunur
+                save_brain(choice)
+                return f"Kaydedildi. Beyin: {self.brain.label}"
+            return self._swap_brain(choice, old_model)
+        except Exception as exc:
+            log.error("Beyin değiştirilemedi: %s", type(exc).__name__)
+            return f"Değiştirilemedi: {exc}" if isinstance(exc, RuntimeError) else "Değiştirilemedi."
+        finally:
+            self.busy.release()
+
+    def _swap_brain(self, choice: str, old_model: Path) -> str:
+        """Yeni beyni kurar. Yerel→yerel model değişiminde aynı port için önce eski sunucu kapatılır;
+        yeni model açılamazsa eski model geri yüklenir."""
+        old = self.brain
+        closed_first = choice == "local" and self.brain_choice == "local"
+        if closed_first:
+            self._close(old)
+        try:
+            new = build_brain(self.registry, self.memory, self.confirm, choice)
+        except Exception:
+            if closed_first:
+                prefs.save(local_model=str(old_model))
+                self.brain = build_brain(self.registry, self.memory, self.confirm, "local")
+            raise
+        if not closed_first:
+            self._close(old)
+        self.brain, self.brain_choice = new, choice
+        save_brain(choice)
+        self.ui("brain", {"label": new.label, "kind": choice})
+        return f"Beyin: {new.label}"
+
+    @staticmethod
+    def _close(brain: Brain | None) -> None:
+        close = getattr(brain, "close", None)
+        if close:
+            close()
+
+    def brain_info(self) -> dict[str, Any]:
+        from zyros.brain.gemini import has_key
+        from zyros.brain.local import current_model, find_models
+        return {"choice": self.brain_choice, "gemini_key": has_key(),
+                "local_model": str(current_model()), "models": find_models()}
+
+    # --- onay --------------------------------------------------------------
+
+    def confirm(self, question: str) -> bool:
+        """Silme/ödeme öncesi çağrılır (görev iş parçacığından). Ses veya HUD düğmesiyle yanıtlanır."""
+        self.input_lock.release()  # kullanıcı onay düğmesine basabilsin
+        self._confirm_event.clear()
+        self._confirm_result = False
+        self._confirm_pending = True
+        self.ui("confirm", {"question": question})
+        if self.speaker:
+            self.state("speaking")
+            self.speaker.say(question + " Evet veya hayır de.")
+        self.state("confirm", "Onay bekleniyor")
+        answered = self._confirm_event.wait(CONFIRM_TIMEOUT)
+        self._confirm_pending = False
+        self.ui("confirm_done", {"approved": answered and self._confirm_result})
+        self.state("thinking", "Düşünüyorum")
+        return answered and self._confirm_result
+
+    def answer_confirmation(self, approved: bool) -> None:
+        if self._confirm_pending:
+            self._confirm_result = bool(approved)
+            self._confirm_event.set()
+
+    def shutdown(self) -> None:
+        self.input_lock.release()
+        if self.listener:
+            self.listener.stop()
+        if self.speaker:
+            self.speaker.stop()
+        close = getattr(self.brain, "close", None)
+        if close:
+            close()

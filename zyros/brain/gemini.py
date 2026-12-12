@@ -1,0 +1,49 @@
+"""Gemini beyni: Google'ın OpenAI uyumlu uç noktası üzerinden Gemini 4 Hydrogen.
+
+Ücretsiz katmanda çalışır (hız sınırlı; ücretsiz katman istemleri Google tarafından
+ürün geliştirmede kullanılabilir). Anahtar HUD'dan girilip Windows Kimlik Bilgisi
+Yöneticisi'nde saklanır (bkz. zyros.vault); GEMINI_API_KEY ortam değişkeni de olur.
+"""
+from __future__ import annotations
+
+import httpx
+
+from zyros.brain.local import LocalBrain
+from zyros import vault
+from zyros.config import settings
+
+KEY_NAME = "GEMINI_API_KEY"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+
+
+def has_key() -> bool:
+    return bool(vault.get(KEY_NAME))
+
+
+class GeminiBrain(LocalBrain):
+    label = "Gemini (bulut)"
+
+    def __init__(self, registry, facts, confirm) -> None:
+        if not has_key():
+            raise RuntimeError("Gemini anahtarı yok. Ayarlar panelinden ücretsiz anahtarını gir.")
+        # Yerel sunucu başlatılmaz; LocalBrain.__init__ atlanır.
+        super(LocalBrain, self).__init__(registry, facts, confirm)
+        self.process = None
+        self.messages = []
+        self.model = settings.gemini_model
+        self.label = f"Gemini ({settings.gemini_model})"
+
+    @property
+    def endpoint(self) -> str:
+        return GEMINI_URL
+
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {vault.get(KEY_NAME)}"}
+
+    def error_message(self, exc: httpx.HTTPError) -> str:
+        status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+        if status == 429:
+            return "Gemini ücretsiz kullanım sınırına ulaştım. Biraz sonra tekrar dene."
+        if status in (401, 403):
+            return "Gemini anahtarı geçersiz görünüyor."
+        return "Gemini'ye bağlanamadım. İnternet bağlantısını kontrol et."

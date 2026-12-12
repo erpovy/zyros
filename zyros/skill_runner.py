@@ -1,0 +1,27 @@
+"""Bir yeteneği ayrı süreçte çalıştırır: python skill_runner.py <skill.py> <json-args>.
+
+Sonucu stdout'a tek satır JSON olarak yazar: {"ok": bool, "result"|"error": str}.
+"""
+import importlib.util
+import json
+import sys
+import traceback
+
+MARKER = "__ZYROS_RESULT__"
+
+
+def main() -> None:
+    path, raw_args = sys.argv[1], sys.argv[2]
+    try:
+        spec = importlib.util.spec_from_file_location("zyros_skill", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        result = module.run(**json.loads(raw_args))
+        payload = {"ok": True, "result": result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)}
+    except BaseException:  # yetenek hatası çağırana metin olarak döner
+        payload = {"ok": False, "error": traceback.format_exc(limit=6)}
+    sys.stdout.write("\n" + MARKER + json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    main()

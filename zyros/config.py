@@ -1,0 +1,63 @@
+"""Zyros ayarları. Ortam değişkenleri veya proje kökündeki .env dosyası ile değiştirilir."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_dotenv(path: Path) -> None:
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"'))
+
+
+_load_dotenv(ROOT / ".env")
+
+
+def _env(name: str, default: str) -> str:
+    return os.environ.get(name, default)
+
+
+@dataclass(frozen=True)
+class Settings:
+    name: str = _env("ZYROS_NAME", "Zyros")
+    # "local": ücretsiz yerel model (varsayılan). "gemini": ücretsiz katman, GEMINI_API_KEY ister.
+    # "claude" ücretlidir, sadece açıkça seçilirse.
+    brain: str = _env("ZYROS_BRAIN", "local")
+    gemini_model: str = _env("ZYROS_GEMINI_MODEL", "gemini-4-hydrogen")
+    claude_model: str = _env("ZYROS_CLAUDE_MODEL", "claude-opus-5-5")
+    claude_effort: str = _env("ZYROS_CLAUDE_EFFORT", "medium")
+    llama_url: str = _env("ZYROS_LLAMA_URL", "http://127.0.0.1:8090")
+    llama_server: Path = Path(_env("ZYROS_LLAMA_SERVER", r"E:\QairaData\bin\llama.cpp\llama-server.exe"))
+    llama_model: Path = Path(_env("ZYROS_LLAMA_MODEL", r"E:\QairaData\models\gemma-4-E4B-it-Q4_K_M.gguf"))
+    llama_ctx: int = int(_env("ZYROS_LLAMA_CTX", "16384"))
+    # Ayarlar panelinde listelenecek GGUF modellerinin arandığı klasörler (";" ile ayrılır).
+    model_dirs: tuple[Path, ...] = field(default_factory=lambda: tuple(
+        Path(p) for p in _env("ZYROS_MODEL_DIRS", r"E:\QairaData\models;E:\QairaData\EXMODELS").split(";") if p.strip()))
+    asr_dir: Path = Path(_env("ZYROS_ASR_DIR", r"E:\QairaData\models\speech-chat\asr"))
+    tts_voice: Path = Path(_env("ZYROS_TTS_VOICE", r"E:\QairaData\models\speech-chat\tts\fahrettin\tr_TR-fahrettin-medium.onnx"))
+    tts_length_scale: float = float(_env("ZYROS_TTS_LENGTH_SCALE", "1.05"))
+    data_dir: Path = Path(_env("ZYROS_DATA_DIR", str(ROOT / "data")))
+    skills_dir: Path = Path(_env("ZYROS_SKILLS_DIR", str(ROOT / "skills")))
+    wake_words: tuple[str, ...] = field(default_factory=lambda: tuple(
+        w.strip() for w in _env("ZYROS_WAKE_WORDS", "zyros,ziros,zairos,zayros,sayros,ziroz,zyroz,zeyros,cyros,siros").split(",") if w.strip()
+    ))
+    hotkey: str = _env("ZYROS_HOTKEY", "ctrl+alt+z")
+    max_tool_steps: int = int(_env("ZYROS_MAX_TOOL_STEPS", "25"))
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "zyros.db"
+
+
+settings = Settings()
+settings.data_dir.mkdir(parents=True, exist_ok=True)
+settings.skills_dir.mkdir(parents=True, exist_ok=True)

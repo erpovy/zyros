@@ -1,0 +1,199 @@
+"""Kendini geliştirme: Zyros yapamadığı işler için Python yeteneği yazar, dener ve kaydeder.
+
+Her yetenek skills/<ad>/ altında durur:
+  skill.py   -> def run(**kwargs) -> str
+  meta.json  -> açıklama, parametre şeması, riskler, sürüm
+Yetenekler ayrı süreçte çalışır; Zyros'un çekirdek kodu asla değiştirilmez.
+"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from zyros import safety
+from zyros.skill_runner import MARKER
+from zyros.tools.registry import Registry, Tool, schema
+
+NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,40}$")
+RUNNER = Path(__file__).with_name("skill_runner.py")
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+RUN_TIMEOUT = 300
+PREFIX = "skill_"
+
+
+INPUT_LIBS = re.compile(r"\b(pyautogui|pynput|keyboard|mouse|pywinauto|win32api)\b")
+
+
+def uses_input_code(code: str) -> bool:
+    """Yetenek fare/klavye kullanıyorsa çalışırken kullanıcı girdisi kilitlenir."""
+    return bool(INPUT_LIBS.search(code))
+
+
+def validate_code(code: str) -> str | None:
+    """Kod geçerliyse None, değilse hata metni döndürür."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        return f"Sözdizimi hatası: {exc}"
+    has_run = any(isinstance(n, ast.FunctionDef) and n.name == "run" for n in tree.body)
+    return None if has_run else "Kod en üst düzeyde 'def run(**kwargs)' fonksiyonu tanımlamalı."
+
+
+def run_skill_file(path: Path, args: dict[str, Any], timeout: int = RUN_TIMEOUT) -> tuple[bool, str]:
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-X", "utf8", str(RUNNER), str(path), json.dumps(args, ensure_ascii=False)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+            creationflags=NO_WINDOW, cwd=str(path.parent), env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"Zaman aşımı: yetenek {timeout} sn içinde bitmedi."
+    stdout = proc.stdout or ""
+    if MARKER not in stdout:
+        return False, f"Yetenek çıktı vermeden sonlandı.\n{stdout[-2000:]}\n{(proc.stderr or '')[-2000:]}"
+    printed, _, payload = stdout.rpartition(MARKER)
+    data = json.loads(payload.strip())
+    extra = printed.strip()
+    if data["ok"]:
+        return True, data["result"] + (f"\n[çıktı]\n{extra[-2000:]}" if extra else "")
+    return False, data["error"] + (f"\n[çıktı]\n{extra[-2000:]}" if extra else "")
+
+
+class SkillManager:
+    def __init__(self, root: Path, registry: Registry, confirm: safety.Confirmer) -> None:
+        self.root = root
+        self.registry = registry
+        self.confirm = confirm
+
+    # --- kayıt -----------------------------------------------------------
+
+    def load_all(self) -> int:
+        count = 0
+        for meta_file in sorted(self.root.glob("*/meta.json")):
+            try:
+                self._register(meta_file.parent.name, json.loads(meta_file.read_text(encoding="utf-8")))
+                count += 1
+            except (OSError, ValueError, KeyError):
+                continue  # bozuk yetenek atlanır, diğerleri yüklenir
+        return count
+
+    def _register(self, name: str, meta: dict[str, Any]) -> None:
+        path = self.root / name / "skill.py"
+
+        def call(**kwargs: Any) -> str:
+            ok, out = run_skill_file(path, kwargs)
+            return out if ok else f"Yetenek hata verdi (gerekirse create_skill ile düzelt):\n{out}"
+
+        self.registry.add(Tool(
+            name=PREFIX + name,
+            description=f"[Öğrenilmiş yetenek] {meta['description']}",
+            parameters=meta["parameters"],
+            func=call,
+            risks=frozenset(meta.get("risks", [])),
+            scan_args=True,
+            uses_input=uses_input_code(path.read_text(encoding="utf-8")),
+        ))
+
+    # --- araçlar ---------------------------------------------------------
+
+    def create_skill(self, name: str, description: str, code: str, parameters: dict[str, Any] | None = None,
+                     test_args: dict[str, Any] | None = None) -> str:
+        name = name.strip().lower()
+        if not NAME_RE.match(name):
+            return "HATA: ad küçük harf, rakam ve '_' içermeli (3-41 karakter, harfle başlamalı)."
+        error = validate_code(code)
+        if error:
+            return f"HATA: {error}"
+        params = parameters if isinstance(parameters, dict) and parameters.get("type") == "object" else schema({}, [])
+        params.setdefault("properties", {})
+        params.setdefault("required", [])
+        from zyros.tools.registry import flatten_values
+        risks = sorted(safety.classify_text(code))
+        test_risks = safety.classify_text(flatten_values(test_args or {}))
+        folder = self.root / name
+        is_update = folder.exists()
+        if (risks or test_risks) and not self.confirm(
+                f"Yeni '{name}' yeteneği {safety.describe(set(risks) | test_risks)} içeriyor. Kaydedip deneyeyim mi?"):
+            return "Kullanıcı riskli yeteneği onaylamadı; kaydedilmedi."
+
+        staging = self.root / f".{name}.new"
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+        (staging / "skill.py").write_text(code, encoding="utf-8")
+        ok, out = run_skill_file(staging / "skill.py", test_args or {})
+        if not ok:
+            shutil.rmtree(staging, ignore_errors=True)
+            return f"TEST BAŞARISIZ, yetenek kaydedilmedi. Kodu düzeltip tekrar dene.\n{out}"
+
+        version = 1
+        if is_update:
+            old_meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+            version = int(old_meta.get("version", 1)) + 1
+            backup = self.root / ".history" / f"{name}-v{version - 1}"
+            shutil.rmtree(backup, ignore_errors=True)
+            shutil.move(str(folder), str(backup))
+        meta = {"description": description, "parameters": params, "risks": risks, "version": version}
+        (staging / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        staging.rename(folder)
+        self._register(name, meta)
+        verb = "güncellendi" if is_update else "öğrenildi"
+        return f"Yetenek {verb}: {PREFIX}{name} (sürüm {version}). Test çıktısı:\n{out[:1500]}"
+
+    def list_skills(self) -> list[dict[str, Any]]:
+        result = []
+        for meta_file in sorted(self.root.glob("*/meta.json")):
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            result.append({"tool": PREFIX + meta_file.parent.name, "description": meta["description"],
+                           "version": meta.get("version", 1), "risks": meta.get("risks", [])})
+        return result
+
+    def show_skill(self, name: str) -> str:
+        path = self.root / name.removeprefix(PREFIX) / "skill.py"
+        return path.read_text(encoding="utf-8") if path.exists() else "Böyle bir yetenek yok."
+
+    def delete_skill(self, name: str) -> str:
+        name = name.removeprefix(PREFIX)
+        folder = self.root / name
+        if not NAME_RE.match(name) or not folder.exists():
+            return "Böyle bir yetenek yok."
+        trash = self.root / ".history" / f"{name}-silindi"
+        shutil.rmtree(trash, ignore_errors=True)
+        shutil.move(str(folder), str(trash))
+        self.registry.remove(PREFIX + name)
+        return f"Yetenek kaldırıldı (yedek: {trash})."
+
+    def install_package(self, package: str) -> str:
+        if not re.match(r"^[A-Za-z0-9_.\-\[\]=<>~!, ]+$", package):
+            return "HATA: geçersiz paket adı."
+        proc = subprocess.run([sys.executable, "-m", "pip", "install", *package.split()], capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=900, creationflags=NO_WINDOW)
+        tail = (proc.stdout + proc.stderr)[-1500:]
+        return ("Kuruldu: " if proc.returncode == 0 else "Kurulamadı: ") + tail
+
+    def register_tools(self) -> None:
+        str_, obj = {"type": "string"}, {"type": "object"}
+        self.registry.add(Tool(
+            "create_skill",
+            "KENDİNİ GELİŞTİR: mevcut araçlarla yapamadığın veya sık tekrarlanan bir iş için kalıcı yeni bir yetenek yazar. "
+            "'code' en üst düzeyde 'def run(**kwargs) -> str' tanımlayan tam bir Python modülüdür; sonucu metin olarak döndürür. "
+            "Gereken kütüphaneyi önce install_package ile kur. 'parameters' run argümanlarının JSON şemasıdır "
+            "({type:'object', properties:{...}, required:[...]}). 'test_args' ile hemen denenir; test başarısızsa hata döner, "
+            "kodu düzeltip tekrar çağır. Aynı adla çağırmak yeteneği günceller (eski sürüm yedeklenir). "
+            "Başarılı olunca 'skill_<ad>' adlı araç olarak hemen kullanılabilir.",
+            schema({"name": str_, "description": str_, "code": str_, "parameters": obj, "test_args": obj},
+                   ["name", "description", "code"]),
+            self.create_skill))
+        self.registry.add(Tool("list_skills", "Yalnızca senin kendi yazdığın (öğrenilmiş) yetenekleri listeler. Boşsa henüz yetenek "
+                               "yazmadın demektir; yerleşik araçların (uygulama açma, ekranı görme, dosya, tarayıcı vb.) yine de vardır.", schema({}), self.list_skills))
+        self.registry.add(Tool("show_skill", "Bir yeteneğin kaynak kodunu gösterir.", schema({"name": str_}), self.show_skill))
+        self.registry.add(Tool("delete_skill", "Bir yeteneği kaldırır (yedeklenir).", schema({"name": str_}),
+                               self.delete_skill, risks=frozenset({"delete"})))
+        self.registry.add(Tool("install_package", "Yetenekler için pip ile Python paketi kurar. Örn: 'yt-dlp'.",
+                               schema({"package": str_}), self.install_package))

@@ -1,0 +1,98 @@
+"""Claude beyni: Anthropic Messages API ile elle yazılmış araç döngüsü.
+
+Elle döngü kullanılır çünkü silme/ödeme araçları çalışmadan önce kullanıcı onayı gerekir.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+from typing import Any
+
+import anthropic
+
+from zyros.brain.base import Brain, EventSink
+from zyros.brain.prompt import stamp, system_prompt
+from zyros.config import settings
+from zyros.tools.registry import Registry
+
+log = logging.getLogger(__name__)
+MAX_HISTORY_MESSAGES = 120
+
+
+def has_credentials() -> bool:
+    """API anahtarı/jetonu veya `ant auth login` profili var mı."""
+    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        return True
+    return (Path.home() / ".config" / "anthropic").exists()
+
+
+class ClaudeBrain(Brain):
+    label = "Claude"
+
+    def __init__(self, registry: Registry, facts: callable, confirm) -> None:
+        super().__init__(registry, facts, confirm)
+        self.client = anthropic.Anthropic()
+        self.messages: list[dict[str, Any]] = []
+
+    def reset(self) -> None:
+        self.messages = []
+
+    def _tools(self) -> list[dict[str, Any]]:
+        return [{"name": t.name, "description": t.description, "input_schema": t.parameters}
+                for t in self.registry.all()]
+
+    def _call(self) -> Any:
+        return self.client.beta.messages.create(
+            model=settings.claude_model,
+            max_tokens=16000,
+            system=system_prompt(self.facts()),
+            tools=self._tools(),
+            messages=self.messages,
+            thinking={"type": "adaptive"},
+            output_config={"effort": settings.claude_effort},
+            cache_control={"type": "ephemeral"},
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+        )
+
+    def respond(self, text: str, emit: EventSink) -> str:
+        # Yalnızca konuşma sınırında budanır: geçmiş tur içinde değiştirilmez.
+        if len(self.messages) > MAX_HISTORY_MESSAGES:
+            self.reset()
+        self.messages.append({"role": "user", "content": stamp(text)})
+        for _ in range(settings.max_tool_steps):
+            try:
+                response = self._call()
+            except anthropic.AuthenticationError:
+                self.reset()  # yarım tur geçmişi bozmasın
+                return "Claude kimlik doğrulaması başarısız. API anahtarını kontrol et."
+            except anthropic.RateLimitError:
+                self.reset()  # yarım tur geçmişi bozmasın
+                return "Claude şu an hız sınırında, biraz sonra tekrar dene."
+            except anthropic.APIConnectionError:
+                self.reset()  # yarım tur geçmişi bozmasın
+                return "Claude sunucusuna bağlanamadım. İnternet bağlantını kontrol et."
+            except anthropic.APIStatusError as exc:
+                self.reset()  # yarım tur geçmişi bozmasın
+                log.error("Claude API hatası: %s", exc)
+                return f"Claude hata verdi: {exc.status_code}."
+            self.messages.append({"role": "assistant", "content": response.content})
+
+            if response.stop_reason == "refusal":
+                return "Bu isteği yerine getiremiyorum."
+            if response.stop_reason == "pause_turn":
+                continue
+            calls = [b for b in response.content if b.type == "tool_use"]
+            if not calls:
+                return "".join(b.text for b in response.content if b.type == "text").strip() or "Tamam."
+            results = []
+            for call in calls:
+                emit("tool", {"name": call.name, "args": call.input})
+                output = self.registry.execute(call.name, call.input, self.confirm)
+                emit("tool_result", {"name": call.name, "result": output[:400]})
+                results.append({"type": "tool_result", "tool_use_id": call.id, "content": output,
+                                "is_error": output.startswith("HATA")})
+            self.messages.append({"role": "user", "content": results})
+        self.reset()  # son mesaj araç sonucu; yeni tur temiz başlasın
+        return "Adım sınırına ulaştım; görev yarım kalmış olabilir."
