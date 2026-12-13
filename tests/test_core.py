@@ -2060,17 +2060,36 @@ def test_boot_degrades_gracefully_without_local_model_or_voice(tmp_path, monkeyp
         z.shutdown()
 
 
-def test_portable_bootstrap_files_exist():
+def test_portable_bootstrap_files_exist(tmp_path):
+    import subprocess
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    bat = (root / "baslat.bat").read_text(encoding="utf-8")
+    raw = (root / "baslat.bat").read_bytes()
+    assert b"\r\n" in raw
+    assert b"\n" not in raw.replace(b"\r\n", b"")
+    assert b"chcp 65001" not in raw
+
+    bat = raw.decode("ascii")
     reqs = (root / "requirements.txt").read_text(encoding="utf-8")
 
     assert ".venv\\Scripts\\python.exe" in bat
     assert "requirements.txt" in bat
     for pkg in ("pywebview", "httpx", "faster-whisper", "piper-tts"):
         assert pkg in reqs
+
+    # Gerçek cmd.exe altında ayrıştırma ve mevcut .venv hızlı yolu testi
+    probe_bat = tmp_path / "baslat_probe.bat"
+    probe_txt = (
+        bat.replace('cd /d "%~dp0"', f'cd /d "{root}"')
+           .replace('start "" ".venv\\Scripts\\pythonw.exe" -X utf8 -m zyros %*', "echo LAUNCH_OK")
+           .replace('start "" ".venv\\Scripts\\python.exe" -X utf8 -m zyros %*', "echo LAUNCH_OK")
+    )
+    probe_bat.write_bytes(probe_txt.encode("ascii"))
+    proc = subprocess.run(["cmd.exe", "/c", str(probe_bat)], capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0
+    assert "LAUNCH_OK" in proc.stdout
+    assert "is not recognized" not in (proc.stdout + proc.stderr)
 
 
 def test_hud_open_external_allows_only_https_and_links_valid(monkeypatch):
