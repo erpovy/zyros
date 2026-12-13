@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import collections
+import concurrent.futures
 import json
 import logging
 import os
@@ -148,61 +149,92 @@ class Zyros:
         learned = skills.load_all()
         self.ui("log", {"text": f"{len(self.registry.all())} araç hazır ({learned} öğrenilmiş yetenek)."})
         self._boot_step(22, "araçlar ve yetenekler hazır", f"{len(self.registry.all())} araç · {learned} yetenek", ceil=32)
-        self.state("booting", "Beyin yükleniyor")
-        self._boot_step(35, "yapay zeka beyni yükleniyor", "Model belleğe alınıyor…", ceil=68)
+        self.state("booting", "Modeller yükleniyor")
+        self._boot_step(35, "beyin ve ses sistemleri yükleniyor", "Model ve ses motorları paralel hazırlanıyor…", ceil=92)
         choice = saved_brain()
-        try:
-            self.brain = build_brain(self.registry, self.memory, self.confirm, choice)
-        except Exception as exc:
-            if choice != "local":
-                self.ui("log", {"text": f"{exc} Yerel modele geçiyorum."})
-                try:
-                    self.brain = build_brain(self.registry, self.memory, self.confirm, "local")
-                    choice = "local"
-                except Exception as local_exc:
-                    self.brain = UnconfiguredBrain(self.registry, self.memory.prompt_block, self.confirm, str(local_exc))
-                    self.ui("log", {"text": f"Model başlatılamadı ({local_exc}). Ayarlar'dan Gemini anahtarı gir veya yerel .gguf modeli seç."})
-            else:
-                self.brain = UnconfiguredBrain(self.registry, self.memory.prompt_block, self.confirm, str(exc))
-                self.ui("log", {"text": f"Yerel model başlatılamadı ({exc}). Ayarlar'dan Gemini anahtarı gir veya yerel .gguf modeli seç."})
-        self.brain_choice = choice
-        seed = getattr(self.brain, "seed_history", None)
-        if seed:
-            seed(self.memory.recent_log(12))
-        if choice == "local" and not isinstance(self.brain, UnconfiguredBrain) and getattr(self.brain, "mmproj", None) is None:
-            self.ui("log", {"text": "Bu yerel modelde görüntü projektörü (mmproj) yok; ekran okuma OCR/UIA ile çalışacak."})
-        self.ui("brain", {"label": self.brain.label, "kind": choice})
-        self._boot_step(72, "beyin hazır", self.brain.label, ceil=76)
-        if self.voice_enabled:
-            self.state("booting", "Ses sistemleri yükleniyor")
-            self._boot_step(76, "ses motoru yükleniyor", "Türkçe ses sentezi hazırlanıyor", ceil=82)
-            from zyros.voice.listener import Listener
+
+        def _load_brain():
+            chosen = choice
+            try:
+                return build_brain(self.registry, self.memory, self.confirm, chosen), chosen, ""
+            except Exception as exc:
+                if chosen != "local":
+                    try:
+                        return build_brain(self.registry, self.memory, self.confirm, "local"), "local", f"{exc} Yerel modele geçiyorum."
+                    except Exception as local_exc:
+                        return (
+                            UnconfiguredBrain(self.registry, self.memory.prompt_block, self.confirm, str(local_exc)),
+                            "local",
+                            f"Model başlatılamadı ({local_exc}). Ayarlar'dan Gemini anahtarı gir veya yerel .gguf modeli seç.",
+                        )
+                return (
+                    UnconfiguredBrain(self.registry, self.memory.prompt_block, self.confirm, str(exc)),
+                    chosen,
+                    f"Yerel model başlatılamadı ({exc}). Ayarlar'dan Gemini anahtarı gir veya yerel .gguf modeli seç.",
+                )
+
+        def _load_speaker():
             from zyros.voice.speech import Speaker
             try:
-                self.speaker = Speaker()
-                self.ui("tts_label", {"label": self.speaker.label})
+                return Speaker(), ""
             except Exception as exc:
-                self.speaker = None
                 log.warning("Ses motoru yüklenemedi: %s", exc)
-                self.ui("tts_label", {"label": "Ses yok"})
-                self.ui("log", {"text": f"Ses motoru yüklenemedi ({exc}); yazılı modda devam ediliyor."})
-            self._boot_step(84, "konuşma tanıma yükleniyor", "Whisper ses tanıma modeli hazırlanıyor", ceil=94)
+                return None, f"Ses motoru yüklenemedi ({exc}); yazılı modda devam ediliyor."
+
+        def _load_listener():
+            from zyros.voice.listener import Listener
             try:
-                self.listener = Listener(
+                lst = Listener(
                     self.on_heard,
                     lambda v: self.ui("mic", {"level": v}),
                     lambda: self.mic_paused or bool(self.speaker and self.speaker.speaking.is_set()),
                     on_event=lambda payload: self.ui("dictation", payload),
                 )
-                self.ui("asr_label", {"label": self.listener.recognizer.label})
-                self.listener.start()
+                return lst, ""
             except Exception as exc:
-                self.listener = None
                 log.warning("Konuşma tanıma yüklenemedi: %s", exc)
-                self.ui("asr_label", {"label": "ASR yok"})
-                self.ui("log", {"text": f"Konuşma tanıma yüklenemedi ({exc}); yazılı giriş aktif."})
-            self._bind_hotkey()
-            self._boot_step(95, "ses sistemleri hazır", self.listener.recognizer.label if self.listener else "Yazılı mod", ceil=98)
+                return None, f"Konuşma tanıma yüklenemedi ({exc}); yazılı giriş aktif."
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="boot") as pool:
+            brain_fut = pool.submit(_load_brain)
+            spk_fut = pool.submit(_load_speaker) if self.voice_enabled else None
+            lst_fut = pool.submit(_load_listener) if self.voice_enabled else None
+
+            brain_obj, choice, brain_note = brain_fut.result()
+            self.brain = brain_obj
+            self.brain_choice = choice
+            if brain_note:
+                self.ui("log", {"text": brain_note})
+            seed = getattr(self.brain, "seed_history", None)
+            if seed:
+                seed(self.memory.recent_log(12))
+            if choice == "local" and not isinstance(self.brain, UnconfiguredBrain) and getattr(self.brain, "mmproj", None) is None:
+                self.ui("log", {"text": "Bu yerel modelde görüntü projektörü (mmproj) yok; ekran okuma OCR/UIA ile çalışacak."})
+            self.ui("brain", {"label": self.brain.label, "kind": choice})
+            self._boot_step(72, "beyin hazır", self.brain.label, ceil=92)
+
+            if self.voice_enabled and spk_fut and lst_fut:
+                spk_obj, spk_note = spk_fut.result()
+                self.speaker = spk_obj
+                if spk_obj:
+                    self.ui("tts_label", {"label": spk_obj.label})
+                else:
+                    self.ui("tts_label", {"label": "Ses yok"})
+                    if spk_note:
+                        self.ui("log", {"text": spk_note})
+
+                lst_obj, lst_note = lst_fut.result()
+                self.listener = lst_obj
+                if lst_obj:
+                    self.ui("asr_label", {"label": lst_obj.recognizer.label})
+                    lst_obj.start()
+                else:
+                    self.ui("asr_label", {"label": "ASR yok"})
+                    if lst_note:
+                        self.ui("log", {"text": lst_note})
+                self._bind_hotkey()
+                self._boot_step(95, "ses sistemleri hazır", lst_obj.recognizer.label if lst_obj else "Yazılı mod", ceil=98)
+
         os.environ["ZYROS_REMINDER_DAEMON"] = "1"
         threading.Thread(target=self._idle_ticker, name="ticker", daemon=True).start()
         threading.Thread(target=self._telemetry_loop, name="telemetry", daemon=True).start()
@@ -218,7 +250,11 @@ class Zyros:
         else:
             self.state("idle", f"Hazır. '{settings.name}' diye seslen veya {settings.hotkey} kısayolunu kullan.")
             self._boot_step(100, "zyros hazır", self.brain.label)
-            self.say(f"{settings.name} görev başında. Merhaba efendim.")
+            greeting = f"{settings.name} görev başında. Merhaba efendim."
+            if self.speaker and not getattr(self, "tts_muted", False):
+                threading.Thread(target=self.say, args=(greeting,), name="boot-greet", daemon=True).start()
+            else:
+                self.say(greeting)
 
     def _bind_hotkey(self) -> None:
         try:

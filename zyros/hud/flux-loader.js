@@ -22,9 +22,17 @@
       this.lastTs = 0;
       this.finishTimer = null;
       this.hideTimer = null;
+      this.skipTimer = null;
 
       if (this.skipBtn) {
         this.skipBtn.onclick = () => this.dismissNow();
+        this.skipTimer = setTimeout(() => {
+          if (!this.completed && !this.dismissed && this.skipBtn) {
+            const span = this.skipBtn.querySelector("span");
+            if (span) span.textContent = "Arayüze geç (arka planda yükle)";
+            this.skipBtn.hidden = false;
+          }
+        }, 6000);
       }
       this.setLabel("sistemler başlatılıyor");
       this._kick();
@@ -98,6 +106,7 @@
       this.dismissed = true;
       clearTimeout(this.finishTimer);
       clearTimeout(this.hideTimer);
+      clearTimeout(this.skipTimer);
       this.root.classList.add("done");
       document.body.removeAttribute("data-booting");
       this.hideTimer = setTimeout(() => {

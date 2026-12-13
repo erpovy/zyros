@@ -256,7 +256,7 @@ def run_hud(voice: bool) -> None:
         return True
 
     def start() -> None:
-        tray_ctrl.start()
+        threading.Thread(target=tray_ctrl.start, name="tray-init", daemon=True).start()
         zyros = Zyros(ui, voice=voice)
         api._zyros = zyros
         try:

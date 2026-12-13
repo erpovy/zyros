@@ -80,9 +80,9 @@ def zonos_available() -> bool:
 
 def start_zonos_server(timeout: float = 20.0) -> subprocess.Popen | None:
     """Kuruluysa yerel ZONOS3-Mini HTTP sunucusunu arka planda başlatır."""
-    if zonos_server_alive():
-        return None
     if not (settings.zonos_server.is_file() and settings.zonos_model.is_file()):
+        return None
+    if zonos_server_alive():
         return None
     port = settings.zonos_url.rstrip("/").rsplit(":", 1)[-1].split("/", 1)[0]
     if not port.isdigit():
@@ -489,10 +489,14 @@ class Speaker:
         if proc is not None and proc.poll() is None:
             return
         self._zonos_proc = start_zonos_server()
+        if self._zonos_proc is None and not zonos_server_alive():
+            self._zonos_retry_after = time.monotonic() + ZONOS_RETRY_COOLDOWN
 
     @property
     def label(self) -> str:
         if getattr(self, "engine", "piper") == "zonos3":
+            if time.monotonic() < getattr(self, "_zonos_retry_after", 0.0):
+                return "ZONOS3-Mini · Piper yedek"
             return "ZONOS3-Mini" if zonos_available() else "ZONOS3-Mini · Piper yedek"
         vp = getattr(self, "voice_path", settings.tts_voice)
         return f"Piper · {_voice_display_name(vp)}"

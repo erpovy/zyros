@@ -136,7 +136,7 @@ def served_model() -> str | None:
 
 def server_alive() -> bool:
     try:
-        return httpx.get(f"{settings.llama_url}/health", timeout=2).status_code == 200
+        return httpx.get(f"{settings.llama_url}/health", timeout=0.5).status_code == 200
     except httpx.HTTPError:
         return False
 
@@ -242,7 +242,7 @@ def start_server(model: Path, mmproj: Path | None = None, api_key: str = "") -> 
             raise RuntimeError(f"llama-server kapandı; ayrıntı: {settings.data_dir / 'llama-server.log'}")
         if server_alive():
             return proc
-        time.sleep(1)
+        time.sleep(0.25)
     proc.terminate()
     raise RuntimeError("llama-server zamanında hazır olmadı.")
 

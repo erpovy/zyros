@@ -2,9 +2,10 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 
+if exist ".venv\Scripts\pythonw.exe" if exist ".venv\.zyros_ok" goto :launch_w
 if not exist ".venv\Scripts\python.exe" goto :setup
 ".venv\Scripts\python.exe" -c "import webview, httpx" >nul 2>&1
-if not errorlevel 1 goto :launch
+if not errorlevel 1 goto :mark_ok
 
 :setup
 echo [Zyros] Sanal ortam (.venv) hazirlaniyor, lutfen bekleyin...
@@ -25,6 +26,10 @@ if errorlevel 1 goto :pip_fail
 
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto :pip_fail
+goto :mark_ok
+
+:mark_ok
+type nul > ".venv\.zyros_ok" 2>nul
 goto :launch
 
 :try_py
