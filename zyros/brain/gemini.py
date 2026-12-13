@@ -6,6 +6,8 @@ Yöneticisi'nde saklanır (bkz. zyros.vault); GEMINI_API_KEY ortam değişkeni d
 """
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 
 from zyros.brain.local import LocalBrain
@@ -36,6 +38,9 @@ class GeminiBrain(LocalBrain):
     @property
     def endpoint(self) -> str:
         return GEMINI_URL
+
+    def _extra_body(self) -> dict[str, Any]:
+        return {}
 
     def headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {vault.get(KEY_NAME)}"}

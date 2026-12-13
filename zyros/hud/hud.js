@@ -113,6 +113,8 @@
   let voice = 0;
   let orbDoneTimer = null;
   let orbToolTimer = null;
+  let thinkingClockTimer = null;
+  let thinkingStartedAt = 0;
   let micPaused = false;
   let ttsMuted = false;
   let pinned = false;
@@ -976,7 +978,22 @@
         flux.setProgress({ value: 100, label: "zyros hazır" });
       }
       $("thinking-bar").hidden = d.state !== "thinking";
-      if (d.state === "thinking") $("thinking-text").textContent = d.text || "Düşünüyorum…";
+      clearInterval(thinkingClockTimer);
+      thinkingClockTimer = null;
+      if (d.state === "thinking") {
+        thinkingStartedAt = performance.now();
+        const baseTxt = d.text || "Düşünüyorum…";
+        $("thinking-text").textContent = baseTxt;
+        thinkingClockTimer = setInterval(() => {
+          if (state !== "thinking") {
+            clearInterval(thinkingClockTimer);
+            thinkingClockTimer = null;
+            return;
+          }
+          const sec = ((performance.now() - thinkingStartedAt) / 1000).toFixed(1);
+          $("thinking-text").textContent = `${baseTxt} (${sec}s)`;
+        }, 500);
+      }
       renderActionBtn();
     },
     brain: (d) => {
@@ -1025,6 +1042,11 @@
       addSys("🎙 " + d.text, "heard");
       orb?.sayText(d.text, { who: "user" });
       dune?.reveal(d.text);
+    },
+    heard_ignored: (d) => {
+      if (state === "idle" && d.text) {
+        $("subline").textContent = `Duyuldu (uyandırma yok): "${short(d.text, 64)}"`;
+      }
     },
     dictation: (d) => {
       if (!dune) return;

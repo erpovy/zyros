@@ -24,7 +24,7 @@ from zyros.voice.wake import is_yes, normalize, split_wake
 
 log = logging.getLogger(__name__)
 
-AWAKE_SECONDS = 10          # uyandıktan / yanıttan sonra uyandırma kelimesiz dinleme süresi
+AWAKE_SECONDS = 15          # uyandıktan / yanıttan sonra uyandırma kelimesiz dinleme süresi
 MAX_QUEUE = 16
 CONFIRM_TIMEOUT = 45
 TELEMETRY_SECONDS = 2
@@ -197,6 +197,14 @@ class Zyros:
                 log.warning("Ses motoru yüklenemedi: %s", exc)
                 return None, f"Ses motoru yüklenemedi ({exc}); yazılı modda devam ediliyor."
 
+        def _on_listener_event(payload: dict[str, Any]) -> None:
+            if payload.get("phase") == "mic_fallback":
+                self.ui("log", {
+                    "text": f"Mikrofon '{payload.get('from', '')}' ses vermedi; '{payload.get('to', '')}' cihazına geçildi."
+                })
+                return
+            self.ui("dictation", payload)
+
         def _load_listener():
             from zyros.voice.listener import Listener
             try:
@@ -204,7 +212,7 @@ class Zyros:
                     self.on_heard,
                     lambda v: self.ui("mic", {"level": v}),
                     lambda: self.mic_paused or bool(self.speaker and self.speaker.speaking.is_set()),
-                    on_event=lambda payload: self.ui("dictation", payload),
+                    on_event=_on_listener_event,
                 )
                 return lst, ""
             except Exception as exc:
@@ -224,8 +232,25 @@ class Zyros:
             seed = getattr(self.brain, "seed_history", None)
             if seed:
                 seed(self.memory.recent_log(12))
-            if choice == "local" and not isinstance(self.brain, UnconfiguredBrain) and getattr(self.brain, "mmproj", None) is None:
-                self.ui("log", {"text": "Bu yerel modelde görüntü projektörü (mmproj) yok; ekran okuma OCR/UIA ile çalışacak."})
+            if choice == "local" and not isinstance(self.brain, UnconfiguredBrain):
+                model_path = getattr(self.brain, "model_path", None)
+                if model_path and Path(model_path).is_file():
+                    try:
+                        from zyros.brain.local import _gpu_vram_gb
+                        vram_gb = _gpu_vram_gb()
+                        size_gb = Path(model_path).stat().st_size / (1024 ** 3)
+                        if vram_gb and size_gb >= vram_gb * 0.80:
+                            self.ui("log", {
+                                "text": (
+                                    f"Uyarı: {Path(model_path).stem} ({size_gb:.1f} GB) GPU belleğini ({vram_gb:.1f} GB) "
+                                    "zorladığı için CPU'ya taşıp çok yavaş yanıt verebilir. Daha hızlı sesli sohbet için "
+                                    "Ayarlar'dan gemma-4-E4B-it-Q4_K_M gibi daha küçük bir model seçebilirsin."
+                                )
+                            })
+                    except Exception:
+                        pass
+                if getattr(self.brain, "mmproj", None) is None:
+                    self.ui("log", {"text": "Bu yerel modelde görüntü projektörü (mmproj) yok; ekran okuma OCR/UIA ile çalışacak."})
             self.ui("brain", {"label": self.brain.label, "kind": choice})
             self._boot_step(72, "beyin hazır", self.brain.label, ceil=92)
 
@@ -459,12 +484,17 @@ class Zyros:
             return
         woke, rest = split_wake(text, settings.wake_words)
         awake = time.monotonic() < self.awake_until
+        log.info("ASR duydu (woke=%s, awake=%s): %s", woke, awake, text)
         if not woke and not awake:
             self.ui("dictation", {"phase": "idle"})
+            self.ui("heard_ignored", {"text": text})
             return  # uyandırma kelimesi yok, Zyros'a söylenmemiş
         command = rest if woke else text
         self.ui("heard", {"text": text})
         if not command:
+            if self.busy.locked():
+                self.ui("log", {"text": "Önceki görev hala işleniyor…"})
+                return
             if self.speaker:
                 self.speaker.say("Efendim?")
             self.wake()

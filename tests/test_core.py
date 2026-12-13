@@ -2286,3 +2286,163 @@ def test_piper_voice_download_and_portable_discovery(tmp_path, monkeypatch):
     hud_js = (hud_dir / "hud.js").read_text(encoding="utf-8")
     assert 'data-voice="fettah"' in html and 'data-voice="dfki"' in html and 'id="tts-dl-wrap"' in html
     assert "tts_download:" in hud_js and 'download_piper_voice' in hud_js
+
+
+def test_wake_word_handles_turkish_inflections_splits_and_variants(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros import app
+    from zyros.config import settings
+    from zyros.voice.wake import split_wake
+
+    wakes = settings.wake_words
+    for phrase, expected in (
+        ("Zyros'tan hava durumu", "hava durumu"),
+        ("Zayros'u aç", "aç"),
+        ("Zay ros saat kaç?", "saat kaç"),
+        ("Hey Zay ros müzik aç", "müzik aç"),
+        ("Zayrus saat kaç", "saat kaç"),
+        ("Siroz saat kaç", "saat kaç"),
+        ("Cyrus merhaba", "merhaba"),
+    ):
+        ok, cmd = split_wake(phrase, wakes)
+        assert ok is True and cmd == expected, f"{phrase!r} -> {(ok, cmd)!r}"
+
+    for non_wake in (
+        "sıradan bir cümle zyros",
+        "sırası gelince bakarız",
+        "bu gün zyros hakkında konuştuk",
+        "Bugün hava çok güzel",
+        "Yarın toplantı var",
+    ):
+        assert split_wake(non_wake, wakes)[0] is False
+
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    events: list[tuple[str, dict]] = []
+    z = app.Zyros(lambda ev, data: events.append((ev, data)), voice=False)
+    try:
+        z.awake_until = 0.0
+        z.on_heard("sıradan bir cümle")
+        assert ("dictation", {"phase": "idle"}) in events
+        assert ("heard_ignored", {"text": "sıradan bir cümle"}) in events
+    finally:
+        z.shutdown()
+
+
+def test_listener_prefers_directsound_and_falls_back_on_dead_mic(monkeypatch):
+    import sys
+    import types
+    import numpy as np
+    from zyros.voice import listener
+
+    assert listener._HOST_PRIORITY.index("windows directsound") < listener._HOST_PRIORITY.index("windows wasapi")
+
+    fake_apis = [
+        {"name": "MME"},
+        {"name": "Windows DirectSound"},
+        {"name": "Windows WASAPI"},
+    ]
+    fake_devices = [
+        {"name": "Kulaklık (4- HD 4.40BT)", "hostapi": 0, "max_input_channels": 2, "default_samplerate": 44100.0},
+        {"name": "Kulaklık (4- HD 4.40BT)", "hostapi": 2, "max_input_channels": 1, "default_samplerate": 16000.0},
+        {"name": "Mikrofon (NVIDIA Broadcast)", "hostapi": 1, "max_input_channels": 2, "default_samplerate": 44100.0},
+        {"name": "Mikrofon (NVIDIA Broadcast)", "hostapi": 2, "max_input_channels": 2, "default_samplerate": 48000.0},
+    ]
+
+    opened: list[int | None] = []
+    created_lst: list[listener.Listener] = []
+
+    class FakeInputStream:
+        def __init__(self, device=None, samplerate=16000, channels=1, dtype="float32", blocksize=480, callback=None):
+            self.device = device
+            self.callback = callback
+            opened.append(device)
+
+        def __enter__(self):
+            # Aday cihaz 2 (DirectSound) sadece 0.0 sessizlik üretiyor -> yedek cihaza düşmeli;
+            # sonraki canlı cihazda canlı örnek gönderip testi bitir.
+            if self.device in (0, 2) and self.callback:
+                for _ in range(10):
+                    self.callback(np.zeros((480, 1), dtype=np.float32), 480, None, None)
+            elif self.callback:
+                self.callback(np.full((480, 1), 0.02, dtype=np.float32), 480, None, None)
+                if created_lst:
+                    created_lst[0].stop()
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    fake_sd = types.SimpleNamespace(
+        query_devices=lambda *a, **kw: fake_devices[2] if kw.get("kind") == "input" else fake_devices,
+        query_hostapis=lambda: fake_apis,
+        InputStream=FakeInputStream,
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", fake_sd)
+
+    cands = listener.resolve_mic_candidates("Mikrofon (NVIDIA Broadcast)")
+    assert [c[0] for c in cands][:2] == [2, 3]  # önce DirectSound (2), sonra WASAPI (3)
+
+    monkeypatch.setattr(listener, "Recognizer", lambda: object())
+    monkeypatch.setattr(listener, "ZERO_FRAME_LIMIT", 5)
+    monkeypatch.setattr(listener, "DEAD_STREAM_SECONDS", 0.05)
+
+    evts: list[dict] = []
+    lst = listener.Listener(lambda t: None, lambda v: None, lambda: False, on_event=evts.append)
+    created_lst.append(lst)
+    lst._device_name = "Mikrofon (NVIDIA Broadcast)"
+    lst._running.set()
+    lst._capture()
+
+    assert len(opened) >= 2 and opened[0] == 2
+    assert any(e.get("phase") == "mic_fallback" for e in evts)
+
+
+def test_local_brain_compact_tools_thinking_flag_and_hallucinations(monkeypatch):
+    import json
+    from dataclasses import replace
+    from zyros.brain import gemini, local
+    from zyros.config import settings
+    from zyros.skills import BUILTIN_SKILLS_DIR, SkillManager
+    from zyros.tools import system
+    from zyros.tools.registry import Registry
+    from zyros.voice import speech
+
+    reg = Registry()
+    system.register(reg)
+    sm = SkillManager(settings.skills_dir, reg, safety.deny_all, builtin_root=BUILTIN_SKILLS_DIR)
+    sm.register_tools()
+    sm.load_all()
+
+    lb = object.__new__(local.LocalBrain)
+    lb.registry = reg
+    lb.facts = lambda: ""
+    lb.confirm = safety.deny_all
+    lb.messages = []
+    lb.model = "test"
+    lb.process = None
+
+    tools = lb._tools()
+    serialized = json.dumps(tools, ensure_ascii=False)
+    assert len(tools) == len(reg.all())
+    assert len(serialized) < 14000
+
+    # Parametre tipleri, enum ve required alanları korunmuş olmalı
+    hatir = next(t["function"] for t in tools if t["function"]["name"] == "skill_hatirlatici_kur")
+    assert "action" in hatir["parameters"]["properties"]
+    assert hatir["parameters"]["properties"]["action"]["enum"]
+
+    # Yerel düşünme varsayılan olarak kapalı gönderilir; Gemini ise extra_body göndermez
+    monkeypatch.setattr(local, "settings", replace(local.settings, llama_thinking=False))
+    assert lb._extra_body() == {"chat_template_kwargs": {"enable_thinking": False}}
+    monkeypatch.setattr(local, "settings", replace(local.settings, llama_thinking=True))
+    assert lb._extra_body() == {}
+
+    gb = object.__new__(gemini.GeminiBrain)
+    assert gb._extra_body() == {}
+
+    # Sessizlik halüsinasyonları filtrelenir, gerçek komutlar korunur
+    seg_low = type("Seg", (), {"no_speech_prob": 0.45, "avg_logprob": -0.3, "compression_ratio": 1.1})()
+    seg_ok = type("Seg", (), {"no_speech_prob": 0.05, "avg_logprob": -0.2, "compression_ratio": 1.1})()
+    assert speech._is_hallucination(seg_ok, "İzlediğiniz için teşekkür ederim.") is True
+    assert speech._is_hallucination(seg_low, "Teşekkürler.") is True
+    assert speech._is_hallucination(seg_ok, "Zyros saat kaç?") is False

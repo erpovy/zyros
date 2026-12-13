@@ -247,6 +247,51 @@ def start_server(model: Path, mmproj: Path | None = None, api_key: str = "") -> 
     raise RuntimeError("llama-server zamanında hazır olmadı.")
 
 
+def _short_desc(text: str, limit: int) -> str:
+    """Araç veya parametre açıklamasını bilgi kaybı olmadan kısaltır."""
+    clean = " ".join(str(text or "").split())
+    clean = re.sub(r"^\[Öğrenilmiş yetenek\]\s*", "", clean)
+    clean = re.split(r"\s*\((?:ör\.?|örn\.?|varsayılan:?|örneğin)\b", clean, maxsplit=1, flags=re.I)[0].strip()
+    dot = clean.find(". ")
+    if 15 <= dot < limit:
+        return clean[: dot + 1]
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit].rsplit(" ", 1)[0].rstrip(" ,;:")
+    return (cut if len(cut) >= limit // 2 else clean[: limit - 1].rstrip()) + "…"
+
+
+def _compact_parameters(params: dict[str, Any]) -> dict[str, Any]:
+    """Yerel modelin bağlamını şişirmemek için parametre şemasını sadeleştirir."""
+    props = params.get("properties")
+    if not isinstance(props, dict) or not props:
+        return params
+    compact_props: dict[str, Any] = {}
+    for key, spec in props.items():
+        if not isinstance(spec, dict):
+            compact_props[key] = spec
+            continue
+        item: dict[str, Any] = {}
+        for keep in ("type", "enum", "items", "default"):
+            if keep in spec:
+                item[keep] = spec[keep]
+        compact_props[key] = item
+    out = dict(params)
+    out["properties"] = compact_props
+    return out
+
+
+def _tools_compact_entry(tool) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": _short_desc(tool.description, 56),
+            "parameters": _compact_parameters(tool.parameters),
+        },
+    }
+
+
 class LocalBrain(Brain):
     """OpenAI uyumlu /chat/completions araç döngüsü; alt sınıflar uç noktayı değiştirir."""
     label = "Yerel (gemma-4)"
@@ -290,12 +335,17 @@ class LocalBrain(Brain):
             _stop_zyros_server(settings.llama_url.rsplit(":", 1)[-1].strip("/"))
 
     def _tools(self) -> list[dict[str, Any]]:
-        return [{"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}
-                for t in self.registry.all()]
+        return [_tools_compact_entry(t) for t in self.registry.all()]
+
+    def _extra_body(self) -> dict[str, Any]:
+        if settings.llama_thinking:
+            return {}
+        return {"chat_template_kwargs": {"enable_thinking": False}}
 
     def _call(self) -> dict[str, Any]:
         body = {"model": self.model, "messages": [{"role": "system", "content": system_prompt(self.facts())}, *self.messages],
-                "tools": self._tools(), "temperature": 0.4, "top_p": 0.95, "max_tokens": 4096}
+                "tools": self._tools(), "temperature": 0.4, "top_p": 0.95, "max_tokens": 4096,
+                **self._extra_body()}
         resp = httpx.post(self.endpoint, json=body, headers=self.headers(), timeout=300)
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]
@@ -306,7 +356,8 @@ class LocalBrain(Brain):
         on_thinking: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         body = {"model": self.model, "messages": [{"role": "system", "content": system_prompt(self.facts())}, *self.messages],
-                "tools": self._tools(), "temperature": 0.4, "top_p": 0.95, "max_tokens": 4096, "stream": True}
+                "tools": self._tools(), "temperature": 0.4, "top_p": 0.95, "max_tokens": 4096, "stream": True,
+                **self._extra_body()}
         content_parts: list[str] = []
         tool_calls_by_idx: dict[int, dict[str, Any]] = {}
         pending = ""

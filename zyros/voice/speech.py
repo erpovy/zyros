@@ -271,7 +271,10 @@ TURKISH_ASR_PROMPT = (
 )
 _HALLUCINATION_EXACT = {
     "altyazi m k", "altyazi", "izlediginiz icin tesekkurler",
-    "abone olmayi unutmayin", "devam edecek", "muzik",
+    "izlediginiz icin tesekkur ederim", "izlediginiz icin tesekkur ederiz",
+    "izlediginiz icin cok tesekkurler", "begendiginiz icin tesekkurler",
+    "abone olmayi unutmayin", "abone olmayi ve begenmeyi unutmayin",
+    "bir sonraki videoda gorusmek uzere", "devam edecek", "muzik",
 }
 _ASR_ORDER = ("large-v3-turbo", "large", "medium", "small", "base", "tiny")
 
@@ -387,7 +390,7 @@ def _is_hallucination(seg: Any, text: str) -> bool:
         return True
     if norm in _HALLUCINATION_EXACT:
         return True
-    if norm == "tesekkur ederim" and no_speech > 0.45:
+    if norm in ("tesekkur ederim", "tesekkurler") and no_speech > 0.35:
         return True
     return False
 

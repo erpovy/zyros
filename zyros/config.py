@@ -47,6 +47,7 @@ class Settings:
     llama_kv_type: str = _env("ZYROS_LLAMA_KV_TYPE", "auto")
     llama_threads: int = int(_env("ZYROS_LLAMA_THREADS", "0"))
     llama_cpu_moe: int = int(_env("ZYROS_LLAMA_CPU_MOE", "0"))
+    llama_thinking: bool = _env("ZYROS_LOCAL_THINKING", "0").strip().lower() in ("1", "true", "yes", "on")
     # Ayarlar panelinde listelenecek GGUF modellerinin arandığı klasörler (";" ile ayrılır).
     model_dirs: tuple[Path, ...] = field(default_factory=lambda: tuple(
         Path(p) for p in _env("ZYROS_MODEL_DIRS", r"E:\QairaData\models;E:\QairaData\EXMODELS").split(";") if p.strip()))
@@ -64,7 +65,12 @@ class Settings:
     data_dir: Path = Path(_env("ZYROS_DATA_DIR", str(ROOT / "data")))
     skills_dir: Path = Path(_env("ZYROS_SKILLS_DIR", str(ROOT / "skills")))
     wake_words: tuple[str, ...] = field(default_factory=lambda: tuple(
-        w.strip() for w in _env("ZYROS_WAKE_WORDS", "zyros,ziros,zairos,zayros,sayros,ziroz,zyroz,zeyros,cyros,siros").split(",") if w.strip()
+        w.strip() for w in _env(
+            "ZYROS_WAKE_WORDS",
+            "zyros,ziros,zairos,zayros,sayros,ziroz,zyroz,zeyros,cyros,siros,"
+            "zayrus,zayruz,zayroz,zyrus,cyrus,sirus,siroz,ziro,zayro,"
+            "ziyros,ziyroz,xiros,zaros,zayras,zayris,zeyris",
+        ).split(",") if w.strip()
     ))
     hotkey: str = _env("ZYROS_HOTKEY", "ctrl+alt+z")
     max_tool_steps: int = int(_env("ZYROS_MAX_TOOL_STEPS", "25"))
