@@ -57,6 +57,7 @@ class Settings:
     tts_voice: Path = Path(_env("ZYROS_TTS_VOICE", r"E:\QairaData\models\speech-chat\tts\fahrettin\tr_TR-fahrettin-medium.onnx"))
     tts_length_scale: float = float(_env("ZYROS_TTS_LENGTH_SCALE", "1.05"))
     zonos_url: str = _env("ZYROS_ZONOS_URL", "http://127.0.0.1:1919")
+    zonos_server: Path = Path(_env("ZYROS_ZONOS_SERVER", r"E:\QairaData\bin\zonos3\zonos3-server.exe"))
     zonos_cli: Path = Path(_env("ZYROS_ZONOS_CLI", r"E:\QairaData\bin\zonos3\zonos3-cli.exe"))
     zonos_model: Path = Path(_env("ZYROS_ZONOS_MODEL", r"E:\QairaData\models\speech-chat\zonos3\backbone-ptq.gguf"))
     zonos_ref_audio: str = _env("ZYROS_ZONOS_REF_AUDIO", "")

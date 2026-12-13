@@ -19,7 +19,17 @@ import httpx
 _ORIG_HTTPX_POST = httpx.post
 
 from zyros import prefs
-from zyros.brain.base import LOOP_ABORT_REPLY, Brain, EventSink, ToolLoopGuard, image_media_type
+from zyros.brain.base import (
+    LOOP_ABORT_REPLY,
+    TASK_CANCELLED_REPLY,
+    Brain,
+    EventSink,
+    TaskCancelled,
+    ToolLoopGuard,
+    build_seed_messages,
+    compact_messages,
+    image_media_type,
+)
 from zyros.brain.prompt import stamp, system_prompt
 from zyros.config import settings
 
@@ -27,6 +37,7 @@ log = logging.getLogger(__name__)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 START_TIMEOUT = 120
 MAX_HISTORY_MESSAGES = 40
+KEEP_RECENT_MESSAGES = 16
 MIN_MODEL_BYTES = 100 * 1024 ** 2   # daha küçük .gguf dosyaları (ör. mmproj, test) model değildir
 STOP_TIMEOUT = 15
 
@@ -40,6 +51,7 @@ def current_model() -> Path:
 def find_models() -> list[dict[str, Any]]:
     """Model klasörlerindeki sohbet modellerini (.gguf) listeler."""
     seen: dict[str, dict[str, Any]] = {}
+    vram_gb = _gpu_vram_gb()
     for folder in settings.model_dirs:
         if not folder.is_dir():
             continue
@@ -50,16 +62,41 @@ def find_models() -> list[dict[str, Any]]:
                 continue
             if path.name.lower().startswith("mmproj") or size < MIN_MODEL_BYTES:
                 continue
-            seen[str(path).lower()] = {"path": str(path), "name": path.stem, "size_gb": round(size / 1024 ** 3, 1)}
+            size_gb = round(size / 1024 ** 3, 1)
+            seen[str(path).lower()] = {
+                "path": str(path),
+                "name": path.stem,
+                "size_gb": size_gb,
+                "vision": find_mmproj(path) is not None,
+                "vram_warning": bool(vram_gb and (size / 1024 ** 3) >= vram_gb * 0.85),
+            }
     return sorted(seen.values(), key=lambda m: m["name"].lower())
 
 
 def find_mmproj(model: Path) -> Path | None:
     """Modelin yanındaki görüntü projektörü (mmproj-*.gguf); adı modelin adını içermeli."""
     key = re.sub(r"[-._](q\d.*|iq\d.*|f16|bf16|f32)$", "", model.stem.lower())
+    base_key = re.sub(r"[-._](it|instruct|chat)$", "", key)
     for candidate in sorted(model.parent.glob("mmproj*.gguf")):
-        if key and key in candidate.stem.lower():
+        low = candidate.stem.lower()
+        if key and (key in low or (base_key and base_key in low)):
             return candidate
+    same_dir = sorted(model.parent.glob("mmproj*.gguf"))
+    if len(same_dir) == 1:
+        parent_low = model.parent.name.lower()
+        if key and (key in parent_low or (base_key and base_key in parent_low)):
+            return same_dir[0]
+    search_dirs: list[Path] = []
+    if model.parent.parent != model.parent and model.parent.parent.is_dir():
+        search_dirs.append(model.parent.parent)
+    for folder in settings.model_dirs:
+        if folder.is_dir() and folder not in search_dirs:
+            search_dirs.append(folder)
+    for folder in search_dirs:
+        for candidate in sorted(folder.rglob("mmproj*.gguf")):
+            low = candidate.stem.lower()
+            if key and (key in low or (base_key and base_key in low)):
+                return candidate
     return None
 
 
@@ -236,6 +273,9 @@ class LocalBrain(Brain):
     def reset(self) -> None:
         self.messages = []
 
+    def seed_history(self, rows: list[tuple[str, str, str]]) -> None:
+        self.messages = build_seed_messages(rows)
+
     def close(self) -> None:
         if self.process and self.process.poll() is None:
             self.process.terminate()
@@ -317,42 +357,54 @@ class LocalBrain(Brain):
                     emit_visible(pending)
                     pending = ""
 
-        with httpx.stream("POST", self.endpoint, json=body, headers=self.headers(), timeout=300) as resp:
-            resp.raise_for_status()
-            for raw_line in resp.iter_lines():
-                line = raw_line.strip()
-                if not line or not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if payload == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-                choices = chunk.get("choices") or []
-                if not choices:
-                    continue
-                delta = choices[0].get("delta") or {}
-                reason = delta.get("reasoning_content")
-                if reason:
-                    emit_reason(reason)
-                piece = delta.get("content")
-                if piece:
-                    route_content(piece)
-                for tc in delta.get("tool_calls") or []:
-                    idx = int(tc.get("index", 0))
-                    entry = tool_calls_by_idx.setdefault(
-                        idx, {"id": tc.get("id") or f"call_{idx}", "type": tc.get("type") or "function",
-                              "function": {"name": "", "arguments": ""}},
-                    )
-                    if tc.get("id"):
-                        entry["id"] = tc["id"]
-                    fn = tc.get("function") or {}
-                    if fn.get("name"):
-                        entry["function"]["name"] += fn["name"]
-                    if fn.get("arguments"):
-                        entry["function"]["arguments"] += fn["arguments"]
+        try:
+            with httpx.stream("POST", self.endpoint, json=body, headers=self.headers(), timeout=300) as resp:
+                self._active_stream = resp
+                resp.raise_for_status()
+                for raw_line in resp.iter_lines():
+                    if self.is_cancelled():
+                        raise TaskCancelled()
+                    line = raw_line.strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    reason = delta.get("reasoning_content")
+                    if reason:
+                        emit_reason(reason)
+                    piece = delta.get("content")
+                    if piece:
+                        route_content(piece)
+                    for tc in delta.get("tool_calls") or []:
+                        idx = int(tc.get("index", 0))
+                        entry = tool_calls_by_idx.setdefault(
+                            idx, {"id": tc.get("id") or f"call_{idx}", "type": tc.get("type") or "function",
+                                  "function": {"name": "", "arguments": ""}},
+                        )
+                        if tc.get("id"):
+                            entry["id"] = tc["id"]
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            entry["function"]["name"] += fn["name"]
+                        if fn.get("arguments"):
+                            entry["function"]["arguments"] += fn["arguments"]
+        except (httpx.HTTPError, RuntimeError):
+            if self.is_cancelled():
+                raise TaskCancelled()
+            raise
+        finally:
+            self._active_stream = None
+        if self.is_cancelled():
+            raise TaskCancelled()
         route_content("", flush=True)
         calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx)]
         return {"content": "".join(content_parts), **({"tool_calls": calls} if calls else {})}
@@ -391,8 +443,10 @@ class LocalBrain(Brain):
         return "Yerel modelle bağlantı kurulamadı."
 
     def respond(self, text: str, emit: EventSink) -> str:
+        self.clear_cancel()
         if len(self.messages) > MAX_HISTORY_MESSAGES:
-            self.reset()
+            self.messages = compact_messages(self.messages, MAX_HISTORY_MESSAGES, KEEP_RECENT_MESSAGES)
+        turn_start = len(self.messages)
         self.messages.append({"role": "user", "content": stamp(text)})
         guard = ToolLoopGuard()
         can_stream = (
@@ -400,48 +454,64 @@ class LocalBrain(Brain):
             and "_call" not in self.__dict__
             and type(self)._call is LocalBrain._call
         )
-        for _ in range(settings.max_tool_steps):
-            try:
-                message = (self._stream_call(
-                    lambda chunk: emit("reply_delta", {"text": chunk}),
-                    on_thinking=lambda chunk: emit("thinking_delta", {"text": chunk}),
-                ) if can_stream else self._call())
-            except httpx.HTTPError as exc:
-                self.reset()
-                log.error("%s hatası: %s", self.label, exc)
-                return self.error_message(exc)
-            calls = message.get("tool_calls") or []
-            self.messages.append({"role": "assistant", "content": message.get("content") or "",
-                                  **({"tool_calls": calls} if calls else {})})
-            if not calls:
-                return (message.get("content") or "").strip() or "Tamam."
-            had_block = False
-            executed_any = False
-            for call in calls:
-                fn = call.get("function") or {}
-                name = fn.get("name") or ""
+        try:
+            for _ in range(settings.max_tool_steps):
+                if self.is_cancelled():
+                    raise TaskCancelled()
                 try:
-                    args = json.loads(fn.get("arguments") or "{}")
-                except (json.JSONDecodeError, TypeError):
-                    args = None
-                emit("tool", {"name": name, "args": args})
-                if not isinstance(args, dict):
-                    output = "HATA: argümanlar geçerli JSON değil."
-                    guard.record(name, args, output)
-                else:
-                    blocked = guard.check(name, args)
-                    if blocked is not None:
-                        had_block = True
-                        output = blocked
-                        log.warning("Araç tekrar döngüsü engellendi: %s", name)
-                    else:
-                        executed_any = True
-                        output = self.registry.execute(name, args, self.confirm)
+                    message = (self._stream_call(
+                        lambda chunk: emit("reply_delta", {"text": chunk}),
+                        on_thinking=lambda chunk: emit("thinking_delta", {"text": chunk}),
+                    ) if can_stream else self._call())
+                except TaskCancelled:
+                    raise
+                except httpx.HTTPError as exc:
+                    if self.is_cancelled():
+                        raise TaskCancelled() from exc
+                    self.reset()
+                    log.error("%s hatası: %s", self.label, exc)
+                    return self.error_message(exc)
+                if self.is_cancelled():
+                    raise TaskCancelled()
+                calls = message.get("tool_calls") or []
+                self.messages.append({"role": "assistant", "content": message.get("content") or "",
+                                      **({"tool_calls": calls} if calls else {})})
+                if not calls:
+                    return (message.get("content") or "").strip() or "Tamam."
+                had_block = False
+                executed_any = False
+                for call in calls:
+                    if self.is_cancelled():
+                        raise TaskCancelled()
+                    fn = call.get("function") or {}
+                    name = fn.get("name") or ""
+                    try:
+                        args = json.loads(fn.get("arguments") or "{}")
+                    except (json.JSONDecodeError, TypeError):
+                        args = None
+                    emit("tool", {"name": name, "args": args})
+                    if not isinstance(args, dict):
+                        output = "HATA: argümanlar geçerli JSON değil."
                         guard.record(name, args, output)
-                emit("tool_result", {"name": name, "result": output[:1200]})
-                self.messages.append({"role": "tool", "tool_call_id": call.get("id", name), "content": output})
-            if guard.end_step(had_block, executed_any):
-                self.messages.append({"role": "assistant", "content": LOOP_ABORT_REPLY})
-                return LOOP_ABORT_REPLY
-        self.reset()
-        return "Adım sınırına ulaştım; görev yarım kalmış olabilir."
+                    else:
+                        blocked = guard.check(name, args)
+                        if blocked is not None:
+                            had_block = True
+                            output = blocked
+                            log.warning("Araç tekrar döngüsü engellendi: %s", name)
+                        else:
+                            executed_any = True
+                            output = self.registry.execute(name, args, self.confirm)
+                            guard.record(name, args, output)
+                    emit("tool_result", {"name": name, "result": output[:1200]})
+                    self.messages.append({"role": "tool", "tool_call_id": call.get("id", name), "content": output})
+                    if self.is_cancelled():
+                        raise TaskCancelled()
+                if guard.end_step(had_block, executed_any):
+                    self.messages.append({"role": "assistant", "content": LOOP_ABORT_REPLY})
+                    return LOOP_ABORT_REPLY
+            self.reset()
+            return "Adım sınırına ulaştım; görev yarım kalmış olabilir."
+        except TaskCancelled:
+            del self.messages[turn_start:]
+            return TASK_CANCELLED_REPLY

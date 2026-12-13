@@ -1,12 +1,20 @@
 {
-  "description": "Belirtilen dakika veya saniye sonra sesli ve Windows bildirimli hatırlatıcı kurar ya da aktif hatırlatıcıları listeler. Kullanıcı süre veya konu belirtmediyse önce sor.",
+  "description": "Belirtilen dakika veya saniye sonra sesli ve Windows bildirimli hatırlatıcı kurar, aktif hatırlatıcıları listeler veya iptal eder. Kullanıcı süre veya konu belirtmediyse önce sor.",
   "parameters": {
     "type": "object",
     "properties": {
       "action": {
         "type": "string",
-        "enum": ["set", "list"],
-        "description": "set: yeni hatırlatıcı kur, list: aktif olanları göster"
+        "enum": ["set", "list", "cancel", "clear"],
+        "description": "set: yeni hatırlatıcı kur, list: aktif olanları göster, cancel: belirtileni iptal et, clear: tümünü temizle"
+      },
+      "id": {
+        "type": "integer",
+        "description": "İptal edilecek hatırlatıcı numarası (action='cancel' için)"
+      },
+      "query": {
+        "type": "string",
+        "description": "İptal edilecek hatırlatıcı mesajında aranacak metin (action='cancel' için)"
       },
       "message": {
         "type": "string",
@@ -24,5 +32,6 @@
     "required": []
   },
   "risks": [],
-  "version": 1
+  "mutating": true,
+  "version": 2
 }

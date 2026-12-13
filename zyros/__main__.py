@@ -11,6 +11,7 @@ import logging
 import sys
 import threading
 import time
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -75,17 +76,20 @@ class HudApi:
     def cancel_queued(self, index: int = -1) -> list[str]:
         return self._zyros.cancel_queued(int(index)) if self._zyros else []
 
+    def cancel_task(self) -> bool:
+        return self._zyros.cancel_task(clear_queue=False) if self._zyros else False
+
     def confirm(self, approved: bool) -> None:
         if self._zyros:
             self._zyros.answer_confirmation(bool(approved))
 
     def brain_info(self) -> dict[str, Any]:
-        if not (self._zyros and self._zyros.brain):
+        if not self._zyros:
             return {"choice": "", "gemini_key": False}
         return self._zyros.brain_info()
 
     def set_brain(self, choice: str, api_key: str = "", local_model: str = "") -> str:
-        if not (self._zyros and self._zyros.brain):
+        if not self._zyros:
             return "Zyros henüz hazır değil."
         return self._zyros.set_brain(str(choice), str(api_key or "")[:512], str(local_model or "")[:1024])
 
@@ -98,6 +102,21 @@ class HudApi:
         if not self._zyros:
             return "Zyros henüz hazır değil."
         return self._zyros.set_asr(str(model_dir or "")[:1024], str(mic_device or "")[:256])
+
+    def set_system_prefs(self, minimize_to_tray: bool, autostart: bool) -> str:
+        if not self._zyros:
+            return "Zyros henüz hazır değil."
+        return self._zyros.set_system_prefs(bool(minimize_to_tray), bool(autostart))
+
+    def open_external(self, url: str) -> bool:
+        """İndirme/dokümantasyon bağlantılarını yalnızca https:// olarak varsayılan tarayıcıda açar."""
+        raw = str(url or "").strip()
+        if not raw.startswith("https://"):
+            return False
+        try:
+            return bool(webbrowser.open(raw))
+        except Exception:
+            return False
 
     def pick_model(self) -> str:
         """Windows dosya seçme penceresiyle bir .gguf model seçtirir."""
@@ -144,11 +163,17 @@ class HudApi:
     def skills_list(self) -> list[dict[str, Any]]:
         return self._zyros.skills_list() if self._zyros else []
 
+    def skills_disabled(self) -> list[dict[str, Any]]:
+        return self._zyros.skills_disabled() if self._zyros else []
+
     def skill_code(self, name: str) -> str:
         return self._zyros.skill_code(str(name)[:80]) if self._zyros else ""
 
     def skill_delete(self, name: str) -> list[dict[str, Any]]:
         return self._zyros.skill_delete(str(name)[:80]) if self._zyros else []
+
+    def skill_enable(self, name: str) -> list[dict[str, Any]]:
+        return self._zyros.skill_enable(str(name)[:80]) if self._zyros else []
 
     def history(self) -> list[dict[str, Any]]:
         return self._zyros.recent_messages(24) if self._zyros else []
@@ -159,7 +184,8 @@ class HudApi:
 
 def run_hud(voice: bool) -> None:
     import webview
-    from zyros.app import Zyros
+    from zyros.app import Zyros, saved_minimize_to_tray
+    from zyros.tray import TrayController
 
     api = HudApi()
     window = webview.create_window(settings.name, str(Path(__file__).parent / "hud" / "index.html"), js_api=api,
@@ -167,28 +193,70 @@ def run_hud(voice: bool) -> None:
     api._window = window
     last_level = {"mic": 0.0, "voice": 0.0}
     closing = threading.Event()
+    force_quit = threading.Event()
+    ui_lock = threading.Lock()
 
     def ui(event: str, data: dict[str, Any]) -> None:
-        if closing.is_set():
-            return
-        if event in last_level:
-            now = time.monotonic()
-            if now - last_level[event] < LEVEL_INTERVAL:
+        with ui_lock:
+            if closing.is_set():
                 return
-            last_level[event] = now
-        try:
-            window.evaluate_js(f"window.zyros && window.zyros.on({json.dumps(event)}, {json.dumps(data, ensure_ascii=False, default=str)})")
-        except Exception:
-            logging.getLogger(__name__).debug("HUD olayı gönderilemedi: %s", event)
+            if event in last_level:
+                now = time.monotonic()
+                if now - last_level[event] < LEVEL_INTERVAL:
+                    return
+                last_level[event] = now
+            try:
+                window.evaluate_js(f"window.zyros && window.zyros.on({json.dumps(event)}, {json.dumps(data, ensure_ascii=False, default=str)})")
+            except Exception:
+                logging.getLogger(__name__).debug("HUD olayı gönderilemedi: %s", event)
 
-    def on_closing() -> None:
-        if not closing.is_set():
-            closing.set()
-            logging.getLogger("pywebview").setLevel(logging.CRITICAL)
+    def show_window() -> None:
+        try:
+            window.show()
+            window.restore()
+        except Exception:
+            logging.getLogger(__name__).debug("Pencere gösterilemedi", exc_info=True)
+
+    tray_ctrl: TrayController | None = None
+
+    def teardown() -> None:
+        with ui_lock:
+            if not closing.is_set():
+                closing.set()
+                logging.getLogger("pywebview").setLevel(logging.CRITICAL)
+        if tray_ctrl:
+            tray_ctrl.stop()
         if api._zyros:
             api._zyros.shutdown()
 
+    def quit_app() -> None:
+        force_quit.set()
+        teardown()
+        try:
+            window.destroy()
+        except Exception:
+            pass
+
+    tray_ctrl = TrayController(
+        settings.name,
+        on_show=show_window,
+        on_wake=lambda: api._zyros.wake() if api._zyros else None,
+        on_toggle_mic=lambda: api._zyros.set_mic_paused(not api._zyros.mic_paused) if api._zyros else None,
+        on_quit=quit_app,
+    )
+
+    def on_closing():
+        if not force_quit.is_set() and saved_minimize_to_tray() and tray_ctrl.active:
+            try:
+                window.hide()
+                return False
+            except Exception:
+                pass
+        teardown()
+        return True
+
     def start() -> None:
+        tray_ctrl.start()
         zyros = Zyros(ui, voice=voice)
         api._zyros = zyros
         try:
@@ -199,10 +267,10 @@ def run_hud(voice: bool) -> None:
             ui("state", {"state": "confirm", "text": f"Başlatılamadı: {exc}"})
 
     window.events.closing += on_closing
-    window.events.closed += on_closing
+    window.events.closed += teardown
     window.events.loaded += lambda: threading.Thread(target=start, name="boot", daemon=True).start()
     webview.start()
-    on_closing()
+    teardown()
 
 
 def main() -> None:

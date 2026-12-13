@@ -1631,3 +1631,469 @@ def test_boot_emits_progressive_flux_milestones(tmp_path, monkeypatch):
         assert steps[-1]["label"] == "zyros hazır"
     finally:
         z.shutdown()
+
+
+def test_active_task_cancellation_in_brain_and_app(tmp_path, monkeypatch):
+    import threading
+    import time
+    from dataclasses import replace
+    from zyros import app
+    from zyros.brain import local
+    from zyros.brain.base import TASK_CANCELLED_REPLY
+
+    # LocalBrain akış iptali: yarım kalan tur geri alınmalı
+    closed_streams = []
+
+    class CancellableStreamResp:
+        def __init__(self, brain_obj):
+            self._brain = brain_obj
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def close(self):
+            closed_streams.append(True)
+
+        def iter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"Parça "}}]}'
+            self._brain.cancel()
+            yield 'data: {"choices":[{"delta":{"content":"devamı"}}]}'
+
+    brain = object.__new__(local.LocalBrain)
+    brain.registry = Registry()
+    brain.facts = lambda: ""
+    brain.confirm = safety.deny_all
+    brain.messages = [{"role": "user", "content": "eski"}, {"role": "assistant", "content": "yanıt"}]
+    brain.model = "test"
+    brain.process = None
+    monkeypatch.setattr(local.httpx, "stream", lambda *a, **kw: CancellableStreamResp(brain))
+
+    deltas = []
+    out = brain.respond("iptal edilecek soru", lambda ev, d: deltas.append((ev, d)))
+    assert out == TASK_CANCELLED_REPLY
+    assert closed_streams == [True]
+    assert len(brain.messages) == 2
+
+    # Zyros.cancel_task ve STOP_WORDS aktif görevi iptal etmeli
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    events = []
+    z = app.Zyros(lambda ev, d: events.append((ev, d)), voice=False)
+    try:
+        started = threading.Event()
+        released = threading.Event()
+
+        class SlowBrain:
+            label = "SlowBrain"
+
+            def __init__(self):
+                self._cancelled = False
+
+            def cancel(self):
+                self._cancelled = True
+                released.set()
+
+            def respond(self, text, emit):
+                started.set()
+                released.wait(timeout=3.0)
+                return TASK_CANCELLED_REPLY if self._cancelled else "bitti"
+
+            def reset(self):
+                pass
+
+            def close(self):
+                pass
+
+        z.brain = SlowBrain()
+        z.submit("uzun görev")
+        assert started.wait(timeout=2.0)
+        z.submit("dur")
+        deadline = time.monotonic() + 3.0
+        while z.busy.locked() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not z.busy.locked()
+        assert ("reply", {"text": TASK_CANCELLED_REPLY}) in events
+        assert ("log", {"text": "Aktif görev iptal edildi."}) in events
+    finally:
+        z.shutdown()
+
+
+def test_plan_mode_enforces_mutating_tools_and_unlocks_on_approval(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros import app, prefs
+
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    z = app.Zyros(lambda *a: None, voice=False)
+    try:
+        ran = []
+        z.registry.add(Tool("read_only_tool", "okuma", schema({}), lambda: "okuma tamam"))
+        z.registry.add(Tool("mutating_tool", "yazma", schema({}), lambda: ran.append(1) or "yazıldı", mutating=True))
+        z.registry.add(Tool("clipboard", "pano", schema({"text": {"type": "string"}}, []), lambda text="": "pano", mutating=False))
+
+        z.set_mode("plan")
+        assert z.registry.execute("read_only_tool", {}, safety.deny_all) == "okuma tamam"
+        assert z.registry.execute("clipboard", {}, safety.deny_all) == "pano"
+        blocked = z.registry.execute("mutating_tool", {}, safety.deny_all)
+        assert "PLAN_MODU_ENGELI" in blocked and ran == []
+        blocked_clip = z.registry.execute("clipboard", {"text": "yaz"}, safety.deny_all)
+        assert "PLAN_MODU_ENGELI" in blocked_clip
+
+        class PlanBrain:
+            label = "PlanBrain"
+
+            def respond(self, text, emit):
+                if "PLAN ONAYLANDI" in text:
+                    return z.registry.execute("mutating_tool", {}, safety.deny_all)
+                res = z.registry.execute("mutating_tool", {}, safety.deny_all)
+                return f"Plan: 1) Yaz. (engel: {res.startswith('PLAN_MODU_ENGELI')})"
+
+            def reset(self):
+                pass
+
+            def close(self):
+                pass
+
+        z.brain = PlanBrain()
+        z.busy.acquire()
+        z._run("dosya yaz")
+        assert ran == []
+        assert z._plan_pending is True
+
+        z.busy.acquire()
+        z._run("evet uygula")
+        assert ran == [1]
+        assert z._plan_approved is False
+    finally:
+        z.shutdown()
+
+
+def test_claude_brain_streaming_thinking_and_cancel():
+    from types import SimpleNamespace
+    from zyros.brain.base import TASK_CANCELLED_REPLY
+    from zyros.brain.claude import ClaudeBrain
+
+    stream_events = [
+        SimpleNamespace(type="content_block_delta", delta=SimpleNamespace(type="thinking_delta", thinking="Adım 1. ")),
+        SimpleNamespace(type="content_block_delta", delta=SimpleNamespace(type="text_delta", text="Hazır ")),
+        SimpleNamespace(type="content_block_delta", delta=SimpleNamespace(type="text_delta", text="efendim.")),
+    ]
+    final_msg = SimpleNamespace(
+        stop_reason="end_turn",
+        content=[SimpleNamespace(type="text", text="Hazır efendim.")],
+    )
+
+    class FakeStream:
+        def __init__(self, events, final):
+            self._events = events
+            self._final = final
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def __iter__(self):
+            return iter(self._events)
+
+        def get_final_message(self):
+            return self._final
+
+        def close(self):
+            pass
+
+    brain = object.__new__(ClaudeBrain)
+    brain.registry = Registry()
+    brain.facts = lambda: ""
+    brain.confirm = safety.deny_all
+    brain.messages = []
+    brain.client = SimpleNamespace(
+        beta=SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: FakeStream(stream_events, final_msg)))
+    )
+
+    emitted = []
+    reply = brain.respond("selam", lambda ev, d: emitted.append((ev, d)))
+    assert reply == "Hazır efendim."
+    assert ("thinking_delta", {"text": "Adım 1. "}) in emitted
+    assert ("reply_delta", {"text": "Hazır "}) in emitted
+    assert ("reply_delta", {"text": "efendim."}) in emitted
+
+    # İptal durumu
+    def cancel_stream(**kw):
+        brain.cancel()
+        return FakeStream(stream_events, final_msg)
+
+    brain.client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(stream=cancel_stream)))
+    assert brain.respond("iptal et", lambda ev, d: None) == TASK_CANCELLED_REPLY
+
+
+def test_compact_messages_and_seed_history():
+    from zyros.brain.base import build_seed_messages, compact_messages
+
+    msgs = []
+    for i in range(10):
+        msgs.append({"role": "user", "content": f"Soru {i}"})
+        msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}"}]})
+        msgs.append({"role": "tool", "tool_call_id": f"c{i}", "content": f"çıktı {i}"})
+        msgs.append({"role": "assistant", "content": f"Cevap {i}"})
+
+    compacted = compact_messages(msgs, max_messages=12, keep_recent=8)
+    assert len(compacted) < len(msgs)
+    assert compacted[0]["role"] == "user" and "[Önceki konuşma özeti]" in compacted[0]["content"]
+    assert compacted[1]["role"] == "assistant"
+    assert compacted[2]["role"] == "user" and isinstance(compacted[2]["content"], str)
+
+    rows = [
+        ("zyros", "Zyros görev başında. Merhaba efendim.", "2026-12-13 10:00:00"),
+        ("zyros", "Önceki baştaki asistan mesajı", "2026-12-13 10:00:01"),
+        ("user", "Saat kaç?", "2026-12-13 10:01:00"),
+        ("zyros", "10:01.", "2026-12-13 10:01:05"),
+        ("user", "Yarım kalmış soru", "2026-12-13 10:02:00"),
+    ]
+    seeded = build_seed_messages(rows)
+    assert seeded == [
+        {"role": "user", "content": "Saat kaç?"},
+        {"role": "assistant", "content": "10:01."},
+    ]
+
+
+def test_zonos_server_auto_start_and_mmproj_vram_diagnostics(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros.brain import local
+    from zyros.voice import speech
+
+    # ZONOS3 sunucu başlatma ve kapatma
+    srv_exe = tmp_path / "zonos3-server.exe"
+    mdl_file = tmp_path / "backbone-ptq.gguf"
+    srv_exe.write_bytes(b"exe")
+    mdl_file.write_bytes(b"gguf")
+
+    class FakeProc:
+        def __init__(self):
+            self.terminated = False
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            self.terminated = True
+
+        def wait(self, timeout=None):
+            return 0
+
+    fake_proc = FakeProc()
+    alive_checks = {"n": 0}
+
+    def fake_alive():
+        alive_checks["n"] += 1
+        return alive_checks["n"] >= 2
+
+    monkeypatch.setattr(speech, "settings", replace(
+        speech.settings, data_dir=tmp_path, zonos_server=srv_exe, zonos_model=mdl_file, zonos_url="http://127.0.0.1:1919"
+    ))
+    monkeypatch.setattr(speech, "zonos_server_alive", fake_alive)
+    monkeypatch.setattr(speech.subprocess, "Popen", lambda *a, **kw: fake_proc)
+    proc = speech.start_zonos_server(timeout=2.0)
+    assert proc is fake_proc
+    spk = object.__new__(speech.Speaker)
+    spk._stop = type("Ev", (), {"set": lambda self: None})()
+    spk._zonos_proc = proc
+    spk.close()
+    assert fake_proc.terminated is True
+
+    # find_mmproj ve find_models vision/vram_warning bayrakları
+    model_dir = tmp_path / "models"
+    sub_dir = model_dir / "gemma-4-12b"
+    sub_dir.mkdir(parents=True)
+    big_model = sub_dir / "gemma-4-12B-it-Q4_0.gguf"
+    big_model.write_bytes(b"x")
+    mmproj = model_dir / "mmproj-gemma-4-12B-F16.gguf"
+    mmproj.write_bytes(b"m")
+
+    monkeypatch.setattr(local, "settings", replace(local.settings, model_dirs=(model_dir,)))
+    monkeypatch.setattr(local, "MIN_MODEL_BYTES", 1)
+    monkeypatch.setattr(local, "_gpu_vram_gb", lambda: 0.0000000005)
+    assert local.find_mmproj(big_model) == mmproj
+    found = local.find_models()
+    assert len(found) == 1
+    assert found[0]["vision"] is True and found[0]["vram_warning"] is True
+
+
+def test_tray_autostart_and_system_prefs_roundtrip(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros import app, prefs, tray
+
+    fake_store: dict[str, str] = {}
+
+    class FakeKey:
+        def __init__(self, writable=False):
+            self.writable = writable
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_open_key(root, subkey, reserved=0, access=0):
+        return FakeKey()
+
+    def fake_create_key(root, subkey):
+        return FakeKey(writable=True)
+
+    def fake_query(key, name):
+        if name not in fake_store:
+            raise FileNotFoundError(name)
+        return fake_store[name], 1
+
+    def fake_set(key, name, reserved, typ, val):
+        fake_store[name] = val
+
+    def fake_delete(key, name):
+        if name not in fake_store:
+            raise FileNotFoundError(name)
+        del fake_store[name]
+
+    monkeypatch.setattr(tray.winreg, "OpenKey", fake_open_key)
+    monkeypatch.setattr(tray.winreg, "CreateKey", fake_create_key)
+    monkeypatch.setattr(tray.winreg, "QueryValueEx", fake_query)
+    monkeypatch.setattr(tray.winreg, "SetValueEx", fake_set)
+    monkeypatch.setattr(tray.winreg, "DeleteValue", fake_delete)
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+
+    assert tray.is_autostart_enabled() is False
+    z = app.Zyros(lambda *a: None, voice=False)
+    try:
+        res = z.set_system_prefs(True, True)
+        assert "Açık" in res
+        assert app.saved_minimize_to_tray() is True
+        assert tray.is_autostart_enabled() is True
+        assert z.system_prefs() == {"minimize_to_tray": True, "autostart": True}
+
+        z.set_system_prefs(False, False)
+        assert app.saved_minimize_to_tray() is False
+        assert tray.is_autostart_enabled() is False
+    finally:
+        z.shutdown()
+
+
+def test_app_reminder_daemon_checks_due_reminders_and_speaks(tmp_path, monkeypatch):
+    import json
+    import time
+    from dataclasses import replace
+    from zyros import app
+
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    now = time.time()
+    (tmp_path / "reminders.json").write_text(json.dumps([
+        {"id": 1, "message": "Su iç", "due_ts": now - 5},
+        {"id": 2, "message": "Gelecek", "due_ts": now + 300},
+    ]), encoding="utf-8")
+
+    events = []
+    spoke = []
+    z = app.Zyros(lambda ev, d: events.append((ev, d)), voice=False)
+    try:
+        z.speaker = type("Spk", (), {
+            "say": lambda self, text, on_level=None: spoke.append(text),
+            "stop": lambda self: None,
+            "speaking": type("Ev", (), {"is_set": lambda self: False})(),
+        })()
+        due = z._check_due_reminders(now=now, notify_toast=False)
+        assert len(due) == 1 and due[0]["message"] == "Su iç"
+        assert spoke == ["Hatırlatma: Su iç"]
+        assert ("log", {"text": "⏰ Hatırlatıcı: Su iç"}) in events
+        remaining = json.loads((tmp_path / "reminders.json").read_text(encoding="utf-8"))
+        assert [r["id"] for r in remaining] == [2]
+    finally:
+        z.shutdown()
+
+
+def test_boot_degrades_gracefully_without_local_model_or_voice(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros import app, prefs, vault
+    from zyros.brain.base import UnconfiguredBrain
+    from zyros.voice import listener, speech
+
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+    monkeypatch.setattr(vault, "put", lambda k, v: None)
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    monkeypatch.setattr(app, "saved_brain", lambda: "local")
+
+    fake_brain = type("ReadyBrain", (), {
+        "label": "ReadyBrain",
+        "respond": lambda self, t, cb=None: "hazır",
+        "reset": lambda self: None,
+        "close": lambda self: None,
+    })()
+
+    def fake_build(reg, mem, confirm, choice):
+        if choice == "local":
+            raise RuntimeError("Yerel model bulunamadı")
+        return fake_brain
+
+    monkeypatch.setattr(app, "build_brain", fake_build)
+    monkeypatch.setattr(speech, "Speaker", lambda: (_ for _ in ()).throw(FileNotFoundError("piper yok")))
+    monkeypatch.setattr(listener, "Listener", lambda *a, **kw: (_ for _ in ()).throw(FileNotFoundError("asr yok")))
+
+    events = []
+    z = app.Zyros(lambda ev, d: events.append((ev, d)), voice=True)
+    monkeypatch.setattr(z, "_bind_hotkey", lambda: None)
+    try:
+        z.boot()
+        assert isinstance(z.brain, UnconfiguredBrain)
+        assert z.speaker is None and z.listener is None
+        assert ("boot_progress", {"value": 100, "label": "zyros hazır", "detail": "Ayarlar gerekli"}) in events
+        assert "Ayarlar" in z.brain.respond("selam", lambda *a: None)
+
+        res = z.set_brain("gemini", api_key="test-key")
+        assert "ReadyBrain" in res
+        assert z.brain is fake_brain
+    finally:
+        z.shutdown()
+
+
+def test_portable_bootstrap_files_exist():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    bat = (root / "baslat.bat").read_text(encoding="utf-8")
+    reqs = (root / "requirements.txt").read_text(encoding="utf-8")
+
+    assert ".venv\\Scripts\\python.exe" in bat
+    assert "requirements.txt" in bat
+    for pkg in ("pywebview", "httpx", "faster-whisper", "piper-tts"):
+        assert pkg in reqs
+
+
+def test_hud_open_external_allows_only_https_and_links_valid(monkeypatch):
+    from pathlib import Path
+    from zyros import __main__ as zyros_main
+
+    opened = []
+    monkeypatch.setattr(zyros_main.webbrowser, "open", lambda u: opened.append(u) or True)
+    api = zyros_main.HudApi()
+
+    assert api.open_external("https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF") is True
+    assert opened == ["https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF"]
+    assert api.open_external("file:///C:/Windows/win.ini") is False
+    assert api.open_external("javascript:alert(1)") is False
+    assert api.open_external("http://example.com") is False
+    assert len(opened) == 1
+
+    html = (Path(__file__).resolve().parent.parent / "zyros" / "hud" / "index.html").read_text(encoding="utf-8")
+    for expected in (
+        "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF",
+        "https://github.com/ggml-org/llama.cpp/releases",
+        "https://aistudio.google.com/apikey",
+        "https://huggingface.co/rhasspy/piper-voices/tree/main/tr/tr_TR",
+        "https://huggingface.co/Systran/faster-whisper-small",
+    ):
+        assert f'data-url="{expected}"' in html

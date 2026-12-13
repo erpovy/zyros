@@ -2,12 +2,19 @@
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any, Callable
 
 from zyros import safety
 from zyros.tools.registry import Registry
 
 EventSink = Callable[[str, dict[str, Any]], None]
+
+TASK_CANCELLED_REPLY = "Görev iptal edildi."
+
+
+class TaskCancelled(Exception):
+    """Aktif görev kullanıcı tarafından iptal edildi."""
 
 LOOP_WARNING = (
     "HATA: Bu araç çağrısı daha önce tekrarlandı ve ilerleme sağlamadı. "
@@ -80,6 +87,108 @@ def image_media_type(image_b64: str) -> str:
     return "image/jpeg" if image_b64.startswith("/9j/") else "image/png"
 
 
+def _summarize_content(content: Any) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [
+            str(b.get("text", "")).strip()
+            for b in content
+            if isinstance(b, dict) and b.get("type") == "text" and b.get("text")
+        ]
+        return " ".join(parts).strip()
+    return ""
+
+
+def _is_plain_user_message(msg: dict[str, Any]) -> bool:
+    if msg.get("role") != "user":
+        return False
+    content = msg.get("content")
+    if isinstance(content, str):
+        return True
+    if isinstance(content, list):
+        return not any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+    return False
+
+
+def compact_messages(
+    messages: list[dict[str, Any]],
+    max_messages: int,
+    keep_recent: int,
+    max_summary_chars: int = 1500,
+) -> list[dict[str, Any]]:
+    """Konuşma geçmişini araç çağrısı sınırlarını bozmadan özetleyip kısaltır."""
+    if len(messages) <= max_messages:
+        return messages
+    target = max(0, len(messages) - max(1, keep_recent))
+    plain_indices = [i for i, m in enumerate(messages) if _is_plain_user_message(m)]
+    if not plain_indices:
+        return []
+    after = [i for i in plain_indices if i >= target]
+    if after:
+        cut = after[0]
+    else:
+        before = [i for i in plain_indices if i < target and i > 0]
+        cut = before[-1] if before else plain_indices[0]
+    if cut <= 0:
+        return messages[-keep_recent:] if _is_plain_user_message(messages[-keep_recent]) else []
+
+    lines: list[str] = []
+    used = 0
+    for msg in messages[:cut]:
+        role = msg.get("role")
+        if role == "user" and _is_plain_user_message(msg):
+            text = _summarize_content(msg.get("content"))
+            prefix = "Kullanıcı: "
+        elif role == "assistant" and not msg.get("tool_calls"):
+            text = _summarize_content(msg.get("content"))
+            prefix = "Zyros: "
+        else:
+            continue
+        if not text:
+            continue
+        snippet = text.replace("\n", " ").strip()
+        if len(snippet) > 160:
+            snippet = snippet[:157] + "..."
+        line = prefix + snippet
+        if used + len(line) + 1 > max_summary_chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+
+    if not lines:
+        return messages[cut:]
+    digest = "[Önceki konuşma özeti]\n" + "\n".join(lines)
+    return [
+        {"role": "user", "content": digest},
+        {"role": "assistant", "content": "Anlaşıldı, önceki konuşma bağlamını hatırlıyorum."},
+        *messages[cut:],
+    ]
+
+
+def build_seed_messages(rows: list[tuple[str, str, str]], max_chars: int = 4000) -> list[dict[str, str]]:
+    """Veritabanındaki son mesajları katı user/assistant sırasıyla model geçmişine dönüştürür."""
+    normalized: list[dict[str, str]] = []
+    for role, text, _created in rows:
+        clean = str(text or "").strip()
+        if not clean or "görev başında. Merhaba efendim." in clean:
+            continue
+        mapped = "user" if role == "user" else "assistant"
+        if not normalized and mapped != "user":
+            continue
+        if normalized and normalized[-1]["role"] == mapped:
+            normalized[-1]["content"] = normalized[-1]["content"] + "\n" + clean
+        else:
+            normalized.append({"role": mapped, "content": clean})
+    while normalized and normalized[-1]["role"] != "assistant":
+        normalized.pop()
+    total = sum(len(m["content"]) for m in normalized)
+    while len(normalized) >= 2 and total > max_chars:
+        total -= len(normalized[0]["content"]) + len(normalized[1]["content"])
+        normalized = normalized[2:]
+    return normalized
+
+
 class Brain:
     label = "?"
 
@@ -87,6 +196,31 @@ class Brain:
         self.registry = registry
         self.facts = facts
         self.confirm = confirm
+        self._cancel = threading.Event()
+        self._active_stream: Any = None
+
+    def _cancel_event(self) -> threading.Event:
+        ev = getattr(self, "_cancel", None)
+        if ev is None:
+            ev = threading.Event()
+            self._cancel = ev
+        return ev
+
+    def cancel(self) -> None:
+        """Aktif yanıt akışını ve araç döngüsünü iptal eder."""
+        self._cancel_event().set()
+        stream = getattr(self, "_active_stream", None)
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+    def clear_cancel(self) -> None:
+        self._cancel_event().clear()
+
+    def is_cancelled(self) -> bool:
+        return self._cancel_event().is_set()
 
     def respond(self, text: str, emit: EventSink) -> str:
         raise NotImplementedError
@@ -95,5 +229,23 @@ class Brain:
         """Bir PNG görüntüsü (base64) hakkında soruyu yanıtlar."""
         raise RuntimeError(f"{self.label} beyni ekranı göremiyor; Ayarlar'dan Gemini'yi veya görüntü destekli yerel modeli seç.")
 
+    def seed_history(self, rows: list[tuple[str, str, str]]) -> None:
+        """Önceki oturumdaki mesajları konuşma geçmişine yükler."""
+
     def reset(self) -> None:
         """Yeni konuşma başlatır."""
+
+
+class UnconfiguredBrain(Brain):
+    """Yerel model veya API anahtarı henüz ayarlanmamışken HUD'un açılmasını sağlar."""
+    label = "Yapılandırılmamış"
+
+    def __init__(self, registry: Registry, facts: Callable[[], str], confirm: safety.Confirmer, reason: str = "") -> None:
+        super().__init__(registry, facts, confirm)
+        self.reason = reason
+
+    def respond(self, text: str, emit: EventSink) -> str:
+        msg = "Henüz aktif bir yapay zekâ modeli yok. Sağ üstteki Ayarlar düğmesinden Gemini API anahtarı girebilir veya bir yerel .gguf modeli seçebilirsin."
+        if self.reason:
+            return f"{msg} (Ayrıntı: {self.reason})"
+        return msg

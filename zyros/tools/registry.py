@@ -27,6 +27,8 @@ class Tool:
     dynamic_risks: Callable[[dict[str, Any]], set[str]] | None = None
     # True ise araç fare/klavye/pencere odağını kullanır; çalışırken kullanıcı girdisi kilitlenir.
     uses_input: bool = False
+    # True ise sistem, dosya, ayar veya uygulama durumunu değiştirir ("Önce Planla" modunda onay bekler).
+    mutating: bool = False
 
 
 def schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -48,6 +50,8 @@ class Registry:
         self._tools: dict[str, Tool] = {}
         # uses_input araçlarından hemen önce çağrılır (ör. girdi kilidi).
         self.on_input: Callable[[], None] | None = None
+        # Çalışma modu politikası denetimi (engel metni veya None).
+        self.policy_check: Callable[[Tool, dict[str, Any]], str | None] | None = None
 
     def add(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
@@ -82,6 +86,10 @@ class Registry:
         missing = [k for k in tool.parameters.get("required", []) if k not in args]
         if missing:
             return f"HATA: eksik argüman: {', '.join(missing)}"
+        if self.policy_check:
+            blocked = self.policy_check(tool, args)
+            if blocked is not None:
+                return blocked
         risks = self.risks_for(tool, args)
         if risks:
             question = _confirmation_question(tool, args, risks)

@@ -2,20 +2,23 @@
 from __future__ import annotations
 
 import collections
+import json
 import logging
+import os
+import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
 
 from zyros import prefs, vault
-from zyros.brain.base import Brain
+from zyros.brain.base import TASK_CANCELLED_REPLY, Brain, UnconfiguredBrain
 from zyros.config import settings
 from zyros.inputlock import ESC_PRESSES, InputLock
 from zyros.memory import Memory
 from zyros.skills import BUILTIN_SKILLS_DIR, SkillManager
 from zyros.tools import system as system_tools
-from zyros.tools.registry import Registry
+from zyros.tools.registry import Registry, Tool
 from zyros.voice.wake import is_yes, normalize, split_wake
 
 log = logging.getLogger(__name__)
@@ -24,12 +27,47 @@ AWAKE_SECONDS = 10          # uyandıktan / yanıttan sonra uyandırma kelimesiz
 MAX_QUEUE = 16
 CONFIRM_TIMEOUT = 45
 TELEMETRY_SECONDS = 2
-STOP_WORDS = {"dur", "sus", "yeter", "kes", "tamam dur", "sessiz ol"}
+REMINDER_POLL_SECONDS = 1.0
+STOP_WORDS = {"dur", "sus", "yeter", "kes", "tamam dur", "sessiz ol", "iptal et", "dur dur"}
 RESET_PHRASES = ("yeni konusma", "konuyu degistir", "sifirla")
+_PLAN_APPROVE_WORDS = {"evet", "tamam", "olur", "uygula", "basla", "devam", "onayla", "yap", "hadi", "onayliyorum"}
+_PLAN_REJECT_WORDS = {"hayir", "iptal", "dur", "vazgec", "yapma", "olmaz", "istemiyorum"}
 
 UiSink = Callable[[str, dict[str, Any]], None]
 BRAINS = ("local", "gemini", "claude")
 MODES = ("approval", "live", "plan")
+
+
+def saved_minimize_to_tray() -> bool:
+    return bool(prefs.load().get("minimize_to_tray", False))
+
+
+def is_plan_approval(command: str) -> bool:
+    """Kullanıcının sunulan planı onaylayıp uygulamak istediğini algılar."""
+    ans = is_yes(command)
+    if ans is True:
+        return True
+    if ans is False:
+        return False
+    words = normalize(command).split()
+    if not words or len(words) > 5:
+        return False
+    word_set = set(words)
+    if word_set & _PLAN_REJECT_WORDS:
+        return False
+    return bool(word_set & _PLAN_APPROVE_WORDS)
+
+
+def _is_mutating_call(tool: Tool, args: dict[str, Any]) -> bool:
+    if tool.name == "clipboard":
+        return bool(args.get("text"))
+    if tool.name == "skill_hatirlatici_kur":
+        return (str(args.get("action") or "set")).strip().lower() != "list"
+    if tool.name == "skill_gunluk_not":
+        return (str(args.get("action") or "")).strip().lower() not in ("read", "list_days")
+    if tool.name == "skill_indirilenler_duzenle":
+        return not bool(args.get("dry_run"))
+    return bool(tool.mutating or tool.uses_input or tool.risks)
 
 
 def saved_mode() -> str:
@@ -82,9 +120,13 @@ class Zyros:
         self.mode = saved_mode()
         self.skills: SkillManager | None = None
         self._stopped = threading.Event()
+        self._task_cancel = threading.Event()
+        self._plan_pending = False
+        self._plan_approved = False
         self._hotkey = None
         self.input_lock = InputLock(self._on_lock_change)
         self.registry.on_input = self.input_lock.acquire
+        self.registry.policy_check = self._policy_check
 
     # --- başlatma --------------------------------------------------------
 
@@ -111,13 +153,24 @@ class Zyros:
         choice = saved_brain()
         try:
             self.brain = build_brain(self.registry, self.memory, self.confirm, choice)
-        except RuntimeError as exc:
-            if choice == "local":
-                raise
-            self.ui("log", {"text": f"{exc} Yerel modele geçiyorum."})
-            self.brain = build_brain(self.registry, self.memory, self.confirm, "local")
-            choice = "local"
+        except Exception as exc:
+            if choice != "local":
+                self.ui("log", {"text": f"{exc} Yerel modele geçiyorum."})
+                try:
+                    self.brain = build_brain(self.registry, self.memory, self.confirm, "local")
+                    choice = "local"
+                except Exception as local_exc:
+                    self.brain = UnconfiguredBrain(self.registry, self.memory.prompt_block, self.confirm, str(local_exc))
+                    self.ui("log", {"text": f"Model başlatılamadı ({local_exc}). Ayarlar'dan Gemini anahtarı gir veya yerel .gguf modeli seç."})
+            else:
+                self.brain = UnconfiguredBrain(self.registry, self.memory.prompt_block, self.confirm, str(exc))
+                self.ui("log", {"text": f"Yerel model başlatılamadı ({exc}). Ayarlar'dan Gemini anahtarı gir veya yerel .gguf modeli seç."})
         self.brain_choice = choice
+        seed = getattr(self.brain, "seed_history", None)
+        if seed:
+            seed(self.memory.recent_log(12))
+        if choice == "local" and not isinstance(self.brain, UnconfiguredBrain) and getattr(self.brain, "mmproj", None) is None:
+            self.ui("log", {"text": "Bu yerel modelde görüntü projektörü (mmproj) yok; ekran okuma OCR/UIA ile çalışacak."})
         self.ui("brain", {"label": self.brain.label, "kind": choice})
         self._boot_step(72, "beyin hazır", self.brain.label, ceil=76)
         if self.voice_enabled:
@@ -125,26 +178,47 @@ class Zyros:
             self._boot_step(76, "ses motoru yükleniyor", "Türkçe ses sentezi hazırlanıyor", ceil=82)
             from zyros.voice.listener import Listener
             from zyros.voice.speech import Speaker
-            self.speaker = Speaker()
-            self.ui("tts_label", {"label": self.speaker.label})
+            try:
+                self.speaker = Speaker()
+                self.ui("tts_label", {"label": self.speaker.label})
+            except Exception as exc:
+                self.speaker = None
+                log.warning("Ses motoru yüklenemedi: %s", exc)
+                self.ui("tts_label", {"label": "Ses yok"})
+                self.ui("log", {"text": f"Ses motoru yüklenemedi ({exc}); yazılı modda devam ediliyor."})
             self._boot_step(84, "konuşma tanıma yükleniyor", "Whisper ses tanıma modeli hazırlanıyor", ceil=94)
-            self.listener = Listener(self.on_heard, lambda v: self.ui("mic", {"level": v}),
-                                     lambda: self.mic_paused or self.speaker.speaking.is_set(),
-                                     on_event=lambda payload: self.ui("dictation", payload))
-            self.ui("asr_label", {"label": self.listener.recognizer.label})
-            self.listener.start()
+            try:
+                self.listener = Listener(
+                    self.on_heard,
+                    lambda v: self.ui("mic", {"level": v}),
+                    lambda: self.mic_paused or bool(self.speaker and self.speaker.speaking.is_set()),
+                    on_event=lambda payload: self.ui("dictation", payload),
+                )
+                self.ui("asr_label", {"label": self.listener.recognizer.label})
+                self.listener.start()
+            except Exception as exc:
+                self.listener = None
+                log.warning("Konuşma tanıma yüklenemedi: %s", exc)
+                self.ui("asr_label", {"label": "ASR yok"})
+                self.ui("log", {"text": f"Konuşma tanıma yüklenemedi ({exc}); yazılı giriş aktif."})
             self._bind_hotkey()
-            self._boot_step(95, "ses sistemleri hazır", self.listener.recognizer.label, ceil=98)
+            self._boot_step(95, "ses sistemleri hazır", self.listener.recognizer.label if self.listener else "Yazılı mod", ceil=98)
+        os.environ["ZYROS_REMINDER_DAEMON"] = "1"
         threading.Thread(target=self._idle_ticker, name="ticker", daemon=True).start()
         threading.Thread(target=self._telemetry_loop, name="telemetry", daemon=True).start()
+        threading.Thread(target=self._reminder_loop, name="reminders", daemon=True).start()
         self._boot_step(98, "arayüz hazırlanıyor", "Geçmiş ve telemetri bağlanıyor")
         self.ui("setup", {"voice": self.voice_enabled, "hotkey": settings.hotkey, "mode": self.mode})
         self.ui("mode", {"mode": self.mode})
         self.ui("tts_state", {"muted": self.tts_muted})
         self.ui("history", {"messages": self.recent_messages(24)})
-        self.state("idle", f"Hazır. '{settings.name}' diye seslen veya {settings.hotkey} kısayolunu kullan.")
-        self._boot_step(100, "zyros hazır", self.brain.label)
-        self.say(f"{settings.name} görev başında. Merhaba efendim.")
+        if isinstance(self.brain, UnconfiguredBrain):
+            self.state("idle", "Model yapılandırılmadı. Ayarlar'dan Gemini veya yerel model seçin.")
+            self._boot_step(100, "zyros hazır", "Ayarlar gerekli")
+        else:
+            self.state("idle", f"Hazır. '{settings.name}' diye seslen veya {settings.hotkey} kısayolunu kullan.")
+            self._boot_step(100, "zyros hazır", self.brain.label)
+            self.say(f"{settings.name} görev başında. Merhaba efendim.")
 
     def _bind_hotkey(self) -> None:
         try:
@@ -178,6 +252,87 @@ class Zyros:
             if self._stopped.wait(TELEMETRY_SECONDS):
                 break
 
+    @staticmethod
+    def _spawn_immediate_toast(message: str) -> None:
+        try:
+            q = "'" + message.replace("'", "''") + "'"
+            script = (
+                "[console]::beep(880, 220); Start-Sleep -Milliseconds 120; [console]::beep(1175, 280); "
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "Add-Type -AssemblyName System.Drawing; "
+                "$n = New-Object System.Windows.Forms.NotifyIcon; "
+                "$n.Icon = [System.Drawing.SystemIcons]::Information; "
+                "$n.Visible = $true; "
+                f"$n.ShowBalloonTip(8000, 'Zyros Hatırlatıcı', {q}, [System.Windows.Forms.ToolTipIcon]::Info); "
+                "Start-Sleep -Seconds 9; $n.Dispose()"
+            )
+            no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            detached = getattr(subprocess, "DETACHED_PROCESS", 0)
+            subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                creationflags=no_win | detached,
+            )
+        except Exception:
+            log.debug("Hatırlatıcı bildirimi açılamadı", exc_info=True)
+
+    def _check_due_reminders(self, now: float | None = None, notify_toast: bool = True) -> list[dict[str, Any]]:
+        path = settings.data_dir / "reminders.json"
+        if not path.is_file():
+            return []
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(raw, list):
+            return []
+        ts = time.time() if now is None else float(now)
+        due: list[dict[str, Any]] = []
+        future: list[dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            try:
+                due_ts = float(item.get("due_ts", 0))
+            except (TypeError, ValueError):
+                continue
+            if due_ts <= ts:
+                if ts - due_ts <= 86400:
+                    due.append(item)
+            else:
+                future.append(item)
+        if due or len(future) != len(raw):
+            try:
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(future[-50:], ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp, path)
+            except OSError:
+                log.debug("Hatırlatıcı dosyası güncellenemedi", exc_info=True)
+        for item in due:
+            msg = str(item.get("message") or "Hatırlatma").strip()
+            self.ui("log", {"text": f"⏰ Hatırlatıcı: {msg}"})
+            self.memory.log("zyros", f"Hatırlatıcı: {msg}")
+            if notify_toast:
+                self._spawn_immediate_toast(msg)
+            spk = getattr(self, "speaker", None)
+            if spk and not getattr(self, "tts_muted", False) and not spk.speaking.is_set():
+                try:
+                    self.state("speaking")
+                    spk.say(f"Hatırlatma: {msg}", on_level=lambda v: self.ui("voice", {"level": v}))
+                finally:
+                    if not self.busy.locked():
+                        self.state("idle")
+        return due
+
+    def _reminder_loop(self) -> None:
+        while not self._stopped.wait(REMINDER_POLL_SECONDS):
+            try:
+                self._check_due_reminders()
+            except Exception:
+                log.debug("Hatırlatıcı döngüsü hatası", exc_info=True)
+
     def set_mic_paused(self, paused: bool) -> None:
         self.mic_paused = bool(paused)
         self.ui("mic_state", {"paused": self.mic_paused})
@@ -202,12 +357,20 @@ class Zyros:
     def skills_list(self) -> list[dict[str, Any]]:
         return self.skills.list_skills() if self.skills else []
 
+    def skills_disabled(self) -> list[dict[str, Any]]:
+        return self.skills.disabled_builtins() if self.skills else []
+
     def skill_code(self, name: str) -> str:
         return self.skills.show_skill(name) if self.skills else ""
 
     def skill_delete(self, name: str) -> list[dict[str, Any]]:
         if self.skills:
             self.skills.delete_skill(name)
+        return self.skills_list()
+
+    def skill_enable(self, name: str) -> list[dict[str, Any]]:
+        if self.skills:
+            self.skills.enable_skill(name)
         return self.skills_list()
 
     def recent_messages(self, limit: int = 24) -> list[dict[str, Any]]:
@@ -275,6 +438,28 @@ class Zyros:
         self.ui("queue", {"items": snapshot})
         return snapshot
 
+    def cancel_task(self, clear_queue: bool = False) -> bool:
+        """Çalışan görevi, aktif LLM akışını ve konuşmayı iptal eder."""
+        spk = getattr(self, "speaker", None)
+        was_active = self.busy.locked() or bool(spk and spk.speaking.is_set())
+        ev = getattr(self, "_task_cancel", None)
+        if ev is not None:
+            ev.set()
+        if spk:
+            spk.stop()
+        if getattr(self, "_confirm_pending", False):
+            self.answer_confirmation(False)
+        cancel_fn = getattr(self.brain, "cancel", None)
+        if cancel_fn:
+            cancel_fn()
+        if getattr(self, "input_lock", None):
+            self.input_lock.release()
+        if clear_queue:
+            self.cancel_queued(-1)
+        if was_active:
+            self.ui("log", {"text": "Aktif görev iptal edildi."})
+        return was_active
+
     def submit(self, command: str) -> None:
         """Sesli veya yazılı komutu arka planda çalıştırır; görev sürerken gelirse sıraya alır."""
         command = command.strip()
@@ -282,8 +467,7 @@ class Zyros:
             return
         norm = normalize(command)
         if norm in STOP_WORDS:
-            if self.speaker:
-                self.speaker.stop()
+            self.cancel_task(clear_queue=False)
             return
         with self._queue_lock:
             if self.busy.acquire(blocking=False):
@@ -306,13 +490,28 @@ class Zyros:
     def set_mode(self, mode: str) -> str:
         if mode in MODES:
             self.mode = mode
+            self._plan_pending = False
+            self._plan_approved = False
             prefs.save(mode=mode)
             self.ui("mode", {"mode": mode})
         return getattr(self, "mode", "approval")
 
+    def _policy_check(self, tool: Tool, args: dict[str, Any]) -> str | None:
+        if getattr(self, "mode", "approval") != "plan" or getattr(self, "_plan_approved", False):
+            return None
+        if _is_mutating_call(tool, args):
+            self._plan_pending = True
+            return (
+                f"PLAN_MODU_ENGELI: 'Önce Planla' modu etkin. '{tool.name}' aracı kullanıcı planı "
+                "onaylamadan çalıştırılamaz. Önce yapacağın adımları kullanıcıya sun ve onay iste."
+            )
+        return None
+
     def _apply_mode(self, command: str) -> str:
         mode = getattr(self, "mode", "approval")
         if mode == "plan":
+            if getattr(self, "_plan_approved", False):
+                return "[MOD: PLAN ONAYLANDI — Kullanıcının onayladığı planı şimdi uygula.]\n" + command
             return ("[MOD: ÖNCE PLANLA — Önce yapacağın adımları kullanıcıya kısaca sun; "
                     "kullanıcı açıkça onay/devam vermeden sistem değiştiren araçları çalıştırma.]\n" + command)
         if mode == "live":
@@ -325,6 +524,8 @@ class Zyros:
         try:
             while current is not None and not (stopped and stopped.is_set()):
                 if self.is_reset(current):
+                    self._plan_pending = False
+                    self._plan_approved = False
                     if self.brain:
                         self.brain.reset()
                     self.say("Yeni bir sayfa açtım.")
@@ -356,6 +557,14 @@ class Zyros:
 
     def _execute_one(self, command: str) -> None:
         speech_stream = None
+        cancel_ev = getattr(self, "_task_cancel", None)
+        if cancel_ev is not None:
+            cancel_ev.clear()
+        if getattr(self, "mode", "approval") == "plan" and getattr(self, "_plan_pending", False) and is_plan_approval(command):
+            self._plan_approved = True
+            self._plan_pending = False
+        else:
+            self._plan_approved = False
         try:
             self.memory.log("user", command)
             self.ui("user", {"text": command})
@@ -366,6 +575,8 @@ class Zyros:
 
             def on_stream_sentence(sent: str) -> None:
                 nonlocal speaking_started
+                if cancel_ev is not None and cancel_ev.is_set():
+                    return
                 if not speaking_started:
                     speaking_started = True
                     self.state("speaking")
@@ -374,6 +585,8 @@ class Zyros:
             def task_emit(event: str, data: dict[str, Any]) -> None:
                 nonlocal speech_stream
                 if event == "reply_delta":
+                    if cancel_ev is not None and cancel_ev.is_set():
+                        return
                     piece = data.get("text") or ""
                     if not piece:
                         return
@@ -393,6 +606,20 @@ class Zyros:
             self.ui("latency", {"ms": round((time.monotonic() - t0) * 1000)})
             self.input_lock.release()
 
+            cancelled = (cancel_ev is not None and cancel_ev.is_set()) or reply == TASK_CANCELLED_REPLY
+            if cancelled:
+                if self.speaker:
+                    self.speaker.stop()
+                if speech_stream is not None:
+                    speech_stream.finish()
+                self.ui("reply", {"text": TASK_CANCELLED_REPLY})
+                self.memory.log("zyros", TASK_CANCELLED_REPLY)
+                self.state("idle")
+                return
+
+            if getattr(self, "mode", "approval") == "plan" and not getattr(self, "_plan_approved", False):
+                self._plan_pending = True
+
             if speech_stream is not None:
                 spoke_any = speech_stream.finish()
                 if spoke_any:
@@ -410,6 +637,7 @@ class Zyros:
             log.exception("Görev hatası")
             self.say(f"Bir sorun çıktı: {type(exc).__name__}.")
         finally:
+            self._plan_approved = False
             self.input_lock.release()
 
     # --- ekranı görme -----------------------------------------------------------
@@ -451,7 +679,7 @@ class Zyros:
                     "clicks": {"type": "integer"}, "button": {"type": "string"}}, ["target"]),
             lambda target, area="window", clicks=1, button="left": vision.click_element(
                 see, target, area, clicks, button),
-            scan_args=True, dynamic_risks=system_tools._active_window_risk, uses_input=True))
+            scan_args=True, dynamic_risks=system_tools._active_window_risk, uses_input=True, mutating=True))
         self.registry.add(Tool(
             "type_into",
             "Ekrandaki bir arama/metin kutusunu bulur, tıklar, temizler, metni yazar ve submit=true ise Enter'a basar. "
@@ -460,7 +688,7 @@ class Zyros:
                     "submit": {"type": "boolean"}, "clear": {"type": "boolean"}, "area": area}, ["target", "text"]),
             lambda target, text, submit=False, clear=True, area="window": vision.type_into(
                 see, target, text, submit, clear, area),
-            scan_args=True, dynamic_risks=system_tools._active_window_risk, uses_input=True))
+            scan_args=True, dynamic_risks=system_tools._active_window_risk, uses_input=True, mutating=True))
 
     # --- girdi kilidi ----------------------------------------------------------
 
@@ -493,7 +721,7 @@ class Zyros:
             if model:
                 prefs.save(local_model=str(model))
             model_changed = choice == "local" and model is not None and model.resolve() != old_model.resolve()
-            if choice == self.brain_choice and not model_changed:  # anahtar her çağrıda okunur
+            if choice == self.brain_choice and not model_changed and not isinstance(self.brain, UnconfiguredBrain):  # anahtar her çağrıda okunur
                 save_brain(choice)
                 return f"Kaydedildi. Beyin: {self.brain.label}"
             return self._swap_brain(choice, old_model, restore_model=model is not None)
@@ -520,6 +748,9 @@ class Zyros:
             raise
         if not closed_first:
             self._close(old)
+        seed = getattr(new, "seed_history", None)
+        if seed:
+            seed(self.memory.recent_log(12))
         self.brain, self.brain_choice = new, choice
         save_brain(choice)
         self.ui("brain", {"label": new.label, "kind": choice})
@@ -606,12 +837,30 @@ class Zyros:
             notes.append(f"Mikrofon: {mic_norm or 'Varsayılan'}")
         return " · ".join(notes)
 
+    def system_prefs(self) -> dict[str, bool]:
+        from zyros import tray
+        return {
+            "minimize_to_tray": saved_minimize_to_tray(),
+            "autostart": tray.is_autostart_enabled(),
+        }
+
+    def set_system_prefs(self, minimize_to_tray: bool, autostart: bool) -> str:
+        from zyros import tray
+        prefs.save(minimize_to_tray=bool(minimize_to_tray))
+        auto_ok = tray.set_autostart(bool(autostart))
+        parts = [
+            "Tepsiye küçültme: " + ("Açık" if minimize_to_tray else "Kapalı"),
+            "Otomatik başlatma: " + ("Açık" if auto_ok else "Kapalı"),
+        ]
+        return " · ".join(parts)
+
     def brain_info(self) -> dict[str, Any]:
         from zyros.brain.gemini import has_key
         from zyros.brain.local import current_model, find_models
         return {"choice": self.brain_choice, "gemini_key": has_key(),
                 "local_model": str(current_model()), "models": find_models(),
-                "tts": self.tts_info(), "asr": self.asr_info()}
+                "tts": self.tts_info(), "asr": self.asr_info(),
+                "system": self.system_prefs()}
 
     # --- onay --------------------------------------------------------------
 
@@ -643,16 +892,16 @@ class Zyros:
             if stopped.is_set():
                 return
             stopped.set()
-        q_lock = getattr(self, "_queue_lock", None)
-        if q_lock is not None:
-            with q_lock:
-                self._queue.clear()
-        if getattr(self, "input_lock", None):
-            self.input_lock.release()
-        if getattr(self, "_confirm_pending", False):
-            self._confirm_pending = False
-            self._confirm_result = False
-            self._confirm_event.set()
+        self.cancel_task(clear_queue=True)
+        if getattr(self, "listener", None):
+            self.listener.stop()
+        spk = getattr(self, "speaker", None)
+        if spk:
+            close_spk = getattr(spk, "close", None)
+            if close_spk:
+                close_spk()
+            else:
+                spk.stop()
         hotkey = getattr(self, "_hotkey", None)
         if hotkey is not None:
             try:
@@ -661,10 +910,6 @@ class Zyros:
             except Exception:
                 pass
             self._hotkey = None
-        if getattr(self, "listener", None):
-            self.listener.stop()
-        if getattr(self, "speaker", None):
-            self.speaker.stop()
         self._close(getattr(self, "brain", None))
         mem = getattr(self, "memory", None)
         if mem is not None:

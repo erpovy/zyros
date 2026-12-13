@@ -20,5 +20,6 @@
     "required": ["action"]
   },
   "risks": [],
+  "mutating": true,
   "version": 1
 }

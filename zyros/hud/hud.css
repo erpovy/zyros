@@ -317,6 +317,11 @@ body[data-state="booting"] { --core: var(--outline); }
   display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: var(--r-full);
   background: rgba(200, 155, 60, .14); border: 1px solid rgba(232, 197, 110, .42); color: var(--primary);
 }
+.pill-cancel {
+  border: 0; background: transparent; color: var(--error); cursor: pointer;
+  padding: 0 2px; font-size: 11px; font-weight: 600;
+}
+.pill-cancel:hover { text-decoration: underline; }
 .pulse-dot { width: 7px; height: 7px; border-radius: var(--r-full); background: var(--primary); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 
@@ -787,6 +792,8 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
   background: rgba(19, 18, 16, .78); border: 1px solid var(--outline-variant); border-radius: var(--r);
 }
+.list-card.disabled-skill { opacity: .72; border-style: dashed; }
+.skill-section-head { margin-top: 6px; padding: 2px 4px; }
 .list-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .list-text { font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
 .skill-code {
@@ -821,6 +828,23 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .opt:has(input:checked) { border-color: var(--primary); background: rgba(232, 197, 110, .09); }
 .opt input { margin-top: 3px; accent-color: var(--primary); }
 .opt small { display: block; }
+.opt-compact { padding: 10px 12px; gap: var(--g-sm); }
+.link-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.ext-link {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 10px; border-radius: var(--r-sm); cursor: pointer;
+  background: rgba(232, 197, 110, .08); border: 1px solid rgba(232, 197, 110, .35);
+  color: var(--primary); font-size: 12px; font-weight: 500;
+  transition: background var(--t-state), border-color var(--t-state);
+}
+.ext-link:hover { background: rgba(232, 197, 110, .18); border-color: var(--primary); }
+.help-box {
+  padding: 9px 12px; border-radius: var(--r-sm);
+  background: var(--surface-lowest); border: 1px solid var(--outline-variant);
+}
+.help-box summary { cursor: pointer; color: var(--primary); list-style: none; }
+.help-box summary::-webkit-details-marker { display: none; }
+.help-steps { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .info-note {
   padding: 8px 10px; border-radius: var(--r-sm); font-size: 12.5px;
   background: rgba(200, 155, 60, .14); border: 1px solid var(--primary-container);

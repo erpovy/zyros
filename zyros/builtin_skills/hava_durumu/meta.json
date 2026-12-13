@@ -11,5 +11,6 @@
     "required": ["city"]
   },
   "risks": [],
+  "mutating": false,
   "version": 1
 }

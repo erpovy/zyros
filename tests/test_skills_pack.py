@@ -77,6 +77,16 @@ def test_builtin_disable_show_and_user_override(tmp_path):
     mgr2 = SkillManager(tmp_path, reg2, safety.deny_all, builtin_root=BUILTIN_SKILLS_DIR)
     assert mgr2.load_all() == 13
     assert reg2.get("skill_hava_durumu") is None
+    assert [d["tool"] for d in mgr2.disabled_builtins()] == ["skill_hava_durumu"]
+
+    # Geri açma (enable_skill) devre dışı yerleşiği tekrar kaydetmeli
+    assert "yeniden etkinleştirildi" in mgr2.enable_skill("skill_hava_durumu")
+    assert reg2.get("skill_hava_durumu") is not None
+    assert mgr2.disabled_builtins() == []
+
+    # Yeniden devre dışı bırakıp kullanıcı override testi
+    mgr2.delete_skill("skill_hava_durumu")
+    assert reg2.get("skill_hava_durumu") is None
 
     # Kullanıcı aynı adla yeni yetenek oluşturunca tekrar etkinleşip override etmeli
     out = mgr2.create_skill("hava_durumu", "özel", "def run(city='Ankara'):\n    return city\n")
@@ -170,6 +180,22 @@ def test_gunluk_not_crud_and_hatirlatici_validation(tmp_path, monkeypatch):
     assert ok and out == "Aktif hatırlatıcı yok."
     ok, out = run_skill_file(rem_py, {"action": "set", "message": "Test", "seconds": 0})
     assert ok and out.startswith("HATA:")
+
+    monkeypatch.setenv("ZYROS_REMINDER_DAEMON", "1")
+    ok, out1 = run_skill_file(rem_py, {"action": "set", "message": "Kahve al", "minutes": 5})
+    assert ok and "#1" in out1
+    ok, out2 = run_skill_file(rem_py, {"action": "set", "message": "Toplantı", "minutes": 10})
+    assert ok and "#2" in out2
+    ok, lst = run_skill_file(rem_py, {"action": "list"})
+    assert ok and "#1" in lst and "#2" in lst
+    ok, can = run_skill_file(rem_py, {"action": "cancel", "id": 1})
+    assert ok and "iptal edildi" in can and "#1" in can
+    ok, lst2 = run_skill_file(rem_py, {"action": "list"})
+    assert ok and "#1" not in lst2 and "#2" in lst2
+    ok, clr = run_skill_file(rem_py, {"action": "clear"})
+    assert ok and "temizlendi" in clr
+    ok, lst3 = run_skill_file(rem_py, {"action": "list"})
+    assert ok and lst3 == "Aktif hatırlatıcı yok."
 
 
 def test_sistem_saglik_and_git_ozet():

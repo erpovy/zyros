@@ -20,5 +20,6 @@
     "required": ["layout", "title"]
   },
   "risks": [],
+  "mutating": true,
   "version": 1
 }

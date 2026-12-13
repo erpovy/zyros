@@ -236,6 +236,7 @@
               <div id="thinking-bar" class="thinking-pill" hidden>
                 <span class="pulse-dot" aria-hidden="true"></span>
                 <span id="thinking-text" class="mono-sm">Düşünüyorum…</span>
+                <button id="cancel-task" type="button" class="pill-cancel" title="Aktif görevi iptal et">İptal</button>
               </div>
             </div>
             <button id="reset" type="button" class="text-btn" title="Yeni konuşma (Ctrl+L)">Yeni konuşma</button>
@@ -410,12 +411,19 @@
           <button type="button" id="pick-model" class="btn-secondary"><span class="label-lg">Dosya seç…</span></button>
         </div>
         <p class="body-md muted">Araç çağırmayı destekleyen modeller (Gemma 4, Qwen 3/2.5, Llama 3.x, Phi-4) en iyi sonucu verir. GPU belleğine sığmayan kısım RAM'de çalışır.</p>
+        <div class="link-row">
+          <button type="button" class="ext-link" data-url="https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF">Gemma 4 E4B (GGUF + mmproj) İndir ↗</button>
+          <button type="button" class="ext-link" data-url="https://github.com/ggml-org/llama.cpp/releases">llama-server (llama.cpp) İndir ↗</button>
+        </div>
       </div>
       <div id="gemini-fields">
         <label for="gemini-key" class="label-sm muted">Gemini API anahtarı</label>
         <input id="gemini-key" class="input" type="password" spellcheck="false" placeholder="Yeni anahtar yapıştır">
         <p id="key-hint" class="body-md muted"></p>
         <p class="body-md muted">Anahtar Windows Kimlik Bilgisi Yöneticisi'nde saklanır (.env'e yazılmaz).</p>
+        <div class="link-row">
+          <button type="button" class="ext-link" data-url="https://aistudio.google.com/apikey">Ücretsiz Gemini API Anahtarı Al (Google AI Studio) ↗</button>
+        </div>
       </div>
       <div id="tts-fields" class="tts-fields">
         <label for="tts-engine" class="label-sm muted">Ses motoru (TTS)</label>
@@ -426,6 +434,10 @@
         <label for="tts-voice" class="label-sm muted">Piper Türkçe sesi</label>
         <select id="tts-voice" class="input"></select>
         <p id="tts-hint" class="body-md muted"></p>
+        <div class="link-row">
+          <button type="button" class="ext-link" data-url="https://huggingface.co/rhasspy/piper-voices/tree/main/tr/tr_TR">Piper Türkçe Sesleri İndir (.onnx + .json) ↗</button>
+          <button type="button" class="ext-link" data-url="https://huggingface.co/Zyphra/ZONOS3-Mini">ZONOS3-Mini (Hugging Face) ↗</button>
+        </div>
       </div>
       <div id="asr-fields" class="tts-fields">
         <label for="asr-model" class="label-sm muted">Ses tanıma modeli (Whisper)</label>
@@ -433,7 +445,30 @@
         <label for="mic-device" class="label-sm muted">Mikrofon cihazı</label>
         <select id="mic-device" class="input"></select>
         <p id="asr-hint" class="body-md muted"></p>
+        <div class="link-row">
+          <button type="button" class="ext-link" data-url="https://huggingface.co/Systran/faster-whisper-small">Whisper Small (~500 MB) ↗</button>
+          <button type="button" class="ext-link" data-url="https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2">Whisper Large-v3-Turbo (Yüksek Doğruluk) ↗</button>
+        </div>
       </div>
+      <div id="system-fields" class="tts-fields">
+        <span class="label-sm muted">Sistem ve başlangıç</span>
+        <label class="opt opt-compact">
+          <input type="checkbox" id="pref-tray">
+          <span><span class="label-lg">Sistem tepsisine küçült</span><small class="body-md muted">Pencere kapatıldığında Zyros arka planda dinlemeye devam eder.</small></span>
+        </label>
+        <label class="opt opt-compact">
+          <input type="checkbox" id="pref-autostart">
+          <span><span class="label-lg">Windows açılışında başlat</span><small class="body-md muted">Oturum açıldığında Zyros'u otomatik çalıştırır.</small></span>
+        </label>
+      </div>
+      <details class="help-box">
+        <summary class="label-sm">Model indirip nereye koyacağım?</summary>
+        <ol class="body-md muted help-steps">
+          <li><strong>İndirmesiz en kolay yol:</strong> Yukarıdan <strong>Gemini</strong> seç → Google AI Studio bağlantısından ücretsiz API anahtarı al → yapıştır.</li>
+          <li><strong>Yerel yapay zekâ için:</strong> <code>gemma-4-E4B</code> <code>.gguf</code> (görsel algılama için aynı klasöre <code>mmproj*.gguf</code>) ve <code>llama-server.exe</code> indir → <strong>Dosya seç…</strong> ile <code>.gguf</code> dosyasını göster.</li>
+          <li><strong>Ses için:</strong> Piper <code>.onnx</code> ve <code>.onnx.json</code> dosyasını birlikte <code>ZYROS_TTS_DIR</code> klasörüne, Whisper dosyalarını (<code>model.bin</code> vb.) <code>ZYROS_ASR_DIR</code> klasörüne koy.</li>
+        </ol>
+      </details>
       <p id="settings-status" class="body-md primary" role="status" aria-live="polite"></p>
       <div class="row end">
         <button type="button" id="settings-cancel" class="btn-secondary"><span class="label-lg">Kapat</span></button>

@@ -27,5 +27,6 @@
     "required": ["query"]
   },
   "risks": [],
+  "mutating": false,
   "version": 1
 }

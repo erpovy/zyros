@@ -16,5 +16,6 @@
     "required": []
   },
   "risks": [],
+  "mutating": true,
   "version": 1
 }

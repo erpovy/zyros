@@ -73,7 +73,46 @@ def zonos_server_alive() -> bool:
 
 
 def zonos_available() -> bool:
-    return zonos_server_alive() or (settings.zonos_cli.is_file() and settings.zonos_model.is_file())
+    return zonos_server_alive() or (
+        (settings.zonos_server.is_file() or settings.zonos_cli.is_file()) and settings.zonos_model.is_file()
+    )
+
+
+def start_zonos_server(timeout: float = 20.0) -> subprocess.Popen | None:
+    """Kuruluysa yerel ZONOS3-Mini HTTP sunucusunu arka planda başlatır."""
+    if zonos_server_alive():
+        return None
+    if not (settings.zonos_server.is_file() and settings.zonos_model.is_file()):
+        return None
+    port = settings.zonos_url.rstrip("/").rsplit(":", 1)[-1].split("/", 1)[0]
+    if not port.isdigit():
+        port = "1919"
+    cmd = [str(settings.zonos_server), str(settings.zonos_model), "--port", port]
+    log_path = settings.data_dir / "zonos3-server.log"
+    try:
+        with log_path.open("w", encoding="utf-8") as log_file:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                creationflags=NO_WINDOW,
+                cwd=str(settings.zonos_server.parent),
+            )
+    except OSError:
+        log.warning("ZONOS3-Mini sunucusu başlatılamadı.", exc_info=True)
+        return None
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            log.warning("ZONOS3-Mini sunucusu beklenmeden kapandı; ayrıntı: %s", log_path)
+            return None
+        if zonos_server_alive():
+            log.info("ZONOS3-Mini sunucusu hazır (port %s).", port)
+            return proc
+        time.sleep(0.4)
+    proc.terminate()
+    log.warning("ZONOS3-Mini sunucusu zamanında yanıt vermedi; Piper yedeği kullanılacak.")
+    return None
 
 
 def _wav_bytes_to_pcm(raw: bytes) -> tuple[np.ndarray, int]:
@@ -439,11 +478,22 @@ class Speaker:
         self.speaking = threading.Event()
         self._zonos_warned = False
         self._zonos_retry_after = 0.0
+        self._zonos_proc: subprocess.Popen | None = None
+        if self.engine == "zonos3":
+            self._ensure_zonos_server()
+
+    def _ensure_zonos_server(self) -> None:
+        if getattr(self, "engine", "piper") != "zonos3":
+            return
+        proc = getattr(self, "_zonos_proc", None)
+        if proc is not None and proc.poll() is None:
+            return
+        self._zonos_proc = start_zonos_server()
 
     @property
     def label(self) -> str:
         if getattr(self, "engine", "piper") == "zonos3":
-            return "ZONOS3-Mini"
+            return "ZONOS3-Mini" if zonos_available() else "ZONOS3-Mini · Piper yedek"
         vp = getattr(self, "voice_path", settings.tts_voice)
         return f"Piper · {_voice_display_name(vp)}"
 
@@ -454,10 +504,23 @@ class Speaker:
                 self.engine = engine
                 self._zonos_warned = False
                 self._zonos_retry_after = 0.0
+                if engine == "zonos3":
+                    self._ensure_zonos_server()
             if voice_path and voice_path.is_file() and voice_path.resolve() != self.voice_path.resolve():
                 self.voice = PiperVoice.load(str(voice_path), use_cuda=False)
                 self.voice_path = voice_path
             return self.label
+
+    def close(self) -> None:
+        self.stop()
+        proc = getattr(self, "_zonos_proc", None)
+        self._zonos_proc = None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
     def _synthesize_piper(self, text: str) -> tuple[np.ndarray, int]:
         buf = io.BytesIO()

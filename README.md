@@ -4,9 +4,27 @@ Windows bilgisayarını sesle yöneten, görevleri araçlarla gerçekten yapan v
 
 ## Başlatma
 
-- `baslat.bat`: HUD penceresi + mikrofon + ses.
+- `baslat.bat`: HUD penceresi + mikrofon + ses. (Başka bir bilgisayarda `.venv` yoksa veya uyumsuzsa Python 3.10+ ile `.venv` ortamını otomatik oluşturup `requirements.txt` paketlerini kurar.)
 - `.venv\Scripts\python.exe -m zyros --text`: yalnız terminalde yazılı sohbet (test için).
 - `.venv\Scripts\python.exe -m zyros --no-voice`: pencere açılır, mikrofon ve ses kapalı.
+
+### Başka bilgisayarda çalıştırma
+
+1. Hedef bilgisayarda **Python 3.10+** (önerilen 3.11) kurulu olduğundan emin olun.
+2. Proje klasöründe `baslat.bat` dosyasını çalıştırın; `.venv` otomatik oluşturulup bağımlılıklar kurulur. (Eski bilgisayardan kopyalanan `.venv` klasörünü taşımayın.)
+3. `E:\QairaData` modelleri bu bilgisayarda yoksa Zyros yine de açılır; sağ üstteki **Ayarlar** simgesinden **Gemini** API anahtarı girebilir veya o bilgisayardaki yerel `.gguf` model dosyasını seçebilirsiniz.
+
+### Model İndirme Bağlantıları
+
+| Bileşen | Ne işe yarar | İndirme bağlantısı | Not |
+|---|---|---|---|
+| **Gemini API Anahtarı** | İndirmesiz bulut beyin | https://aistudio.google.com/apikey | Ücretsiz anahtarı **Ayarlar → Gemini** alanına yapıştır. |
+| **Gemma 4 E4B (GGUF + mmproj)** | Çevrimdışı yerel beyin | https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF | `Q4_K_M.gguf` + görsel destek için `mmproj*.gguf` birlikte indirilir. |
+| **llama.cpp (`llama-server.exe`)** | Yerel model sunucusu | https://github.com/ggml-org/llama.cpp/releases | Windows CUDA/Vulkan sürümünü indirip `ZYROS_LLAMA_SERVER` ile göster. |
+| **Whisper Small** | Ses tanıma (hızlı) | https://huggingface.co/Systran/faster-whisper-small | Klasör içeriğini (`model.bin` dahil) `ZYROS_ASR_DIR` içine koy. |
+| **Whisper Large-v3-Turbo** | Ses tanıma (yüksek doğruluk) | https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2 | Türkçe doğruluğu en yüksek model. |
+| **Piper Türkçe Sesleri** | Çevrimdışı Türkçe konuşma | https://huggingface.co/rhasspy/piper-voices/tree/main/tr/tr_TR | Seçilen sesin `.onnx` ve `.onnx.json` dosyaları birlikte indirilmelidir. |
+| **ZONOS3-Mini** | Doğal Türkçe TTS (isteğe bağlı) | https://huggingface.co/Zyphra/ZONOS3-Mini | Kurulum için `scripts/setup_zonos3.ps1` kullanılabilir. |
 
 ## Kullanım
 
@@ -14,8 +32,10 @@ Windows bilgisayarını sesle yöneten, görevleri araçlarla gerçekten yapan v
 - Yalnızca **"Zyros"** dersen "Efendim?" der ve sonraki cümleni dinler.
 - Zyros yanıt verdikten sonra 10 saniye boyunca uyandırma kelimesine gerek kalmadan dinlemeye devam eder.
 - **Ctrl+Alt+Z**: konuşmayı keser ve dinlemeye başlar.
-- **"dur" / "sus"** (yazılı/dinlerken), **Ctrl+Alt+Z** veya HUD durdur düğmesi: konuşmayı keser. **"yeni konuşma"**: konuşma geçmişini sıfırlar. (Zyros konuşurken yankıyı önlemek için mikrofon kapatılır; konuşmayı sesin ortasında kesmek için Ctrl+Alt+Z veya HUD düğmesini kullan.)
+- **"dur" / "sus" / "iptal et"** (yazılı/dinlerken), **Ctrl+Alt+Z** veya HUD **İptal/Durdur** düğmesi: hem konuşmayı hem de o an çalışan görevi/model yanıtını iptal eder. **"yeni konuşma"**: konuşma geçmişini sıfırlar. (Zyros konuşurken yankıyı önlemek için mikrofon kapatılır; konuşmayı sesin ortasında kesmek için Ctrl+Alt+Z veya HUD düğmesini kullan.)
 - HUD'daki yazı kutusundan yazarak da komut verebilirsin.
+- **Önce Planla** modu yalnızca istemle değil araç düzeyinde de kilitlidir: sistem/dosya değiştiren araçlar sen planı onaylayana kadar engellenir.
+- **Ayarlar → Sistem ve başlangıç** altından pencere kapatılınca sistem tepsisine küçültme ve Windows açılışında otomatik başlatma açılabilir; ZONOS3-Mini seçiliyse kurulu sunucu (`zonos3-server.exe`) otomatik başlatılır.
 
 ## Ekranı görme
 

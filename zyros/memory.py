@@ -73,9 +73,9 @@ class Memory:
         str_ = {"type": "string"}
         reg.add(Tool("remember", "Kullanıcı hakkında kalıcı bir bilgi/tercih kaydeder (isim, sık kullanılan klasör, alışkanlık). "
                      "Kullanıcı kendinden bahsettiğinde veya bir tercih belirttiğinde kendiliğinden kullan.",
-                     schema({"text": str_}), self.remember))
+                     schema({"text": str_}), self.remember, mutating=True))
         reg.add(Tool("forget", "Numarası verilen kayıtlı bilgiyi siler.", schema({"fact_id": {"type": "integer"}}),
-                     self.forget, risks=frozenset({"delete"})))
+                     self.forget, risks=frozenset({"delete"}), mutating=True))
         reg.add(Tool("recall", "Kayıtlı bilgilerde arama yapar.", schema({"query": str_}),
                      lambda query: [f"[{i}] {t}" for i, t in self.search(query)] or "Eşleşen bilgi yok."))
         reg.add(Tool("conversation_history", "Önceki konuşmalardan son mesajları getirir.",

@@ -717,11 +717,12 @@
     toast("Hafızaya eklendi.");
   });
 
-  function renderSkillsList(items) {
+  function renderSkillsList(items, disabledItems = []) {
     const list = items || [];
+    const disabled = disabledItems || [];
     $("skill-badge").textContent = String(list.length);
     $("skill-list").replaceChildren();
-    if (!list.length) {
+    if (!list.length && !disabled.length) {
       $("skill-list").append(el("li", "step-empty body-md muted", "Henüz öğrenilmiş yetenek yok."));
       return;
     }
@@ -729,13 +730,14 @@
       const li = el("li", "list-card");
       const row = el("div", "list-row");
       const info = el("div", "step-text");
-      info.append(el("span", "label-lg", `${sk.tool} (v${sk.version || 1})`), el("span", "body-md muted", sk.description || ""));
+      const tag = sk.builtin ? "Yerleşik" : "Öğrenilmiş";
+      info.append(el("span", "label-lg", `${sk.tool} (v${sk.version || 1}) · ${tag}`), el("span", "body-md muted", sk.description || ""));
       const btns = el("div", "row");
       const codeBtn = el("button", "text-btn", "Kod");
       codeBtn.type = "button";
       const delBtn = el("button", "icon-btn sm");
       delBtn.type = "button";
-      delBtn.title = "Kaldır";
+      delBtn.title = sk.builtin ? "Devre dışı bırak" : "Kaldır";
       delBtn.append(icon("i-trash", "ic-sm"));
       const codePre = el("pre", "skill-code");
       codePre.hidden = true;
@@ -744,14 +746,39 @@
         codePre.textContent = (await api("skill_code", sk.tool)) || "Kod okunamadı.";
         codePre.hidden = false;
       };
-      delBtn.onclick = async () => renderSkillsList((await api("skill_delete", sk.tool)) || []);
+      delBtn.onclick = async () => {
+        await api("skill_delete", sk.tool);
+        await loadSkills();
+      };
       btns.append(codeBtn, delBtn);
       row.append(info, btns);
       li.append(row, codePre);
       $("skill-list").append(li);
     }
+    if (disabled.length) {
+      $("skill-list").append(el("li", "skill-section-head label-sm muted", `Devre Dışı Yerleşikler (${disabled.length})`));
+      for (const sk of disabled) {
+        const li = el("li", "list-card disabled-skill");
+        const row = el("div", "list-row");
+        const info = el("div", "step-text");
+        info.append(el("span", "label-lg", sk.tool), el("span", "body-md muted", sk.description || ""));
+        const enableBtn = el("button", "text-btn", "Geri Aç");
+        enableBtn.type = "button";
+        enableBtn.onclick = async () => {
+          await api("skill_enable", sk.tool);
+          await loadSkills();
+          toast(`${sk.tool} yeniden etkinleştirildi.`);
+        };
+        row.append(info, enableBtn);
+        li.append(row);
+        $("skill-list").append(li);
+      }
+    }
   }
-  async function loadSkills() { renderSkillsList((await api("skills_list")) || []); }
+  async function loadSkills() {
+    const [active, disabled] = await Promise.all([api("skills_list"), api("skills_disabled")]);
+    renderSkillsList(active || [], disabled || []);
+  }
   $("skill-refresh").onclick = loadSkills;
 
   // --- Onay Kapısı ----------------------------------------------------------
@@ -827,11 +854,11 @@
   $("queue-clear").onclick = () => api("cancel_queued", -1);
 
   function renderActionBtn() {
-    const speaking = state === "speaking";
-    const sendMode = !speaking || !!$("text").value.trim();
+    const active = state === "speaking" || state === "thinking";
+    const sendMode = !active || !!$("text").value.trim();
     $("action-btn").classList.toggle("speaking", !sendMode);
     $("action-icon").setAttribute("href", sendMode ? "#i-send" : "#i-stop");
-    $("stop-icon").setAttribute("href", speaking ? "#i-stop" : "#i-pause");
+    $("stop-icon").setAttribute("href", active ? "#i-stop" : "#i-pause");
   }
 
   // --- Telemetri ------------------------------------------------------------
@@ -1114,8 +1141,8 @@
 
   $("prompt").addEventListener("submit", (e) => {
     e.preventDefault();
-    if (state === "speaking" && !$("text").value.trim()) {
-      api("stop_speaking");
+    if ((state === "speaking" || state === "thinking") && !$("text").value.trim()) {
+      api(state === "thinking" ? "cancel_task" : "stop_speaking");
       return;
     }
     const text = $("text").value;
@@ -1136,9 +1163,11 @@
   };
 
   // --- Eylem Düğmeleri & Kısayollar -----------------------------------------
+  $("cancel-task").onclick = () => api("cancel_task");
   $("hero-orb").onclick = () => { if (state === "speaking") api("stop_speaking"); else api("wake"); };
   $("stop").onclick = () => {
-    if (state === "speaking") api("stop_speaking");
+    if (state === "thinking") api("cancel_task");
+    else if (state === "speaking") api("stop_speaking");
     else if (voiceEnabled) api("set_mic_paused", !micPaused);
   };
   $("yes").onclick = () => api("confirm", true);
@@ -1208,7 +1237,12 @@
   }
   function renderModels(info) {
     $("local-model").replaceChildren();
-    for (const m of info.models || []) addModelOption(m.path, `${m.name} · ${m.size_gb} GB`);
+    for (const m of info.models || []) {
+      const tags = [`${m.size_gb} GB`];
+      if (m.vision) tags.push("Görsel");
+      if (m.vram_warning) tags.push("VRAM aşımı");
+      addModelOption(m.path, `${m.name} · ${tags.join(" · ")}`);
+    }
     if (info.local_model) addModelOption(info.local_model).selected = true;
   }
   let lastTtsInfo = null;
@@ -1287,6 +1321,8 @@
     renderModels(info);
     renderTtsOptions(info.tts);
     renderAsrOptions(info.asr);
+    $("pref-tray").checked = !!info.system?.minimize_to_tray;
+    $("pref-autostart").checked = !!info.system?.autostart;
     $("gemini-key").value = "";
     $("settings-status").textContent = "";
     syncFields();
@@ -1300,6 +1336,15 @@
   };
   $("settings-cancel").onclick = closeSettings;
   $("settings").addEventListener("click", (e) => { if (e.target === $("settings")) closeSettings(); });
+  $("settings").addEventListener("click", (e) => {
+    const btn = e.target.closest(".ext-link[data-url]");
+    if (!btn) return;
+    const url = btn.dataset.url;
+    if (url) {
+      if (window.pywebview?.api?.open_external) api("open_external", url);
+      else window.open(url, "_blank", "noopener");
+    }
+  });
   $("tts-engine").addEventListener("change", () => updateTtsHint());
   $("settings-form").addEventListener("change", syncFields);
   $("settings-form").addEventListener("submit", async (e) => {
@@ -1308,8 +1353,9 @@
     const key = $("gemini-key").value.trim();
     const ttsRes = await api("set_tts", $("tts-engine").value, $("tts-voice").value || "");
     const asrRes = await api("set_asr", $("asr-model").value || "", $("mic-device").value || "");
+    const sysRes = await api("set_system_prefs", $("pref-tray").checked, $("pref-autostart").checked);
     if (!choice) {
-      $("settings-status").textContent = [ttsRes, asrRes].filter(Boolean).join(" · ") || "Lütfen bir beyin seç.";
+      $("settings-status").textContent = [ttsRes, asrRes, sysRes].filter(Boolean).join(" · ") || "Lütfen bir beyin seç.";
       return;
     }
     const model = choice === "local" ? $("local-model").value : "";
@@ -1317,7 +1363,7 @@
     $("settings-status").textContent = choice === "local" ? "Ayarlar kaydediliyor (yerel model yüklenebilir)…" : "Kaydediliyor…";
     try {
       const brainRes = (await api("set_brain", choice, key, model)) || "Arayüz bağlantısı yok.";
-      $("settings-status").textContent = [brainRes, ttsRes, asrRes].filter(Boolean).join(" · ");
+      $("settings-status").textContent = [brainRes, ttsRes, asrRes, sysRes].filter(Boolean).join(" · ");
       $("gemini-key").value = "";
       const info = await api("brain_info");
       if (info) {

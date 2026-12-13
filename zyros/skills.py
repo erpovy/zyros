@@ -141,6 +141,7 @@ class SkillManager:
             risks=frozenset(meta.get("risks", [])),
             scan_args=True,
             uses_input=uses_input_code(skill_path.read_text(encoding="utf-8")),
+            mutating=bool(meta.get("mutating", path is None)),
         ))
 
     # --- araçlar ---------------------------------------------------------
@@ -262,6 +263,43 @@ class SkillManager:
         self.registry.remove(PREFIX + name)
         return msg
 
+    def disabled_builtins(self) -> list[dict[str, Any]]:
+        if not (self.builtin_root and self.builtin_root.is_dir()):
+            return []
+        items: list[dict[str, Any]] = []
+        for name in sorted(self._load_disabled()):
+            if (self.root / name / "meta.json").is_file():
+                continue
+            meta_file = self.builtin_root / name / "meta.json"
+            if not meta_file.is_file():
+                continue
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                items.append({
+                    "tool": PREFIX + name,
+                    "name": name,
+                    "description": meta["description"],
+                    "version": meta.get("version", 1),
+                    "builtin": True,
+                    "disabled": True,
+                })
+            except (OSError, ValueError, KeyError):
+                continue
+        return items
+
+    def enable_skill(self, name: str) -> str:
+        clean = name.removeprefix(PREFIX)
+        if not NAME_RE.match(clean) or not (self.builtin_root and (self.builtin_root / clean / "meta.json").is_file()):
+            return "Böyle bir yerleşik yetenek yok."
+        disabled = self._load_disabled()
+        if clean in disabled:
+            disabled.discard(clean)
+            self._save_disabled(disabled)
+        if not (self.root / clean / "meta.json").is_file():
+            meta = json.loads((self.builtin_root / clean / "meta.json").read_text(encoding="utf-8"))
+            self._register(clean, meta, self.builtin_root / clean / "skill.py")
+        return f"Yerleşik '{PREFIX}{clean}' yeteneği yeniden etkinleştirildi."
+
     def install_package(self, package: str) -> str:
         if not re.match(r"^[A-Za-z0-9_.\-\[\]=<>~!, ]+$", package):
             return "HATA: geçersiz paket adı."
@@ -282,11 +320,12 @@ class SkillManager:
             "Başarılı olunca 'skill_<ad>' adlı araç olarak hemen kullanılabilir.",
             schema({"name": str_, "description": str_, "code": str_, "parameters": obj, "test_args": obj},
                    ["name", "description", "code"]),
-            self.create_skill))
+            self.create_skill,
+            mutating=True))
         self.registry.add(Tool("list_skills", "Yalnızca senin kendi yazdığın (öğrenilmiş) yetenekleri listeler. Boşsa henüz yetenek "
                                "yazmadın demektir; yerleşik araçların (uygulama açma, ekranı görme, dosya, tarayıcı vb.) yine de vardır.", schema({}), self.list_skills))
         self.registry.add(Tool("show_skill", "Bir yeteneğin kaynak kodunu gösterir.", schema({"name": str_}), self.show_skill))
         self.registry.add(Tool("delete_skill", "Bir yeteneği kaldırır (yedeklenir).", schema({"name": str_}),
-                               self.delete_skill, risks=frozenset({"delete"})))
+                               self.delete_skill, risks=frozenset({"delete"}), mutating=True))
         self.registry.add(Tool("install_package", "Yetenekler için pip ile Python paketi kurar. Örn: 'yt-dlp'.",
-                               schema({"package": str_}), self.install_package))
+                               schema({"package": str_}), self.install_package, mutating=True))
