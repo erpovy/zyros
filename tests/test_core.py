@@ -2446,3 +2446,171 @@ def test_local_brain_compact_tools_thinking_flag_and_hallucinations(monkeypatch)
     assert speech._is_hallucination(seg_ok, "İzlediğiniz için teşekkür ederim.") is True
     assert speech._is_hallucination(seg_low, "Teşekkürler.") is True
     assert speech._is_hallucination(seg_ok, "Zyros saat kaç?") is False
+
+
+def test_one_click_llama_model_and_asr_downloads(tmp_path, monkeypatch):
+    import io
+    import json
+    import threading
+    import zipfile
+    from dataclasses import replace
+    from pathlib import Path
+    from zyros import __main__ as zyros_main
+    from zyros import app, downloads, prefs, vault
+    from zyros.brain import local
+    from zyros.voice import speech
+
+    missing = Path("Z:/NoSuchDrive")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+    monkeypatch.setattr(vault, "get", lambda k: "")
+
+    dflt = downloads.settings
+    new_settings = replace(
+        dflt,
+        data_dir=data_dir,
+        skills_dir=tmp_path / "skills",
+        llama_server=missing / "bin" / "llama-server.exe",
+        llama_model=missing / "models" / "gemma.gguf",
+        model_dirs=(missing / "models",),
+        asr_dir=missing / "asr",
+    )
+    monkeypatch.setattr(downloads, "settings", new_settings)
+    monkeypatch.setattr(local, "settings", new_settings)
+    monkeypatch.setattr(local, "MIN_MODEL_BYTES", 1)
+    monkeypatch.setattr(speech, "settings", new_settings)
+    monkeypatch.setattr(app, "settings", new_settings)
+
+    assert downloads.default_llama_server_dir() == data_dir / "bin" / "llama.cpp"
+    assert downloads.default_model_install_dir() == data_dir / "models" / "llm"
+    assert downloads.default_asr_install_dir() == data_dir / "models" / "asr"
+
+    # select_llama_assets NVIDIA CUDA + cudart vs Vulkan seçimi
+    fake_assets = [
+        {"name": "llama-b9999-bin-win-cpu-x64.zip", "browser_download_url": "https://ex/cpu.zip"},
+        {"name": "llama-b9999-bin-win-vulkan-x64.zip", "browser_download_url": "https://ex/vulkan.zip"},
+        {"name": "llama-b9999-bin-win-cuda-12.4-x64.zip", "browser_download_url": "https://ex/cuda.zip"},
+        {"name": "cudart-llama-bin-win-cuda-12.4-x64.zip", "browser_download_url": "https://ex/cudart.zip"},
+    ]
+    assert [a["name"] for a in downloads.select_llama_assets(fake_assets, has_nvidia=True)] == [
+        "llama-b9999-bin-win-cuda-12.4-x64.zip",
+        "cudart-llama-bin-win-cuda-12.4-x64.zip",
+    ]
+    assert [a["name"] for a in downloads.select_llama_assets(fake_assets, has_nvidia=False)] == [
+        "llama-b9999-bin-win-vulkan-x64.zip",
+    ]
+
+    # Zip-slip reddi
+    bad_zip = tmp_path / "evil.zip"
+    with zipfile.ZipFile(bad_zip, "w") as zf:
+        zf.writestr("../escape.txt", "x")
+    with pytest.raises(ValueError, match="Güvensiz"):
+        downloads._safe_extract_zip(bad_zip, tmp_path / "out")
+
+    # Sahte ZIP + GGUF + Whisper ağ akışı
+    def make_zip(entries: dict[str, bytes]) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for k, v in entries.items():
+                zf.writestr(k, v)
+        return buf.getvalue()
+
+    llama_zip = make_zip({"build/bin/llama-server.exe": b"MZexe"})
+    cudart_zip = make_zip({"cudart64_12.dll": b"MZdll"})
+
+    class FakeResp:
+        def __init__(self, payload: bytes = b"", json_data=None, status_code: int = 200):
+            self._payload = payload
+            self._json = json_data
+            self.status_code = status_code
+            self.headers = {"content-length": str(len(payload))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise downloads.httpx.HTTPStatusError("err", request=downloads.httpx.Request("GET", "https://ex"), response=self)
+
+        def json(self):
+            return self._json
+
+        def iter_bytes(self, chunk_size=65536):
+            for i in range(0, len(self._payload), chunk_size):
+                yield self._payload[i:i + chunk_size]
+
+    class FakeClient:
+        def __init__(self, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url):
+            return FakeResp(json_data={"assets": fake_assets})
+
+        def stream(self, method, url, headers=None):
+            if url.endswith("cuda.zip"):
+                return FakeResp(llama_zip)
+            if url.endswith("cudart.zip"):
+                return FakeResp(cudart_zip)
+            if url.endswith(".gguf"):
+                return FakeResp(b"GGUF" + b"\x02" * 64)
+            if url.endswith("model.bin"):
+                return FakeResp(b"CT2BIN" + b"\x03" * 32)
+            if url.endswith(".json"):
+                return FakeResp(json.dumps({"model": "whisper"}).encode("utf-8"))
+            return FakeResp(status_code=404)
+
+    monkeypatch.setattr(downloads.httpx, "Client", FakeClient)
+    monkeypatch.setattr(local, "_gpu_vram_gb", lambda: 8.0)
+
+    exe = downloads.download_llama_server()
+    assert exe.is_file() and exe.name == "llama-server.exe"
+    assert local.current_llama_server() == exe
+
+    gguf = downloads.download_local_model("gemma4_e4b")
+    assert gguf.is_file() and gguf.name == "gemma-4-E4B-it-Q4_K_M.gguf"
+    mmproj = gguf.parent / "mmproj-gemma-4-E4B-it-Q8_0.gguf"
+    assert mmproj.is_file()
+    assert any(m["name"] == "gemma-4-E4B-it-Q4_K_M" and m["vision"] for m in local.find_models())
+
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    with pytest.raises(downloads.DownloadCancelled):
+        downloads.download_local_model("gemma4_12b", cancel_event=cancel_ev)
+
+    asr_dir = downloads.download_asr_model("whisper_small")
+    assert (asr_dir / "model.bin").is_file()
+    assert any("small" in m["name"].lower() for m in speech.find_asr_models())
+
+    # Zyros + HudApi üzerinden uçtan uca çağrılar
+    events: list[tuple[str, dict]] = []
+    z = app.Zyros(lambda ev, d: events.append((ev, d)), voice=False)
+    try:
+        api = zyros_main.HudApi()
+        api._zyros = z
+        info = api.brain_info()
+        assert info["llama_server_ready"] is True
+
+        res_asr = api.download_asr_model("whisper_small")
+        assert res_asr["ok"] is True
+        assert any(ev == "asset_download" and d["scope"] == "asr" and d["state"] == "done" for ev, d in events)
+        assert api.cancel_asset_download() is True
+    finally:
+        z.shutdown()
+
+    hud_dir = Path(__file__).resolve().parent.parent / "zyros" / "hud"
+    html = (hud_dir / "index.html").read_text(encoding="utf-8")
+    hud_js = (hud_dir / "hud.js").read_text(encoding="utf-8")
+    for eid in ("dl-llama-btn", "local-dl-wrap", "local-dl-cancel", "asr-dl-wrap", "asr-dl-cancel"):
+        assert f'id="{eid}"' in html
+    assert "asset_download:" in hud_js
+    assert "download_llama_server" in hud_js and "download_local_model" in hud_js and "download_asr_model" in hud_js

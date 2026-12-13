@@ -319,6 +319,14 @@ def find_asr_models(asr_dir: Path | None = None) -> list[dict[str, str]]:
                     break
     if (base / "model.bin").is_file():
         raw.append(base)
+    if asr_dir is None:
+        portable = settings.data_dir / "models" / "asr"
+        if portable.is_dir():
+            if (portable / "model.bin").is_file():
+                raw.append(portable)
+            for sub in sorted(portable.iterdir()):
+                if sub.is_dir() and (sub / "model.bin").is_file():
+                    raw.append(sub)
     seen: set[str] = set()
     unique: list[Path] = []
     for cand in raw:

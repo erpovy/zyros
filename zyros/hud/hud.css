@@ -847,11 +847,13 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .link-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .dl-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .dl-voice-btn { flex: 1 1 180px; justify-content: center; }
+.dl-asset-btn, .dl-local-btn, .dl-asr-btn { flex: 1 1 160px; justify-content: center; }
 .dl-progress {
   display: flex; flex-direction: column; gap: 5px;
   padding: 8px 10px; border-radius: var(--r-sm);
   background: var(--surface-lowest); border: 1px solid var(--outline-variant);
 }
+.dl-progress .row { justify-content: space-between; }
 .ext-link {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 5px 10px; border-radius: var(--r-sm); cursor: pointer;

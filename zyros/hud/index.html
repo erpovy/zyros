@@ -402,6 +402,27 @@
           <select id="local-model" class="input"></select>
           <button type="button" id="pick-model" class="btn-secondary"><span class="label-lg">Dosya seç…</span></button>
         </div>
+        <div class="dl-row">
+          <button type="button" id="dl-llama-btn" class="btn-secondary dl-asset-btn">
+            <span class="label-lg">⬇ llama-server Otomatik Kur</span>
+          </button>
+          <button type="button" class="btn-secondary dl-local-btn" data-model="gemma4_e4b">
+            <span class="label-lg">⬇ Gemma 4 E4B + Görsel (~5.1 GB)</span>
+          </button>
+          <button type="button" class="btn-secondary dl-local-btn" data-model="gemma4_12b">
+            <span class="label-lg">⬇ Gemma 4 12B (~6.7 GB)</span>
+          </button>
+        </div>
+        <div id="local-dl-wrap" class="dl-progress" hidden>
+          <div class="meter-row">
+            <span id="local-dl-text" class="body-md muted">Hazırlanıyor…</span>
+            <div class="row">
+              <span id="local-dl-pct" class="mono-sm primary">0%</span>
+              <button type="button" id="local-dl-cancel" class="text-btn">İptal</button>
+            </div>
+          </div>
+          <div class="bar"><div id="local-dl-bar" class="bar-fill"></div></div>
+        </div>
         <p class="body-md muted">Araç çağırmayı destekleyen modeller (Gemma 4, Qwen 3/2.5, Llama 3.x, Phi-4) en iyi sonucu verir. GPU belleğine sığmayan kısım RAM'de çalışır.</p>
         <div class="link-row">
           <button type="button" class="ext-link" data-url="https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF">Gemma 4 E4B (GGUF + mmproj) İndir ↗</button>
@@ -449,6 +470,24 @@
       <div id="asr-fields" class="tts-fields">
         <label for="asr-model" class="label-sm muted">Ses tanıma modeli (Whisper)</label>
         <select id="asr-model" class="input"></select>
+        <div class="dl-row">
+          <button type="button" class="btn-secondary dl-asr-btn" data-asr="whisper_small">
+            <span class="label-lg">⬇ Whisper Small (~490 MB)</span>
+          </button>
+          <button type="button" class="btn-secondary dl-asr-btn" data-asr="whisper_turbo">
+            <span class="label-lg">⬇ Whisper Turbo (~1.6 GB)</span>
+          </button>
+        </div>
+        <div id="asr-dl-wrap" class="dl-progress" hidden>
+          <div class="meter-row">
+            <span id="asr-dl-text" class="body-md muted">Hazırlanıyor…</span>
+            <div class="row">
+              <span id="asr-dl-pct" class="mono-sm primary">0%</span>
+              <button type="button" id="asr-dl-cancel" class="text-btn">İptal</button>
+            </div>
+          </div>
+          <div class="bar"><div id="asr-dl-bar" class="bar-fill"></div></div>
+        </div>
         <label for="mic-device" class="label-sm muted">Mikrofon cihazı</label>
         <select id="mic-device" class="input"></select>
         <p id="asr-hint" class="body-md muted"></p>

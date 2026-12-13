@@ -42,17 +42,44 @@ MIN_MODEL_BYTES = 100 * 1024 ** 2   # daha küçük .gguf dosyaları (ör. mmpro
 STOP_TIMEOUT = 15
 
 
+def current_llama_server() -> Path:
+    """Kullanılacak llama-server.exe yolunu döndürür (tercih, varsayılan veya taşınabilir klasör)."""
+    chosen = prefs.load().get("llama_server")
+    if chosen and Path(chosen).is_file():
+        return Path(chosen)
+    if settings.llama_server.is_file():
+        return settings.llama_server
+    portable = None
+    data_dir = getattr(settings, "data_dir", None)
+    if data_dir is not None:
+        portable = data_dir / "bin" / "llama.cpp" / "llama-server.exe"
+    if portable is not None and portable.is_file():
+        return portable
+    return settings.llama_server
+
+
 def current_model() -> Path:
-    """HUD'da seçilen yerel model; seçim yoksa veya dosya kaybolduysa varsayılan."""
+    """HUD'da seçilen yerel model; seçim yoksa veya dosya kaybolduysa ilk bulunan model."""
     chosen = prefs.load().get("local_model")
-    return Path(chosen) if chosen and Path(chosen).is_file() else settings.llama_model
+    if chosen and Path(chosen).is_file():
+        return Path(chosen)
+    if settings.llama_model.is_file():
+        return settings.llama_model
+    found = find_models()
+    if found:
+        return Path(found[0]["path"])
+    return settings.llama_model
 
 
 def find_models() -> list[dict[str, Any]]:
     """Model klasörlerindeki sohbet modellerini (.gguf) listeler."""
     seen: dict[str, dict[str, Any]] = {}
     vram_gb = _gpu_vram_gb()
-    for folder in settings.model_dirs:
+    folders = list(settings.model_dirs)
+    data_dir = getattr(settings, "data_dir", None)
+    if data_dir is not None:
+        folders.append(data_dir / "models" / "llm")
+    for folder in folders:
         if not folder.is_dir():
             continue
         for path in folder.rglob("*.gguf"):
@@ -216,12 +243,13 @@ def start_server(model: Path, mmproj: Path | None = None, api_key: str = "") -> 
             if running:
                 raise RuntimeError(f"{port} portunda başka bir model çalışıyor ({Path(running).stem}); önce onu kapat.")
             raise RuntimeError(f"{port} portunda başka bir sunucu çalışıyor (erişim reddedildi); önce onu kapat.")
-    if not settings.llama_server.exists() or not model.is_file():
-        raise RuntimeError(f"Yerel model bulunamadı: {settings.llama_server} / {model}")
+    exe = current_llama_server()
+    if not exe.exists() or not model.is_file():
+        raise RuntimeError(f"Yerel model bulunamadı: {exe} / {model}")
     kv_type, ctx = choose_kv_and_ctx(model, _gpu_vram_gb())
     threads = _physical_threads()
     # -ngl verilmez: --fit katmanları GPU belleğine sığacak kadar yerleştirir (büyük modeller de açılır).
-    cmd = [str(settings.llama_server), "-m", str(model), "--host", "127.0.0.1", "--port", port,
+    cmd = [str(exe), "-m", str(model), "--host", "127.0.0.1", "--port", port,
            "-c", str(ctx), "-t", str(threads), "--fit", "on", "-np", "1", "-fa", "on",
            "-ctk", kv_type, "-ctv", kv_type,
            "-b", str(settings.llama_batch), "-ub", str(settings.llama_ubatch),
@@ -235,7 +263,7 @@ def start_server(model: Path, mmproj: Path | None = None, api_key: str = "") -> 
              model.name, ctx, kv_type, settings.llama_batch, settings.llama_ubatch, threads)
     with (settings.data_dir / "llama-server.log").open("w", encoding="utf-8") as log_file:
         proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
-                                cwd=str(settings.llama_server.parent))
+                                cwd=str(exe.parent))
     deadline = time.monotonic() + START_TIMEOUT
     while time.monotonic() < deadline:
         if proc.poll() is not None:

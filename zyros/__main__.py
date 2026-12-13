@@ -103,6 +103,24 @@ class HudApi:
             return {"ok": False, "message": "Zyros henüz hazır değil."}
         return self._zyros.download_piper_voice(str(voice_id or "fettah")[:40])
 
+    def download_llama_server(self) -> dict[str, Any]:
+        if not self._zyros:
+            return {"ok": False, "message": "Zyros henüz hazır değil."}
+        return self._zyros.download_llama_server()
+
+    def download_local_model(self, model_id: str = "gemma4_e4b") -> dict[str, Any]:
+        if not self._zyros:
+            return {"ok": False, "message": "Zyros henüz hazır değil."}
+        return self._zyros.download_local_model(str(model_id or "gemma4_e4b")[:40])
+
+    def download_asr_model(self, model_id: str = "whisper_small") -> dict[str, Any]:
+        if not self._zyros:
+            return {"ok": False, "message": "Zyros henüz hazır değil."}
+        return self._zyros.download_asr_model(str(model_id or "whisper_small")[:40])
+
+    def cancel_asset_download(self) -> bool:
+        return self._zyros.cancel_asset_download() if self._zyros else False
+
     def set_asr(self, model_dir: str = "", mic_device: str = "") -> str:
         if not self._zyros:
             return "Zyros henüz hazır değil."

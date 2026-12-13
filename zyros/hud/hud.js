@@ -1149,6 +1149,16 @@
       $("tts-dl-pct").textContent = `${pct}%`;
       $("tts-dl-bar").style.width = `${pct}%`;
     },
+    asset_download: (d) => {
+      const prefix = d.scope === "asr" ? "asr-dl" : "local-dl";
+      const wrap = $(`${prefix}-wrap`);
+      if (!wrap) return;
+      wrap.hidden = false;
+      const pct = Math.max(0, Math.min(100, Number(d.percent || 0)));
+      $(`${prefix}-text`).textContent = d.text || "İndiriliyor…";
+      $(`${prefix}-pct`).textContent = `${pct}%`;
+      $(`${prefix}-bar`).style.width = `${pct}%`;
+    },
     asr_label: (d) => { if (d.label) $("model-asr-name").textContent = d.label; },
     confirm: (d) => showApproval(d.question),
     confirm_done: (d) => { hideApproval(); addSys(d.approved ? "Onaylandı." : "Onaylanmadı."); },
@@ -1341,6 +1351,15 @@
     $("local-model").append(opt);
     return opt;
   }
+  let assetDownloading = false;
+  const LOCAL_DL_LABELS = {
+    gemma4_e4b: "Gemma 4 E4B + Görsel (~5.1 GB)",
+    gemma4_12b: "Gemma 4 12B (~6.7 GB)",
+  };
+  const ASR_DL_LABELS = {
+    whisper_small: "Whisper Small (~490 MB)",
+    whisper_turbo: "Whisper Turbo (~1.6 GB)",
+  };
   function renderModels(info) {
     $("local-model").replaceChildren();
     for (const m of info.models || []) {
@@ -1350,6 +1369,19 @@
       addModelOption(m.path, `${m.name} · ${tags.join(" · ")}`);
     }
     if (info.local_model) addModelOption(info.local_model).selected = true;
+    const llamaBtn = $("dl-llama-btn");
+    if (llamaBtn) {
+      const span = llamaBtn.querySelector("span") || llamaBtn;
+      span.textContent = info.llama_server_ready ? "✓ llama-server Kurulu" : "⬇ llama-server Otomatik Kur";
+    }
+    const modelPaths = (info.models || []).map((m) => String(m.path || "").toLowerCase());
+    for (const btn of document.querySelectorAll(".dl-local-btn[data-model]")) {
+      const id = btn.dataset.model || "";
+      const needle = id === "gemma4_e4b" ? "gemma-4-e4b" : id === "gemma4_12b" ? "gemma-4-12b" : id;
+      const installed = modelPaths.some((p) => p.includes(needle));
+      const span = btn.querySelector("span") || btn;
+      span.textContent = installed ? `✓ ${LOCAL_DL_LABELS[id]?.split(" (")[0] || id} Kurulu` : `⬇ ${LOCAL_DL_LABELS[id] || id}`;
+    }
   }
   let lastTtsInfo = null;
   let ttsDownloading = false;
@@ -1421,6 +1453,15 @@
     }
     const devNote = info.device === "cuda" ? "GPU (CUDA)" : "CPU int8";
     $("asr-hint").textContent = `Etkin cihaz: ${devNote}. NVIDIA Broadcast gürültü azaltması çok yüksekse kısa heceleri kesebilir; doğrudan mikrofonu deneyebilirsin.`;
+    const asrPaths = (info.models || []).map((m) => String(m.path || "").toLowerCase());
+    for (const btn of document.querySelectorAll(".dl-asr-btn[data-asr]")) {
+      const id = btn.dataset.asr || "";
+      const installed = asrPaths.some((p) =>
+        id === "whisper_small" ? (p.includes("small") || p.endsWith("\\asr")) : p.includes("large-v3-turbo"),
+      );
+      const span = btn.querySelector("span") || btn;
+      span.textContent = installed ? `✓ ${ASR_DL_LABELS[id]?.split(" (")[0] || id} Kurulu` : `⬇ ${ASR_DL_LABELS[id] || id}`;
+    }
   }
   const keyHint = (has) => {
     $("key-hint").textContent = has
@@ -1445,6 +1486,8 @@
     $("gemini-key").value = "";
     $("settings-status").textContent = "";
     if (!ttsDownloading && $("tts-dl-wrap")) $("tts-dl-wrap").hidden = true;
+    if (!assetDownloading && $("local-dl-wrap")) $("local-dl-wrap").hidden = true;
+    if (!assetDownloading && $("asr-dl-wrap")) $("asr-dl-wrap").hidden = true;
     syncFields();
     $("settings").hidden = false;
     (document.querySelector('input[name="brain"]:checked') || document.querySelector('input[name="brain"]'))?.focus();
@@ -1502,6 +1545,50 @@
       }
     };
   }
+  async function runAssetDownload(scope, apiMethod, arg) {
+    if (assetDownloading) return;
+    assetDownloading = true;
+    const prefix = scope === "asr" ? "asr-dl" : "local-dl";
+    const allAssetBtns = [...document.querySelectorAll(".dl-asset-btn, .dl-local-btn, .dl-asr-btn")];
+    allAssetBtns.forEach((b) => { b.disabled = true; });
+    $(`${prefix}-wrap`).hidden = false;
+    $(`${prefix}-text`).textContent = "İndirme başlatılıyor…";
+    $(`${prefix}-pct`).textContent = "0%";
+    $(`${prefix}-bar`).style.width = "0%";
+    try {
+      const res = arg !== undefined ? await api(apiMethod, arg) : await api(apiMethod);
+      if (res && res.ok) {
+        if (res.info) {
+          renderModels(res.info);
+          if (res.info.asr) renderAsrOptions(res.info.asr);
+        }
+        if (scope === "asr") {
+          $("model-asr-state").textContent = "Hazır";
+          $("model-asr-state").className = "mono-sm success";
+        }
+        $("settings-status").textContent = res.message || "Kurulum tamamlandı.";
+        toast(res.message || "Kurulum tamamlandı.");
+      } else {
+        const msg = res?.message || "İndirilemedi.";
+        $("settings-status").textContent = msg;
+        toast(msg);
+      }
+    } catch {
+      $("settings-status").textContent = "İndirme sırasında beklenmeyen bir hata oluştu.";
+    } finally {
+      allAssetBtns.forEach((b) => { b.disabled = false; });
+      assetDownloading = false;
+    }
+  }
+  $("dl-llama-btn").onclick = () => runAssetDownload("local", "download_llama_server");
+  for (const btn of document.querySelectorAll(".dl-local-btn[data-model]")) {
+    btn.onclick = () => runAssetDownload("local", "download_local_model", btn.dataset.model || "gemma4_e4b");
+  }
+  for (const btn of document.querySelectorAll(".dl-asr-btn[data-asr]")) {
+    btn.onclick = () => runAssetDownload("asr", "download_asr_model", btn.dataset.asr || "whisper_small");
+  }
+  $("local-dl-cancel").onclick = () => api("cancel_asset_download");
+  $("asr-dl-cancel").onclick = () => api("cancel_asset_download");
   $("settings-form").addEventListener("change", syncFields);
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();

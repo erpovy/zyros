@@ -127,6 +127,8 @@ class Zyros:
         self.busy = threading.Lock()
         self._queue_lock = threading.Lock()
         self._tts_dl_lock = threading.Lock()
+        self._asset_dl_lock = threading.Lock()
+        self._asset_dl_cancel = threading.Event()
         self._queue: collections.deque[str] = collections.deque(maxlen=MAX_QUEUE)
         self._confirm_event = threading.Event()
         self._confirm_result = False
@@ -197,14 +199,6 @@ class Zyros:
                 log.warning("Ses motoru yüklenemedi: %s", exc)
                 return None, f"Ses motoru yüklenemedi ({exc}); yazılı modda devam ediliyor."
 
-        def _on_listener_event(payload: dict[str, Any]) -> None:
-            if payload.get("phase") == "mic_fallback":
-                self.ui("log", {
-                    "text": f"Mikrofon '{payload.get('from', '')}' ses vermedi; '{payload.get('to', '')}' cihazına geçildi."
-                })
-                return
-            self.ui("dictation", payload)
-
         def _load_listener():
             from zyros.voice.listener import Listener
             try:
@@ -212,7 +206,7 @@ class Zyros:
                     self.on_heard,
                     lambda v: self.ui("mic", {"level": v}),
                     lambda: self.mic_paused or bool(self.speaker and self.speaker.speaking.is_set()),
-                    on_event=_on_listener_event,
+                    on_event=self._on_listener_event,
                 )
                 return lst, ""
             except Exception as exc:
@@ -296,6 +290,14 @@ class Zyros:
                 threading.Thread(target=self.say, args=(greeting,), name="boot-greet", daemon=True).start()
             else:
                 self.say(greeting)
+
+    def _on_listener_event(self, payload: dict[str, Any]) -> None:
+        if payload.get("phase") == "mic_fallback":
+            self.ui("log", {
+                "text": f"Mikrofon '{payload.get('from', '')}' ses vermedi; '{payload.get('to', '')}' cihazına geçildi."
+            })
+            return
+        self.ui("dictation", payload)
 
     def _bind_hotkey(self) -> None:
         try:
@@ -983,11 +985,113 @@ class Zyros:
 
     def brain_info(self) -> dict[str, Any]:
         from zyros.brain.gemini import has_key
-        from zyros.brain.local import current_model, find_models
+        from zyros.brain.local import current_llama_server, current_model, find_models
+        srv = current_llama_server()
         return {"choice": self.brain_choice, "gemini_key": has_key(),
                 "local_model": str(current_model()), "models": find_models(),
+                "llama_server": str(srv), "llama_server_ready": srv.is_file(),
                 "tts": self.tts_info(), "asr": self.asr_info(),
                 "system": self.system_prefs()}
+
+    def cancel_asset_download(self) -> bool:
+        ev = getattr(self, "_asset_dl_cancel", None)
+        if ev is not None:
+            ev.set()
+            return True
+        return False
+
+    def _run_asset_download(self, scope: str, item_id: str, worker) -> dict[str, Any]:
+        from zyros.downloads import DownloadCancelled
+        lock = getattr(self, "_asset_dl_lock", None)
+        if lock is not None and not lock.acquire(blocking=False):
+            return {"ok": False, "message": "Zaten başka bir indirme sürüyor, lütfen bekleyin."}
+        ev = getattr(self, "_asset_dl_cancel", None)
+        if ev is not None:
+            ev.clear()
+        try:
+            def report(pct: int, text: str) -> None:
+                self.ui("asset_download", {
+                    "scope": scope, "id": item_id, "state": "downloading",
+                    "percent": pct, "text": text,
+                })
+
+            return worker(report, ev)
+        except DownloadCancelled as exc:
+            msg = str(exc) or "İndirme iptal edildi (kaldığı yerden devam edebilir)."
+            self.ui("asset_download", {"scope": scope, "id": item_id, "state": "cancelled", "percent": 0, "text": msg})
+            return {"ok": False, "cancelled": True, "message": msg, "info": self.brain_info()}
+        except Exception as exc:
+            msg = f"İndirilemedi: {exc}"
+            self.ui("asset_download", {"scope": scope, "id": item_id, "state": "error", "percent": 0, "text": msg})
+            return {"ok": False, "message": msg, "info": self.brain_info()}
+        finally:
+            if lock is not None:
+                lock.release()
+
+    def download_llama_server(self) -> dict[str, Any]:
+        from zyros.brain.local import current_model
+        from zyros.downloads import download_llama_server as _dl_llama
+
+        def work(report, cancel_ev):
+            exe_path = _dl_llama(on_progress=report, cancel_event=cancel_ev)
+            note = f"llama-server kuruldu ({exe_path.parent.name})."
+            mdl = current_model()
+            if isinstance(self.brain, UnconfiguredBrain) and mdl.is_file() and not self.busy.locked():
+                note = self.set_brain("local", local_model=str(mdl))
+            self.ui("asset_download", {"scope": "local", "id": "llama_server", "state": "done", "percent": 100, "text": note})
+            return {"ok": True, "message": note, "path": str(exe_path), "info": self.brain_info()}
+
+        return self._run_asset_download("local", "llama_server", work)
+
+    def download_local_model(self, model_id: str = "gemma4_e4b") -> dict[str, Any]:
+        from zyros.brain.local import current_llama_server
+        from zyros.downloads import download_local_model as _dl_model
+
+        def work(report, cancel_ev):
+            gguf_path = _dl_model(model_id, on_progress=report, cancel_event=cancel_ev)
+            prefs.save(local_model=str(gguf_path))
+            srv = current_llama_server()
+            if srv.is_file() and not self.busy.locked():
+                note = self.set_brain("local", local_model=str(gguf_path))
+            elif srv.is_file():
+                note = f"{gguf_path.name} indirildi ve seçildi."
+            else:
+                note = f"{gguf_path.name} indirildi. Çalıştırmak için 'llama-server Otomatik Kur' düğmesine bas."
+            self.ui("asset_download", {"scope": "local", "id": model_id, "state": "done", "percent": 100, "text": note})
+            return {"ok": True, "message": note, "path": str(gguf_path), "info": self.brain_info()}
+
+        return self._run_asset_download("local", model_id, work)
+
+    def download_asr_model(self, model_id: str = "whisper_small") -> dict[str, Any]:
+        from zyros.downloads import download_asr_model as _dl_asr
+        from zyros.voice.listener import Listener
+
+        def work(report, cancel_ev):
+            model_dir = _dl_asr(model_id, on_progress=report, cancel_event=cancel_ev)
+            prefs.save(asr_model=str(model_dir))
+            lst = getattr(self, "listener", None)
+            if lst is not None:
+                note = self.set_asr(model_dir=str(model_dir)) or f"ASR hazır: {lst.recognizer.label}"
+            elif getattr(self, "voice_enabled", True):
+                try:
+                    lst = Listener(
+                        self.on_heard,
+                        lambda v: self.ui("mic", {"level": v}),
+                        lambda: self.mic_paused or bool(self.speaker and self.speaker.speaking.is_set()),
+                        on_event=self._on_listener_event,
+                    )
+                    self.listener = lst
+                    lst.start()
+                    self.ui("asr_label", {"label": lst.recognizer.label})
+                    note = f"Ses tanıma etkin: {lst.recognizer.label}"
+                except Exception as exc:
+                    note = f"ASR indirildi ({model_dir.name}), başlatılamadı: {exc}"
+            else:
+                note = f"ASR indirildi: {model_dir.name}"
+            self.ui("asset_download", {"scope": "asr", "id": model_id, "state": "done", "percent": 100, "text": note})
+            return {"ok": True, "message": note, "path": str(model_dir), "info": self.brain_info()}
+
+        return self._run_asset_download("asr", model_id, work)
 
     # --- onay --------------------------------------------------------------
 
