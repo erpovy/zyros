@@ -2154,3 +2154,135 @@ def test_speaking_orb_shapes_and_tool_mapping():
     assert "function orbStateForTool(" in hud_js
     for target in ('"vision"', '"music"', '"shield"', '"timer"', '"memory"', '"files"', '"coding"', '"searching"'):
         assert target in hud_js
+
+
+def test_piper_voice_download_and_portable_discovery(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from pathlib import Path
+    from zyros import __main__ as zyros_main
+    from zyros import app, prefs
+    from zyros.voice import speech
+
+    # Var olmayan sürücüde varsayılan klasör taşınabilir data/models/tts yoluna düşer
+    missing_tts = Path("Z:/NoSuchDrive/tts")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+    monkeypatch.setattr(speech, "settings", replace(
+        speech.settings,
+        tts_dir=missing_tts,
+        tts_voice=missing_tts / "fahrettin" / "tr_TR-fahrettin-medium.onnx",
+        data_dir=data_dir,
+    ))
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=data_dir, skills_dir=tmp_path / "skills"))
+
+    install_dir = speech.default_tts_install_dir()
+    assert install_dir == data_dir / "models" / "tts"
+
+    # Sahte httpx.Client ile .onnx + .onnx.json indirme doğrulaması
+    class FakeResp:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+            self.headers = {"content-length": str(len(payload))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_bytes(self, chunk_size=65536):
+            for i in range(0, len(self._payload), chunk_size):
+                yield self._payload[i:i + chunk_size]
+
+    fake_json = b'{"audio": {"sample_rate": 22050}}'
+    fake_onnx = b"ONNX" + b"\x01" * 1024
+
+    class FakeClient:
+        def __init__(self, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def stream(self, method, url):
+            if url.endswith(".json"):
+                return FakeResp(fake_json)
+            return FakeResp(fake_onnx)
+
+    monkeypatch.setattr(speech.httpx, "Client", FakeClient)
+
+    progress: list[tuple[int, str]] = []
+    out_path = speech.download_piper_voice("fettah", on_progress=lambda p, d: progress.append((p, d)))
+    assert out_path == install_dir / "fettah" / "tr_TR-fettah-medium.onnx"
+    assert out_path.is_file() and out_path.read_bytes() == fake_onnx
+    json_path = Path(str(out_path) + ".json")
+    assert json_path.is_file() and json_path.read_bytes() == fake_json
+    assert list(out_path.parent.glob("*.part")) == []
+    assert progress and progress[-1][0] == 100
+
+    # Keşif ve otomatik ses seçimi
+    found = speech.find_piper_voices()
+    assert len(found) == 1 and "Fettah" in found[0]["name"]
+    assert speech.current_piper_voice() == out_path
+
+    # HTML hata sayfası gelirse .part temizlenip hata fırlatılır
+    class BadClient(FakeClient):
+        def stream(self, method, url):
+            if url.endswith(".json"):
+                return FakeResp(fake_json)
+            return FakeResp(b"<html>404 Not Found</html>")
+
+    monkeypatch.setattr(speech.httpx, "Client", BadClient)
+    with pytest.raises(ValueError, match="HTML"):
+        speech.download_piper_voice("dfki")
+    assert not (install_dir / "dfki" / "tr_TR-dfki-medium.onnx.part").exists()
+    assert not (install_dir / "dfki" / "tr_TR-dfki-medium.onnx").exists()
+
+    # Zyros.download_piper_voice speaker yokken bile Speaker kurup etkinleştirir
+    monkeypatch.setattr(speech.httpx, "Client", FakeClient)
+
+    class FakeSpeaker:
+        def __init__(self):
+            self.voice_path = speech.current_piper_voice()
+            self.label = f"Piper · {speech._voice_display_name(self.voice_path)}"
+            self.speaking = type("Ev", (), {"is_set": lambda self: False})()
+
+        def reload(self, engine=None, voice_path=None):
+            if voice_path:
+                self.voice_path = voice_path
+                self.label = f"Piper · {speech._voice_display_name(voice_path)}"
+            return self.label
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(speech, "Speaker", FakeSpeaker)
+    events: list[tuple[str, dict]] = []
+    z = app.Zyros(lambda ev, d: events.append((ev, d)), voice=True)
+    try:
+        assert z.speaker is None
+        res = z.download_piper_voice("dfki")
+        assert res["ok"] is True and "dfki" in res["message"].lower()
+        assert isinstance(z.speaker, FakeSpeaker)
+        assert ("tts_download", {"state": "done", "voice_id": "dfki", "percent": 100, "text": "Ses: Piper · Dfki (medium) · Kurulum tamamlandı."}) in events
+        assert any(ev == "tts_label" and "Dfki" in d["label"] for ev, d in events)
+
+        api = zyros_main.HudApi()
+        api._zyros = z
+        api_res = api.download_piper_voice("fettah")
+        assert api_res["ok"] is True and "Fettah" in api_res["message"]
+    finally:
+        z.shutdown()
+
+    hud_dir = Path(__file__).resolve().parent.parent / "zyros" / "hud"
+    html = (hud_dir / "index.html").read_text(encoding="utf-8")
+    hud_js = (hud_dir / "hud.js").read_text(encoding="utf-8")
+    assert 'data-voice="fettah"' in html and 'data-voice="dfki"' in html and 'id="tts-dl-wrap"' in html
+    assert "tts_download:" in hud_js and 'download_piper_voice' in hud_js

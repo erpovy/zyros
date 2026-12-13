@@ -425,6 +425,21 @@
         </select>
         <label for="tts-voice" class="label-sm muted">Piper Türkçe sesi</label>
         <select id="tts-voice" class="input"></select>
+        <div class="dl-row">
+          <button type="button" class="btn-secondary dl-voice-btn" data-voice="fettah">
+            <span class="label-lg">⬇ Fettah (TR) Otomatik Kur</span>
+          </button>
+          <button type="button" class="btn-secondary dl-voice-btn" data-voice="dfki">
+            <span class="label-lg">⬇ DFKI (TR) Otomatik Kur</span>
+          </button>
+        </div>
+        <div id="tts-dl-wrap" class="dl-progress" hidden>
+          <div class="meter-row">
+            <span id="tts-dl-text" class="body-md muted">Hazırlanıyor…</span>
+            <span id="tts-dl-pct" class="mono-sm primary">0%</span>
+          </div>
+          <div class="bar"><div id="tts-dl-bar" class="bar-fill"></div></div>
+        </div>
         <p id="tts-hint" class="body-md muted"></p>
         <div class="link-row">
           <button type="button" class="ext-link" data-url="https://huggingface.co/rhasspy/piper-voices/tree/main/tr/tr_TR">Piper Türkçe Sesleri İndir (.onnx + .json) ↗</button>

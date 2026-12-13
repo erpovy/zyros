@@ -98,6 +98,11 @@ class HudApi:
             return "Zyros henüz hazır değil."
         return self._zyros.set_tts(str(engine or "piper"), str(voice_path or "")[:1024])
 
+    def download_piper_voice(self, voice_id: str = "fettah") -> dict[str, Any]:
+        if not self._zyros:
+            return {"ok": False, "message": "Zyros henüz hazır değil."}
+        return self._zyros.download_piper_voice(str(voice_id or "fettah")[:40])
+
     def set_asr(self, model_dir: str = "", mic_device: str = "") -> str:
         if not self._zyros:
             return "Zyros henüz hazır değil."

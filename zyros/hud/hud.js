@@ -178,7 +178,7 @@
           orb.setState("listening");
           orb.setIdle?.(state === "idle");
         }
-      }, 1600);
+      }, 2400);
     } else {
       orb.setState("listening");
       orb.setIdle?.(nextState === "idle");
@@ -1101,7 +1101,7 @@
       if (state === "thinking") {
         orbToolTimer = setTimeout(() => {
           if (state === "thinking") orb?.setState("thinking");
-        }, 450);
+        }, 1150);
       }
       if (d.name === "remember" || d.name === "forget") loadMemory();
       if (d.name === "create_skill" || d.name === "delete_skill") loadSkills();
@@ -1118,6 +1118,15 @@
     },
     tts_state: (d) => { ttsMuted = !!d.muted; renderTts(); },
     tts_label: (d) => { if (d.label) $("model-tts-name").textContent = d.label; },
+    tts_download: (d) => {
+      const wrap = $("tts-dl-wrap");
+      if (!wrap) return;
+      wrap.hidden = false;
+      const pct = Math.max(0, Math.min(100, Number(d.percent || 0)));
+      $("tts-dl-text").textContent = d.text || "İndiriliyor…";
+      $("tts-dl-pct").textContent = `${pct}%`;
+      $("tts-dl-bar").style.width = `${pct}%`;
+    },
     asr_label: (d) => { if (d.label) $("model-asr-name").textContent = d.label; },
     confirm: (d) => showApproval(d.question),
     confirm_done: (d) => { hideApproval(); addSys(d.approved ? "Onaylandı." : "Onaylanmadı."); },
@@ -1321,6 +1330,11 @@
     if (info.local_model) addModelOption(info.local_model).selected = true;
   }
   let lastTtsInfo = null;
+  let ttsDownloading = false;
+  const VOICE_LABELS = {
+    fettah: "Fettah (TR)",
+    dfki: "DFKI (TR)",
+  };
   function updateTtsHint(tts) {
     const info = tts || lastTtsInfo || {};
     const eng = $("tts-engine").value;
@@ -1347,6 +1361,14 @@
       opt.value = lastTtsInfo.voice;
       opt.selected = true;
       $("tts-voice").append(opt);
+    }
+    const paths = (lastTtsInfo.voices || []).map((v) => String(v.path || "").toLowerCase());
+    for (const btn of document.querySelectorAll(".dl-voice-btn[data-voice]")) {
+      const id = (btn.dataset.voice || "").toLowerCase();
+      const installed = paths.some((p) => p.includes(`tr_tr-${id}-`));
+      const span = btn.querySelector("span") || btn;
+      const base = VOICE_LABELS[id] || id.toUpperCase();
+      span.textContent = installed ? `✓ ${base} Kurulu` : `⬇ ${base} Otomatik Kur`;
     }
     updateTtsHint(lastTtsInfo);
   }
@@ -1400,6 +1422,7 @@
     $("pref-autostart").checked = !!info.system?.autostart;
     $("gemini-key").value = "";
     $("settings-status").textContent = "";
+    if (!ttsDownloading && $("tts-dl-wrap")) $("tts-dl-wrap").hidden = true;
     syncFields();
     $("settings").hidden = false;
     (document.querySelector('input[name="brain"]:checked') || document.querySelector('input[name="brain"]'))?.focus();
@@ -1425,6 +1448,38 @@
     }
   });
   $("tts-engine").addEventListener("change", () => updateTtsHint());
+  for (const btn of document.querySelectorAll(".dl-voice-btn[data-voice]")) {
+    btn.onclick = async () => {
+      if (ttsDownloading) return;
+      const voiceId = btn.dataset.voice || "fettah";
+      ttsDownloading = true;
+      const allBtns = [...document.querySelectorAll(".dl-voice-btn")];
+      allBtns.forEach((b) => { b.disabled = true; });
+      $("tts-dl-wrap").hidden = false;
+      $("tts-dl-text").textContent = "İndirme başlatılıyor…";
+      $("tts-dl-pct").textContent = "0%";
+      $("tts-dl-bar").style.width = "0%";
+      try {
+        const res = await api("download_piper_voice", voiceId);
+        if (res && res.ok) {
+          if (res.tts) renderTtsOptions(res.tts);
+          $("settings-status").textContent = res.message || "Ses kuruldu.";
+          $("model-tts-state").textContent = "Hazır";
+          $("model-tts-state").className = "mono-sm primary";
+          toast(res.message || "Türkçe ses kuruldu.");
+        } else {
+          const err = res?.message || "Ses indirilemedi.";
+          $("settings-status").textContent = err;
+          toast(err);
+        }
+      } catch {
+        $("settings-status").textContent = "Ses indirilirken beklenmeyen bir hata oluştu.";
+      } finally {
+        allBtns.forEach((b) => { b.disabled = false; });
+        ttsDownloading = false;
+      }
+    };
+  }
   $("settings-form").addEventListener("change", syncFields);
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();

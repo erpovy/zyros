@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
 import os
 import queue
@@ -27,6 +28,32 @@ RATE = 16000
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TTS_ENGINES = ("piper", "zonos3")
 ZONOS_RETRY_COOLDOWN = 30.0
+PIPER_VOICE_CATALOG: dict[str, dict[str, str]] = {
+    "fettah": {
+        "id": "fettah",
+        "label": "Fettah (Medium · TR)",
+        "subdir": "fettah",
+        "filename": "tr_TR-fettah-medium.onnx",
+        "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/fettah/medium/tr_TR-fettah-medium.onnx",
+        "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/fettah/medium/tr_TR-fettah-medium.onnx.json",
+    },
+    "dfki": {
+        "id": "dfki",
+        "label": "DFKI (Medium · TR)",
+        "subdir": "dfki",
+        "filename": "tr_TR-dfki-medium.onnx",
+        "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx",
+        "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx.json",
+    },
+}
+
+
+def default_tts_install_dir() -> Path:
+    """Yeni indirilen Piper sesleri için yazılabilir kök klasörü döndürür."""
+    tts_dir = settings.tts_dir
+    if tts_dir.exists() or (tts_dir.anchor and Path(tts_dir.anchor).is_dir()):
+        return tts_dir
+    return settings.data_dir / "models" / "tts"
 
 
 def _voice_display_name(path: Path) -> str:
@@ -39,10 +66,18 @@ def _voice_display_name(path: Path) -> str:
 
 def find_piper_voices(root: Path | None = None) -> list[dict[str, str]]:
     """Klasördeki Türkçe Piper .onnx ses dosyalarını listeler."""
-    base = root or settings.tts_dir
-    if not base.is_dir():
-        return []
-    voices = [{"name": _voice_display_name(p), "path": str(p)} for p in sorted(base.rglob("*.onnx"))]
+    roots = [root] if root is not None else [settings.tts_dir, settings.data_dir / "models" / "tts"]
+    seen: set[str] = set()
+    voices: list[dict[str, str]] = []
+    for base in roots:
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*.onnx")):
+            key = str(p.resolve()).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            voices.append({"name": _voice_display_name(p), "path": str(p)})
     return sorted(voices, key=lambda v: v["name"].lower())
 
 
@@ -57,7 +92,109 @@ def current_piper_voice() -> Path:
     chosen = prefs.load().get("tts_voice")
     if chosen and Path(chosen).is_file():
         return Path(chosen)
+    if settings.tts_voice.is_file():
+        return settings.tts_voice
+    voices = find_piper_voices()
+    if voices:
+        return Path(voices[0]["path"])
     return settings.tts_voice
+
+
+def _stream_to_file(
+    client: httpx.Client,
+    url: str,
+    dest_part: Path,
+    progress_cb: Callable[[int, int], None] | None = None,
+) -> None:
+    """URL'yi parçalı olarak .part dosyasına indirir."""
+    with client.stream("GET", url) as resp:
+        resp.raise_for_status()
+        total = int(resp.headers.get("content-length") or 0)
+        done = 0
+        with dest_part.open("wb") as fh:
+            for chunk in resp.iter_bytes(chunk_size=65536):
+                if not chunk:
+                    continue
+                fh.write(chunk)
+                done += len(chunk)
+                if progress_cb:
+                    progress_cb(done, total)
+
+
+def download_piper_voice(
+    voice_id: str = "fettah",
+    target_root: Path | None = None,
+    on_progress: Callable[[int, str], None] | None = None,
+) -> Path:
+    """Katalogdaki Türkçe Piper sesini (.onnx + .onnx.json) indirip doğrular."""
+    vid = voice_id.strip().lower()
+    entry = PIPER_VOICE_CATALOG.get(vid)
+    if not entry:
+        raise ValueError(f"Bilinmeyen Piper sesi: {voice_id}")
+
+    dest_dir = (target_root or default_tts_install_dir()) / entry["subdir"]
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    onnx_path = dest_dir / entry["filename"]
+    json_path = Path(str(onnx_path) + ".json")
+    onnx_part = Path(str(onnx_path) + ".part")
+    json_part = Path(str(json_path) + ".part")
+
+    def notify(pct: int, detail: str) -> None:
+        if on_progress:
+            on_progress(pct, detail)
+
+    label = entry["label"]
+    short_name = label.split(" (", 1)[0]
+    timeout = httpx.Timeout(connect=15.0, read=60.0, write=30.0, pool=15.0)
+    try:
+        notify(2, f"{short_name} yapılandırma dosyası indiriliyor…")
+        with httpx.Client(follow_redirects=True, timeout=timeout) as client:
+            _stream_to_file(client, entry["json_url"], json_part)
+            try:
+                parsed = json.loads(json_part.read_text(encoding="utf-8"))
+            except Exception as exc:
+                raise ValueError("Yapılandırma (.onnx.json) geçersiz") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError("Yapılandırma (.onnx.json) sözlük değil")
+
+            last_pct = 4
+            last_emit = 0.0
+            notify(5, f"{short_name} ses modeli indiriliyor…")
+
+            def on_onnx_chunk(done: int, total: int) -> None:
+                nonlocal last_pct, last_emit
+                now = time.monotonic()
+                if total > 0:
+                    pct = min(98, max(5, 5 + int((done / total) * 93)))
+                    mb_done = done / (1024 * 1024)
+                    mb_total = total / (1024 * 1024)
+                    detail = f"{short_name} indiriliyor… {mb_done:.1f} / {mb_total:.1f} MB"
+                else:
+                    pct = min(95, last_pct + 1) if (now - last_emit) >= 0.4 else last_pct
+                    mb_done = done / (1024 * 1024)
+                    detail = f"{short_name} indiriliyor… {mb_done:.1f} MB"
+                if pct >= last_pct + 2 or (now - last_emit) >= 0.15:
+                    last_pct = pct
+                    last_emit = now
+                    notify(pct, detail)
+
+            _stream_to_file(client, entry["onnx_url"], onnx_part, progress_cb=on_onnx_chunk)
+
+        if not onnx_part.is_file() or onnx_part.stat().st_size == 0:
+            raise ValueError("İndirilen .onnx dosyası boş")
+        with onnx_part.open("rb") as fh:
+            head = fh.read(16).lstrip()
+        if head.startswith(b"<"):
+            raise ValueError("Geçersiz model dosyası (HTML yanıtı alındı)")
+
+        os.replace(json_part, json_path)
+        os.replace(onnx_part, onnx_path)
+        notify(100, f"{label} hazır.")
+        return onnx_path
+    except Exception:
+        onnx_part.unlink(missing_ok=True)
+        json_part.unlink(missing_ok=True)
+        raise
 
 
 def zonos_server_alive() -> bool:

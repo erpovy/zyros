@@ -126,6 +126,7 @@ class Zyros:
         self.awake_until = 0.0
         self.busy = threading.Lock()
         self._queue_lock = threading.Lock()
+        self._tts_dl_lock = threading.Lock()
         self._queue: collections.deque[str] = collections.deque(maxlen=MAX_QUEUE)
         self._confirm_event = threading.Event()
         self._confirm_result = False
@@ -827,7 +828,7 @@ class Zyros:
         }
 
     def set_tts(self, engine: str, voice_path: str = "") -> str:
-        from zyros.voice.speech import TTS_ENGINES, zonos_available
+        from zyros.voice.speech import Speaker, TTS_ENGINES, zonos_available
         eng = engine.strip().lower()
         if eng not in TTS_ENGINES:
             return "Bilinmeyen ses motoru."
@@ -839,9 +840,52 @@ class Zyros:
         if spk:
             label = spk.reload(eng, vp)
             self.ui("tts_label", {"label": label})
+        elif getattr(self, "voice_enabled", True):
+            try:
+                spk = Speaker()
+                self.speaker = spk
+                self.ui("tts_label", {"label": spk.label})
+            except Exception as exc:
+                log.warning("Ses motoru yüklenemedi: %s", exc)
         if eng == "zonos3" and not zonos_available():
             return "ZONOS3-Mini seçildi (sunucu kapalıyken otomatik Piper yedeklemesi çalışır)."
         return f"Ses: {spk.label if spk else eng}"
+
+    def download_piper_voice(self, voice_id: str = "fettah") -> dict[str, Any]:
+        """Katalogdan Türkçe Piper sesini indirir ve yeniden başlatma gerekmeden etkinleştirir."""
+        from zyros.voice import speech
+        lock = getattr(self, "_tts_dl_lock", None)
+        if lock is not None and not lock.acquire(blocking=False):
+            return {"ok": False, "message": "Zaten bir ses indiriliyor, lütfen bekleyin."}
+        try:
+            def report(pct: int, text: str) -> None:
+                self.ui("tts_download", {
+                    "state": "downloading",
+                    "voice_id": voice_id,
+                    "percent": pct,
+                    "text": text,
+                })
+
+            onnx_path = speech.download_piper_voice(voice_id, on_progress=report)
+            status = self.set_tts("piper", str(onnx_path))
+            self.ui("tts_download", {
+                "state": "done",
+                "voice_id": voice_id,
+                "percent": 100,
+                "text": f"{status} · Kurulum tamamlandı.",
+            })
+            return {"ok": True, "message": f"Kuruldu · {status}", "voice": str(onnx_path), "tts": self.tts_info()}
+        except Exception as exc:
+            self.ui("tts_download", {
+                "state": "error",
+                "voice_id": voice_id,
+                "percent": 0,
+                "text": f"İndirilemedi: {exc}",
+            })
+            return {"ok": False, "message": f"İndirilemedi: {exc}", "tts": self.tts_info()}
+        finally:
+            if lock is not None:
+                lock.release()
 
     def asr_info(self) -> dict[str, Any]:
         from zyros.voice.listener import current_mic_device, list_input_devices
