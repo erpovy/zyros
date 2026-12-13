@@ -18,7 +18,8 @@ from zyros.config import settings
 
 log = logging.getLogger(__name__)
 
-LLAMA_RELEASE_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
+LLAMA_RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=8"
+LLAMA_RELEASE_API = LLAMA_RELEASES_API
 CHUNK_BYTES = 262_144
 
 LOCAL_MODEL_CATALOG: dict[str, dict[str, Any]] = {
@@ -28,7 +29,7 @@ LOCAL_MODEL_CATALOG: dict[str, dict[str, Any]] = {
         "files": [
             (
                 "gemma-4-E4B-it-Q4_K_M.gguf",
-                "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf",
+                "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf",
                 True,
             ),
             (
@@ -135,35 +136,40 @@ def _stream_to_part(
 
     existing = dest_part.stat().st_size if (allow_resume and dest_part.is_file()) else 0
     headers = {"Range": f"bytes={existing}-"} if existing > 0 else {}
+    restart_fresh = False
 
     with client.stream("GET", url, headers=headers) as resp:
         if resp.status_code == 416 and existing > 0:
-            dest_part.unlink(missing_ok=True)
-            _stream_to_part(
-                client, url, dest_part, on_bytes=on_bytes,
-                cancel_event=cancel_event, allow_resume=False, expect_binary=expect_binary,
-            )
-            return
-        resp.raise_for_status()
-        resuming = resp.status_code == 206 and existing > 0
-        offset = existing if resuming else 0
-        raw_len = int(resp.headers.get("content-length") or 0)
-        total = (offset + raw_len) if raw_len > 0 else 0
-        done = offset
-        mode = "ab" if resuming else "wb"
-        if on_bytes and total > 0:
-            on_bytes(done, total)
+            restart_fresh = True
+        else:
+            resp.raise_for_status()
+            resuming = resp.status_code == 206 and existing > 0
+            offset = existing if resuming else 0
+            raw_len = int(resp.headers.get("content-length") or 0)
+            total = (offset + raw_len) if raw_len > 0 else 0
+            done = offset
+            mode = "ab" if resuming else "wb"
+            if on_bytes and total > 0:
+                on_bytes(done, total)
 
-        with dest_part.open(mode) as fh:
-            for chunk in resp.iter_bytes(chunk_size=CHUNK_BYTES):
-                if cancel_event and cancel_event.is_set():
-                    raise DownloadCancelled("İndirme iptal edildi.")
-                if not chunk:
-                    continue
-                fh.write(chunk)
-                done += len(chunk)
-                if on_bytes:
-                    on_bytes(done, total)
+            with dest_part.open(mode) as fh:
+                for chunk in resp.iter_bytes(chunk_size=CHUNK_BYTES):
+                    if cancel_event and cancel_event.is_set():
+                        raise DownloadCancelled("İndirme iptal edildi.")
+                    if not chunk:
+                        continue
+                    fh.write(chunk)
+                    done += len(chunk)
+                    if on_bytes:
+                        on_bytes(done, total)
+
+    if restart_fresh:
+        dest_part.unlink(missing_ok=True)
+        _stream_to_part(
+            client, url, dest_part, on_bytes=on_bytes,
+            cancel_event=cancel_event, allow_resume=False, expect_binary=expect_binary,
+        )
+        return
 
     if not dest_part.is_file() or dest_part.stat().st_size == 0:
         dest_part.unlink(missing_ok=True)
@@ -230,12 +236,17 @@ def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
             if os.path.commonpath([str(root_resolved), str(target)]) != str(root_resolved):
                 raise ValueError(f"Hedef klasör dışına çıkılamaz: {member.filename}")
             target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(member, "r") as src, target.open("wb") as dst:
-                while True:
-                    buf = src.read(CHUNK_BYTES)
-                    if not buf:
-                        break
-                    dst.write(buf)
+            try:
+                with zf.open(member, "r") as src, target.open("wb") as dst:
+                    while True:
+                        buf = src.read(CHUNK_BYTES)
+                        if not buf:
+                            break
+                        dst.write(buf)
+            except PermissionError as exc:
+                raise RuntimeError(
+                    "Hedef dosya kullanımda (llama-server çalışıyor olabilir); işlemi durdurup tekrar dene."
+                ) from exc
 
 
 def download_llama_server(
@@ -258,11 +269,22 @@ def download_llama_server(
     temp_parts: list[Path] = []
     try:
         with httpx.Client(follow_redirects=True, timeout=timeout, headers={"User-Agent": "Zyros"}) as client:
-            meta_resp = client.get(LLAMA_RELEASE_API)
+            meta_resp = client.get(LLAMA_RELEASES_API)
             meta_resp.raise_for_status()
-            release = meta_resp.json()
+            payload = meta_resp.json()
+            releases = payload if isinstance(payload, list) else [payload]
             has_nvidia = _gpu_vram_gb() is not None
-            selected = select_llama_assets(release.get("assets") or [], has_nvidia=has_nvidia)
+            selected: list[dict[str, Any]] = []
+            for rel in releases:
+                if not isinstance(rel, dict):
+                    continue
+                try:
+                    selected = select_llama_assets(rel.get("assets") or [], has_nvidia=has_nvidia)
+                    break
+                except RuntimeError:
+                    continue
+            if not selected:
+                raise RuntimeError("Uygun Windows llama-server paketi bulunamadı.")
 
             total_assets = len(selected)
             for idx, asset in enumerate(selected):

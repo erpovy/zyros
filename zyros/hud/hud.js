@@ -1386,6 +1386,7 @@
   let lastTtsInfo = null;
   let ttsDownloading = false;
   const VOICE_LABELS = {
+    fahrettin: "Fahrettin (TR)",
     fettah: "Fettah (TR)",
     dfki: "DFKI (TR)",
   };

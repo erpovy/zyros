@@ -2554,7 +2554,8 @@ def test_one_click_llama_model_and_asr_downloads(tmp_path, monkeypatch):
             return False
 
         def get(self, url):
-            return FakeResp(json_data={"assets": fake_assets})
+            # İlk sürüm CI ortasında henüz Windows paketi içermeyebilir -> ikincisini seçmeli
+            return FakeResp(json_data=[{"assets": []}, {"assets": fake_assets}])
 
         def stream(self, method, url, headers=None):
             if url.endswith("cuda.zip"):
@@ -2612,5 +2613,6 @@ def test_one_click_llama_model_and_asr_downloads(tmp_path, monkeypatch):
     hud_js = (hud_dir / "hud.js").read_text(encoding="utf-8")
     for eid in ("dl-llama-btn", "local-dl-wrap", "local-dl-cancel", "asr-dl-wrap", "asr-dl-cancel"):
         assert f'id="{eid}"' in html
+    assert 'data-voice="fahrettin"' in html
     assert "asset_download:" in hud_js
     assert "download_llama_server" in hud_js and "download_local_model" in hud_js and "download_asr_model" in hud_js

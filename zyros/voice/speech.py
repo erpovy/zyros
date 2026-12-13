@@ -29,13 +29,21 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TTS_ENGINES = ("piper", "zonos3")
 ZONOS_RETRY_COOLDOWN = 30.0
 PIPER_VOICE_CATALOG: dict[str, dict[str, str]] = {
+    "fahrettin": {
+        "id": "fahrettin",
+        "label": "Fahrettin (Medium · TR)",
+        "subdir": "fahrettin",
+        "filename": "tr_TR-fahrettin-medium.onnx",
+        "onnx_url": "https://huggingface.co/csukuangfj/vits-piper-tr_TR-fahrettin-medium/resolve/main/tr_TR-fahrettin-medium.onnx",
+        "json_url": "https://huggingface.co/csukuangfj/vits-piper-tr_TR-fahrettin-medium/resolve/main/tr_TR-fahrettin-medium.onnx.json",
+    },
     "fettah": {
         "id": "fettah",
         "label": "Fettah (Medium · TR)",
         "subdir": "fettah",
         "filename": "tr_TR-fettah-medium.onnx",
-        "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/fettah/medium/tr_TR-fettah-medium.onnx",
-        "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/fettah/medium/tr_TR-fettah-medium.onnx.json",
+        "onnx_url": "https://huggingface.co/csukuangfj/vits-piper-tr_TR-fettah-medium/resolve/main/tr_TR-fettah-medium.onnx",
+        "json_url": "https://huggingface.co/csukuangfj/vits-piper-tr_TR-fettah-medium/resolve/main/tr_TR-fettah-medium.onnx.json",
     },
     "dfki": {
         "id": "dfki",

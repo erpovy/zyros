@@ -1033,10 +1033,17 @@ class Zyros:
         from zyros.downloads import download_llama_server as _dl_llama
 
         def work(report, cancel_ev):
+            was_local = (
+                self.brain_choice == "local"
+                and self.brain is not None
+                and not isinstance(self.brain, UnconfiguredBrain)
+            )
+            if was_local and not self.busy.locked():
+                self._close(self.brain)
             exe_path = _dl_llama(on_progress=report, cancel_event=cancel_ev)
             note = f"llama-server kuruldu ({exe_path.parent.name})."
             mdl = current_model()
-            if isinstance(self.brain, UnconfiguredBrain) and mdl.is_file() and not self.busy.locked():
+            if (was_local or isinstance(self.brain, UnconfiguredBrain)) and mdl.is_file() and not self.busy.locked():
                 note = self.set_brain("local", local_model=str(mdl))
             self.ui("asset_download", {"scope": "local", "id": "llama_server", "state": "done", "percent": 100, "text": note})
             return {"ok": True, "message": note, "path": str(exe_path), "info": self.brain_info()}
