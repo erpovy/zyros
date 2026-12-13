@@ -30,6 +30,27 @@ def run(action: str, text: str = "", date: str = "") -> str:
         files = sorted((p.stem for p in notes_dir.glob("*.md")), reverse=True)[:15]
         return "Not tutulan günler:\n" + "\n".join(f"- {d}" for d in files) if files else "Henüz kaydedilmiş günlük not yok."
 
+    if act == "pending":
+        pending: list[str] = []
+        for p in sorted(notes_dir.glob("*.md"), reverse=True)[:30]:
+            for ln in p.read_text(encoding="utf-8").splitlines():
+                if ln.startswith("- [ ] "):
+                    pending.append(f"[{p.stem}] {ln[6:]}")
+        return "Açık yapılacaklar:\n" + "\n".join(f"- {item}" for item in pending) if pending else "Açık yapılacak madde yok."
+
+    if act == "search":
+        q = (text or "").strip().lower()
+        if not q:
+            return "HATA: Aranacak metin boş olamaz."
+        hits: list[str] = []
+        for p in sorted(notes_dir.glob("*.md"), reverse=True):
+            for ln in p.read_text(encoding="utf-8").splitlines():
+                if q in ln.lower():
+                    hits.append(f"[{p.stem}] {ln}")
+                    if len(hits) >= 30:
+                        return "\n".join(hits)
+        return "\n".join(hits) if hits else f"'{text}' için eşleşen not bulunamadı."
+
     try:
         day = _parse_date(date)
     except ValueError as exc:
@@ -77,4 +98,21 @@ def run(action: str, text: str = "", date: str = "") -> str:
         note_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return f"Görev tamamlandı olarak işaretlendi: {text}"
 
-    return "HATA: Geçersiz action. Kullanılabilir değerler: add, read, todo, done, list_days."
+    if act == "delete":
+        needle = (text or "").strip().lower()
+        if not needle or not note_file.is_file():
+            return f"{day} için silinecek eşleşen satır bulunamadı."
+        lines = note_file.read_text(encoding="utf-8").splitlines()
+        removed = ""
+        kept: list[str] = []
+        for line in lines:
+            if not removed and line.startswith("- ") and needle in line.lower():
+                removed = line
+            else:
+                kept.append(line)
+        if not removed:
+            return f"'{text}' ile eşleşen not satırı bulunamadı."
+        note_file.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        return f"Not silindi: {removed}"
+
+    return "HATA: Geçersiz action. Kullanılabilir değerler: add, read, todo, done, pending, search, delete, list_days."

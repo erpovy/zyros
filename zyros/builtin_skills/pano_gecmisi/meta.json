@@ -1,0 +1,29 @@
+{
+  "description": "Pano geçmişini kaydeder, son kopyalananları listeler, arama yapar veya seçilen kaydı panoya geri yükler.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["save", "list", "search", "restore", "clear"],
+        "description": "save: mevcut panoyu veya metni kaydet, list: listele, search: ara, restore: panoya kopyala, clear: temizle"
+      },
+      "text": {
+        "type": "string",
+        "description": "save için metin (boşsa o anki panoyu okur)"
+      },
+      "query": {
+        "type": "string",
+        "description": "search için aranacak metin"
+      },
+      "index": {
+        "type": "integer",
+        "description": "restore için 1'den başlayan kayıt sırası"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

@@ -62,12 +62,27 @@ def is_plan_approval(command: str) -> bool:
 def _is_mutating_call(tool: Tool, args: dict[str, Any]) -> bool:
     if tool.name == "clipboard":
         return bool(args.get("text"))
+    act = (str(args.get("action") or "")).strip().lower()
     if tool.name == "skill_hatirlatici_kur":
-        return (str(args.get("action") or "set")).strip().lower() != "list"
+        return (act or "set") != "list"
     if tool.name == "skill_gunluk_not":
-        return (str(args.get("action") or "")).strip().lower() not in ("read", "list_days")
+        return act not in ("read", "list_days", "pending", "search")
     if tool.name == "skill_indirilenler_duzenle":
         return not bool(args.get("dry_run"))
+    if tool.name == "skill_bluetooth_wifi":
+        return (act or "status") not in ("status", "scan")
+    if tool.name == "skill_ekran_parlaklik":
+        return any(args.get(k) is not None for k in ("brightness", "delta", "theme"))
+    if tool.name == "skill_youtube_play":
+        return not bool(args.get("list_only"))
+    if tool.name == "skill_uygulama_yonet":
+        return (act or "list") not in ("list", "find", "port")
+    if tool.name == "skill_pomodoro_odak":
+        return (act or "start") not in ("status", "stats")
+    if tool.name == "skill_arsiv_islem":
+        return act != "list"
+    if tool.name == "skill_pano_gecmisi":
+        return (act or "list") not in ("list", "search")
     return bool(tool.mutating or tool.uses_input or tool.risks)
 
 
@@ -292,12 +307,14 @@ class Zyros:
     def _spawn_immediate_toast(message: str) -> None:
         try:
             q = "'" + message.replace("'", "''") + "'"
+            ico_path = str(Path(__file__).parent / "hud" / "zyros.ico").replace("'", "''")
             script = (
                 "[console]::beep(880, 220); Start-Sleep -Milliseconds 120; [console]::beep(1175, 280); "
                 "Add-Type -AssemblyName System.Windows.Forms; "
                 "Add-Type -AssemblyName System.Drawing; "
                 "$n = New-Object System.Windows.Forms.NotifyIcon; "
-                "$n.Icon = [System.Drawing.SystemIcons]::Information; "
+                f"if (Test-Path '{ico_path}') {{ $n.Icon = New-Object System.Drawing.Icon('{ico_path}') }} "
+                "else { $n.Icon = [System.Drawing.SystemIcons]::Information }; "
                 "$n.Visible = $true; "
                 f"$n.ShowBalloonTip(8000, 'Zyros Hatırlatıcı', {q}, [System.Windows.Forms.ToolTipIcon]::Info); "
                 "Start-Sleep -Seconds 9; $n.Dispose()"

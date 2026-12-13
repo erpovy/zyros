@@ -181,11 +181,21 @@ class HudApi:
     def set_mode(self, mode: str) -> str:
         return self._zyros.set_mode(str(mode)) if self._zyros else "approval"
 
+    def create_shortcut(self) -> str:
+        from zyros import tray
+        return tray.create_desktop_shortcut()
+
 
 def run_hud(voice: bool) -> None:
     import webview
     from zyros.app import Zyros, saved_minimize_to_tray
     from zyros.tray import TrayController
+
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Artovy.Zyros.Assistant")
+    except Exception:
+        pass
 
     api = HudApi()
     window = webview.create_window(settings.name, str(Path(__file__).parent / "hud" / "index.html"), js_api=api,
@@ -269,7 +279,8 @@ def run_hud(voice: bool) -> None:
     window.events.closing += on_closing
     window.events.closed += teardown
     window.events.loaded += lambda: threading.Thread(target=start, name="boot", daemon=True).start()
-    webview.start()
+    ico_path = Path(__file__).parent / "hud" / "zyros.ico"
+    webview.start(icon=str(ico_path) if ico_path.is_file() else None)
     teardown()
 
 

@@ -44,13 +44,15 @@ def _ps_quote(text: str) -> str:
 
 def _spawn_toast(delay_sec: int, message: str) -> None:
     msg_q = _ps_quote(message)
+    ico_q = _ps_quote(str(Path(__file__).resolve().parents[2] / "hud" / "zyros.ico"))
     script = (
         f"Start-Sleep -Seconds {delay_sec}; "
         "[console]::beep(880, 220); Start-Sleep -Milliseconds 120; [console]::beep(1175, 280); "
         "Add-Type -AssemblyName System.Windows.Forms; "
         "Add-Type -AssemblyName System.Drawing; "
         "$n = New-Object System.Windows.Forms.NotifyIcon; "
-        "$n.Icon = [System.Drawing.SystemIcons]::Information; "
+        f"if (Test-Path {ico_q}) {{ $n.Icon = New-Object System.Drawing.Icon({ico_q}) }} "
+        "else { $n.Icon = [System.Drawing.SystemIcons]::Information }; "
         "$n.Visible = $true; "
         f"$n.ShowBalloonTip(8000, 'Zyros Hatırlatıcı', {msg_q}, [System.Windows.Forms.ToolTipIcon]::Info); "
         "Start-Sleep -Seconds 9; "

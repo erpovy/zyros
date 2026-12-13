@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 278" width="740" height="278" role="img" aria-label="zyros logo">
+  <defs>
+    <linearGradient id="zyrosGold" x1="58" y1="40" x2="682" y2="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF2B2" />
+      <stop offset="18%" stop-color="#E5BE62" />
+      <stop offset="38%" stop-color="#B68322" />
+      <stop offset="56%" stop-color="#F8E18E" />
+      <stop offset="78%" stop-color="#CFA034" />
+      <stop offset="100%" stop-color="#8F6314" />
+    </linearGradient>
+  </defs>
+
+  <g fill="url(#zyrosGold)">
+    <path d="M 69 50 L 165 50 L 165 60 L 85 163 L 165 163 L 154 180 L 58 180 L 58 170 L 138 67 L 58 67 Z" />
+    <path d="M 186 50 L 205 50 L 241 134 L 277 50 L 296 50 L 240 182 C 231 203 218 228 194 228 C 188 228 183 227 179 225 L 184 209 C 188 211 192 212 196 212 C 210 212 218 197 224 182 L 232 155 Z" />
+    <path d="M 320 50 L 337 50 L 337 68 C 342 58 356 50 382 50 L 390 50 L 390 67 L 384 67 C 350 67 328 84 320 108 Z" />
+    <path d="M 320 123 C 324 114 330 106 337 99 L 337 180 L 320 180 Z" />
+    <path fill-rule="evenodd" d="M 481 50 A 65 65 0 1 0 481 180 A 65 65 0 1 0 481 50 Z M 481 67 A 48 48 0 1 1 481 163 A 48 48 0 1 1 481 67 Z" />
+    <path d="M 678 50 L 669 67 L 616 67 C 601 67 595 74 595 84 C 595 94 603 100 622 104 L 643 108 C 669 113 682 125 682 145 C 682 167 665 180 636 180 L 576 180 L 585 163 L 636 163 C 655 163 665 156 665 145 C 665 134 656 128 637 124 L 616 120 C 590 115 578 103 578 84 C 578 63 594 50 620 50 Z" />
+  </g>
+</svg>

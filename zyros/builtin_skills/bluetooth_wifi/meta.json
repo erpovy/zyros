@@ -1,5 +1,5 @@
 {
-  "description": "Wi-Fi ve Bluetooth bağlantı durumunu gösterir ya da ilgili Windows ayar sayfasını açar.",
+  "description": "Wi-Fi ve Bluetooth bağlantı durumunu gösterir, yakındaki Wi-Fi ağlarını tarar/bağlar veya ilgili Windows ayar sayfasını açar.",
   "parameters": {
     "type": "object",
     "properties": {
@@ -10,13 +10,17 @@
       },
       "action": {
         "type": "string",
-        "enum": ["status", "open_settings"],
-        "description": "status: mevcut durumu oku, open_settings: ayar penceresini aç"
+        "enum": ["status", "open_settings", "scan", "connect", "disconnect"],
+        "description": "status: durum oku, scan: Wi-Fi tara, connect/disconnect: bağlan/kes, open_settings: ayar penceresi aç"
+      },
+      "ssid": {
+        "type": "string",
+        "description": "action='connect' için bağlanılacak kayıtlı Wi-Fi adı"
       }
     },
     "required": []
   },
   "risks": [],
   "mutating": true,
-  "version": 1
+  "version": 2
 }

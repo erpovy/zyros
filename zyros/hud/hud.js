@@ -73,6 +73,12 @@
     skill_sistem_saglik: "Sistem sağlığı",
     skill_pencere_duzeni: "Pencere düzenle",
     skill_git_ozet: "Git özeti",
+    skill_guc_ve_zamanlayici: "Güç & kapatma",
+    skill_uygulama_yonet: "Uygulama & port",
+    skill_pomodoro_odak: "Pomodoro odak",
+    skill_arsiv_islem: "ZIP arşiv",
+    skill_ag_hiz_testi: "Ağ & hız testi",
+    skill_pano_gecmisi: "Pano geçmişi",
   };
   const SLASH_COMMANDS = [
     { cmd: "/yeni", desc: "Konuşma geçmişini sıfırla", action: () => submitCommand("yeni konuşma") },
@@ -87,7 +93,7 @@
   const SEARCH_TOOLS = new Set([
     "web_search", "fetch_page", "look_at_screen", "read_screen_text",
     "list_screen_elements", "locate_on_screen", "skill_hizli_dosya_bul",
-    "skill_hava_durumu", "skill_doviz_altin",
+    "skill_hava_durumu", "skill_doviz_altin", "skill_ag_hiz_testi",
   ]);
   const flux = window.ProgressiveFluxLoader && $("boot-splash")
     ? new window.ProgressiveFluxLoader($("boot-splash"))
@@ -106,6 +112,7 @@
   let mic = 0;
   let voice = 0;
   let orbDoneTimer = null;
+  let orbToolTimer = null;
   let micPaused = false;
   let ttsMuted = false;
   let pinned = false;
@@ -121,20 +128,60 @@
   let histIndex = -1;
   let slashIndex = 0;
 
+  function orbStateForTool(name) {
+    if (!name) return "thinking";
+    if (name === "look_at_screen" || name === "read_screen_text" || name === "list_screen_elements" || name === "locate_on_screen" || name === "screenshot" || name === "skill_ekran_parlaklik") {
+      return "vision";
+    }
+    if (name === "skill_spotify_play" || name === "skill_youtube_play" || name === "media_key" || name === "set_volume") {
+      return "music";
+    }
+    if (name === "delete_path" || name === "lock_screen" || name === "skill_guc_ve_zamanlayici" || name === "delete_skill") {
+      return "shield";
+    }
+    if (name === "skill_hatirlatici_kur" || name === "skill_pomodoro_odak" || name === "wait" || name === "get_datetime") {
+      return "timer";
+    }
+    if (name === "remember" || name === "forget" || name === "recall" || name === "conversation_history" || name === "skill_gunluk_not") {
+      return "memory";
+    }
+    if (name === "read_file" || name === "write_file" || name === "move_path" || name === "list_dir" || name === "clipboard" || name === "skill_pdf_oku_ozetle" || name === "skill_indirilenler_duzenle" || name === "skill_arsiv_islem" || name === "skill_pano_gecmisi") {
+      return "files";
+    }
+    if (name === "run_powershell" || name === "run_python" || name === "create_skill" || name === "install_package" || name === "skill_git_ozet" || name === "skill_uygulama_yonet" || name === "skill_sistem_saglik" || name === "system_info" || name === "skill_pencere_duzeni" || name === "open_app" || name === "focus_window" || name === "type_text" || name === "type_into" || name === "press_keys" || name === "mouse_click" || name === "click_element" || name === "scroll") {
+      return "coding";
+    }
+    if (SEARCH_TOOLS.has(name) || name === "open_url" || name === "skill_bluetooth_wifi") {
+      return "searching";
+    }
+    return name.startsWith("skill_") ? "coding" : "thinking";
+  }
+
   function syncOrbState(nextState, prevState) {
     if (!orb) return;
     clearTimeout(orbDoneTimer);
+    clearTimeout(orbToolTimer);
     if (nextState === "speaking") {
+      orb.setIdle?.(false);
       orb.setState("speaking");
-    } else if (nextState === "thinking" || nextState === "confirm") {
+    } else if (nextState === "confirm") {
+      orb.setIdle?.(false);
+      orb.setState("shield");
+    } else if (nextState === "thinking") {
+      orb.setIdle?.(false);
       orb.setState("thinking");
-    } else if (nextState === "idle" && (prevState === "speaking" || prevState === "thinking")) {
+    } else if (nextState === "idle" && (prevState === "speaking" || prevState === "thinking" || prevState === "confirm")) {
+      orb.setIdle?.(false);
       orb.setState("done");
       orbDoneTimer = setTimeout(() => {
-        if (state === "idle" || state === "listening") orb.setState("listening");
+        if (state === "idle" || state === "listening") {
+          orb.setState("listening");
+          orb.setIdle?.(state === "idle");
+        }
       }, 1600);
     } else {
       orb.setState("listening");
+      orb.setIdle?.(nextState === "idle");
     }
   }
 
@@ -263,10 +310,24 @@
   });
   $("scroll-bottom").onclick = () => scrollToBottom(true);
 
+  function buildWho(kind, who) {
+    if (kind === "reply") {
+      const wrap = el("span", "who-wrap");
+      const av = document.createElement("img");
+      av.src = "zyros-icon.svg";
+      av.alt = "";
+      av.className = "zyros-avatar";
+      av.setAttribute("aria-hidden", "true");
+      wrap.append(av, el("span", "label-sm who", who));
+      return wrap;
+    }
+    return el("span", "label-sm who", who);
+  }
+
   function buildMessage(kind, who, text, extra = {}) {
     const li = el("li", `msg ${kind}${extra.history ? " history" : ""}`);
     const head = el("div", "msg-head");
-    head.append(el("span", "label-sm who", who), el("span", "mono-sm muted", extra.time || clock()));
+    head.append(buildWho(kind, who), el("span", "mono-sm muted", extra.time || clock()));
     li.append(head, renderRichText(text));
 
     const actions = el("div", "msg-actions");
@@ -987,7 +1048,7 @@
       if (!streamLi || !streamLi.isConnected) {
         streamLi = el("li", "msg reply");
         const head = el("div", "msg-head");
-        head.append(el("span", "label-sm who", "Zyros"), el("span", "mono-sm muted", clock()));
+        head.append(buildWho("reply", "Zyros"), el("span", "mono-sm muted", clock()));
         const body = el("div", "msg-body body-md");
         body.append(el("p"));
         streamLi.append(head, body);
@@ -1029,12 +1090,19 @@
       if (!activeTrace) activeTrace = createTraceGroup();
       activeTrace.addTool(d.name, d.args);
       addStep(d.name, d.args);
-      if (SEARCH_TOOLS.has(d.name)) orb?.setState("searching");
+      clearTimeout(orbToolTimer);
+      orb?.setIdle?.(false);
+      orb?.setState(orbStateForTool(d.name));
     },
     tool_result: (d) => {
       activeTrace?.finishTool(d.result);
       finishStep(d.result);
-      if (state === "thinking") orb?.setState("thinking");
+      clearTimeout(orbToolTimer);
+      if (state === "thinking") {
+        orbToolTimer = setTimeout(() => {
+          if (state === "thinking") orb?.setState("thinking");
+        }, 450);
+      }
       if (d.name === "remember" || d.name === "forget") loadMemory();
       if (d.name === "create_skill" || d.name === "delete_skill") loadSkills();
     },
@@ -1165,6 +1233,13 @@
   // --- Eylem Düğmeleri & Kısayollar -----------------------------------------
   $("cancel-task").onclick = () => api("cancel_task");
   $("hero-orb").onclick = () => { if (state === "speaking") api("stop_speaking"); else api("wake"); };
+  $("hero-orb").addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (state === "idle" || state === "listening") {
+      orb?.setIdle?.(true);
+      orb?.triggerFunShow?.();
+    }
+  });
   $("stop").onclick = () => {
     if (state === "thinking") api("cancel_task");
     else if (state === "speaking") api("stop_speaking");
@@ -1333,6 +1408,10 @@
   $("pick-model").onclick = async () => {
     const path = await api("pick_model");
     if (path) addModelOption(path).selected = true;
+  };
+  $("create-shortcut").onclick = async () => {
+    const msg = await api("create_shortcut");
+    if (msg) toast(msg);
   };
   $("settings-cancel").onclick = closeSettings;
   $("settings").addEventListener("click", (e) => { if (e.target === $("settings")) closeSettings(); });

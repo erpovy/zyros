@@ -2116,3 +2116,41 @@ def test_hud_open_external_allows_only_https_and_links_valid(monkeypatch):
         "https://huggingface.co/Systran/faster-whisper-small",
     ):
         assert f'data-url="{expected}"' in html
+
+
+def test_logo_assets_present_and_referenced():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    hud = root / "zyros" / "hud"
+    assert (hud / "zyros-logo.svg").is_file()
+    assert (hud / "zyros-icon.svg").is_file()
+    assert (hud / "zyros.ico").is_file() and (hud / "zyros.ico").stat().st_size > 100
+
+    html = (hud / "index.html").read_text(encoding="utf-8")
+    assert "zyros-logo.svg" in html and "zyros-icon.svg" in html and "zyros.ico" in html
+    assert "brand-icon" in html and "create-shortcut" in html
+    main_py = (root / "zyros" / "__main__.py").read_text(encoding="utf-8")
+    assert "zyros.ico" in main_py and "SetCurrentProcessExplicitAppUserModelID" in main_py
+    assert "zyros.ico" in (root / "zyros" / "tray.py").read_text(encoding="utf-8")
+    assert "zyros.ico" in (root / "zyros" / "app.py").read_text(encoding="utf-8")
+    assert "zyros.ico" in (root / "zyros" / "builtin_skills" / "hatirlatici_kur" / "skill.py").read_text(encoding="utf-8")
+    assert "zyros-icon.svg" in (hud / "hud.js").read_text(encoding="utf-8")
+    assert "zyros-logo.svg" in (root / "README.md").read_text(encoding="utf-8")
+
+
+def test_speaking_orb_shapes_and_tool_mapping():
+    from pathlib import Path
+
+    hud_dir = Path(__file__).resolve().parent.parent / "zyros" / "hud"
+    orb_js = (hud_dir / "speaking-orb.js").read_text(encoding="utf-8")
+    hud_js = (hud_dir / "hud.js").read_text(encoding="utf-8")
+
+    for shape in ("listening", "thinking", "searching", "speaking", "done", "coding", "vision", "music", "files", "memory", "timer", "shield"):
+        assert f'"{shape}"' in orb_js
+    for show in ("z_logo", "wink", "saturn", "star", "infinity", "galaxy"):
+        assert f'"{show}"' in orb_js
+    assert "setIdle(" in orb_js and "triggerFunShow(" in orb_js
+    assert "function orbStateForTool(" in hud_js
+    for target in ('"vision"', '"music"', '"shield"', '"timer"', '"memory"', '"files"', '"coding"', '"searching"'):
+        assert target in hud_js

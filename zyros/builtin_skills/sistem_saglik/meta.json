@@ -1,5 +1,5 @@
 {
-  "description": "CPU, RAM, disk, pil, GPU sıcaklığı ve en çok bellek kullanan uygulamaların sistem sağlığı özetini verir.",
+  "description": "CPU, RAM, disk, pil, GPU sıcaklığı, ağ trafiği ve en çok bellek/CPU kullanan uygulamaların sistem sağlığı özetini verir.",
   "parameters": {
     "type": "object",
     "properties": {
@@ -12,5 +12,5 @@
   },
   "risks": [],
   "mutating": false,
-  "version": 1
+  "version": 2
 }

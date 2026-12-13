@@ -1,16 +1,24 @@
 {
-  "description": "Belirtilen şehir için anlık hava durumu ve 3 günlük tahmini getirir.",
+  "description": "Belirtilen şehir için anlık hava durumu, 7 güne kadar günlük ve isteğe bağlı saatlik tahmin getirir.",
   "parameters": {
     "type": "object",
     "properties": {
       "city": {
         "type": "string",
         "description": "Şehir adı (zorunlu; kullanıcı belirtmediyse ve hafızada kayıtlı şehri yoksa tahmin etme, önce kullanıcıya sor)"
+      },
+      "days": {
+        "type": "integer",
+        "description": "Tahmin gün sayısı (1-7, varsayılan 3)"
+      },
+      "hourly": {
+        "type": "boolean",
+        "description": "true ise önümüzdeki 8 saatin saatlik tahminini de ekler"
       }
     },
     "required": ["city"]
   },
   "risks": [],
   "mutating": false,
-  "version": 1
+  "version": 2
 }

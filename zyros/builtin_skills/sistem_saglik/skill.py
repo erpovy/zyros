@@ -1,4 +1,4 @@
-"""CPU, RAM, disk, pil, GPU sıcaklığı ve en çok bellek kullanan süreçlerin özetini çıkarır."""
+"""CPU, RAM, disk, pil, GPU sıcaklığı, ağ trafiği ve en çok kaynak kullanan süreçlerin özetini çıkarır."""
 from __future__ import annotations
 
 import datetime as dt
@@ -55,19 +55,31 @@ def run(top_n: int = 5) -> str:
     gpu = _gpu_summary()
     if gpu:
         lines.append("GPU: " + gpu)
+    try:
+        net = psutil.net_io_counters()
+        if net:
+            lines.append(f"Ağ (toplam): İndirilen {net.bytes_recv / (1024**3):.2f} GB | Gönderilen {net.bytes_sent / (1024**3):.2f} GB")
+    except Exception:
+        pass
 
-    procs: list[tuple[float, str, int]] = []
-    for proc in psutil.process_iter(["pid", "name", "memory_info"]):
+    procs: list[tuple[float, float, str, int]] = []
+    for proc in psutil.process_iter(["pid", "name", "memory_info", "cpu_percent"]):
         try:
             mem = proc.info["memory_info"]
             mb = (mem.rss / (1024 ** 2)) if mem else 0.0
-            if mb > 5:
-                procs.append((mb, proc.info["name"] or "?", proc.info["pid"]))
+            cp = float(proc.info.get("cpu_percent") or 0.0)
+            if mb > 5 or cp > 1.0:
+                procs.append((mb, cp, proc.info["name"] or "?", proc.info["pid"]))
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-    procs.sort(reverse=True)
-    if procs:
+    by_ram = sorted(procs, key=lambda x: x[0], reverse=True)
+    if by_ram:
         lines.append("En çok RAM kullananlar:")
-        for mb, pname, pid in procs[:n]:
+        for mb, _, pname, pid in by_ram[:n]:
             lines.append(f"- {pname} (PID {pid}): {mb:.0f} MB")
+    by_cpu = [p for p in sorted(procs, key=lambda x: x[1], reverse=True) if p[1] >= 1.0]
+    if by_cpu:
+        lines.append("En çok CPU kullananlar:")
+        for _, cp, pname, pid in by_cpu[:n]:
+            lines.append(f"- {pname} (PID {pid}): %{cp:.1f}")
     return "\n".join(lines)

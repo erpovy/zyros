@@ -1,11 +1,15 @@
 {
-  "description": "Ekran parlaklığını (%0-100) veya Windows koyu/açık temasını ayarlar ya da mevcut durumu okur.",
+  "description": "Ekran parlaklığını (%0-100 veya göreli +/- delta) ve Windows koyu/açık temasını ayarlar ya da mevcut durumu okur.",
   "parameters": {
     "type": "object",
     "properties": {
       "brightness": {
         "type": "integer",
-        "description": "Parlaklık yüzdesi (0-100)"
+        "description": "Mutlak parlaklık yüzdesi (0-100)"
+      },
+      "delta": {
+        "type": "integer",
+        "description": "Göreli parlaklık değişimi (ör. 20 artırır, -20 azaltır)"
       },
       "theme": {
         "type": "string",
@@ -17,5 +21,5 @@
   },
   "risks": [],
   "mutating": true,
-  "version": 1
+  "version": 2
 }

@@ -1,0 +1,25 @@
+{
+  "description": "Dosya veya klasörleri ZIP olarak sıkıştırır, ZIP arşivinin içeriğini listeler veya güvenli biçimde klasöre çıkartır.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["zip", "unzip", "list"],
+        "description": "zip: sıkıştır, unzip: arşiv aç, list: içeriği listele"
+      },
+      "source": {
+        "type": "string",
+        "description": "Kaynak dosya, klasör veya .zip yolu"
+      },
+      "destination": {
+        "type": "string",
+        "description": "Hedef .zip dosyası veya çıkartılacak klasör (isteğe bağlı)"
+      }
+    },
+    "required": ["action", "source"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

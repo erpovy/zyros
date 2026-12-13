@@ -52,8 +52,52 @@ def set_autostart(enabled: bool) -> bool:
         return is_autostart_enabled()
 
 
+def create_desktop_shortcut() -> str:
+    """Masaüstüne Zyros Z simgeli kısayol (Zyros.lnk) oluşturur."""
+    import subprocess
+    root = Path(__file__).resolve().parent.parent
+    target = root / "baslat.bat"
+    ico = root / "zyros" / "hud" / "zyros.ico"
+    if not target.is_file():
+        return "HATA: baslat.bat bulunamadı."
+    t_q = str(target).replace("'", "''")
+    w_q = str(root).replace("'", "''")
+    i_q = f"{ico},0".replace("'", "''") if ico.is_file() else ""
+    icon_line = f"$sc.IconLocation = '{i_q}'; " if i_q else ""
+    ps = (
+        "$desktop = [Environment]::GetFolderPath('Desktop'); "
+        "$lnk = Join-Path $desktop 'Zyros.lnk'; "
+        "$sh = New-Object -ComObject WScript.Shell; "
+        "$sc = $sh.CreateShortcut($lnk); "
+        f"$sc.TargetPath = '{t_q}'; "
+        f"$sc.WorkingDirectory = '{w_q}'; "
+        "$sc.Description = 'Zyros Sesli Asistan'; "
+        f"{icon_line}"
+        "$sc.Save(); "
+        "$lnk"
+    )
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=15, creationflags=no_win,
+        )
+        if proc.returncode == 0:
+            return "Masaüstü kısayolu oluşturuldu (Zyros.lnk)."
+        return f"Kısayol oluşturulamadı: {(proc.stderr or proc.stdout).strip()[:120]}"
+    except Exception as exc:
+        return f"Kısayol oluşturulamadı: {type(exc).__name__}"
+
+
 def _create_tray_icon(drawing_mod):
-    """Obsidian zemin üzerinde altın Zyros çember simgesi üretir."""
+    """Zyros.ico dosyasından veya programatik Z monogramından tepsi simgesi üretir."""
+    ico = Path(__file__).parent / "hud" / "zyros.ico"
+    if ico.is_file():
+        try:
+            return drawing_mod.Icon(str(ico))
+        except Exception:
+            pass
     try:
         bmp = drawing_mod.Bitmap(32, 32)
         g = drawing_mod.Graphics.FromImage(bmp)
@@ -61,10 +105,16 @@ def _create_tray_icon(drawing_mod):
         bg = drawing_mod.Color.FromArgb(255, 11, 11, 14)
         gold = drawing_mod.Color.FromArgb(255, 232, 197, 110)
         g.Clear(bg)
-        pen = drawing_mod.Pen(gold, 2.5)
-        g.DrawEllipse(pen, 4, 4, 24, 24)
+        pen = drawing_mod.Pen(gold, 1.5)
+        g.DrawRectangle(pen, 2, 2, 27, 27)
         brush = drawing_mod.SolidBrush(gold)
-        g.FillEllipse(brush, 12, 12, 8, 8)
+        pts = [
+            drawing_mod.Point(9, 8), drawing_mod.Point(24, 8), drawing_mod.Point(24, 10),
+            drawing_mod.Point(12, 22), drawing_mod.Point(24, 22), drawing_mod.Point(22, 24),
+            drawing_mod.Point(8, 24), drawing_mod.Point(8, 22), drawing_mod.Point(20, 10),
+            drawing_mod.Point(8, 10),
+        ]
+        g.FillPolygon(brush, pts)
         pen.Dispose()
         brush.Dispose()
         g.Dispose()

@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Zyros Komuta Merkezi</title>
+<link rel="icon" type="image/svg+xml" href="zyros-icon.svg">
+<link rel="shortcut icon" href="zyros.ico">
 <link rel="stylesheet" href="hud.css">
 </head>
 <body data-state="booting" data-booting="1">
@@ -46,14 +48,7 @@
   <div id="boot-splash" class="boot-splash" role="dialog" aria-label="Zyros başlatılıyor">
     <div class="flux-shell">
       <div class="flux-brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 3"/>
-            <circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="1.75"/>
-            <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
-          </svg>
-        </div>
-        <span class="flux-brand-name">ZYROS ÇEKİRDEK</span>
+        <img src="zyros-logo.svg" alt="Zyros" class="flux-logo">
       </div>
       <div id="flux-stage" class="flux-stage"></div>
       <div id="flux-track" class="flux-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0% – sistemler başlatılıyor" aria-label="Yükleniyor">
@@ -74,16 +69,10 @@
     <header class="topbar">
       <!-- Marka & Yerel Gizlilik Kilidi -->
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 3"/>
-            <circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="1.75"/>
-            <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
-          </svg>
-        </div>
+        <img src="zyros-icon.svg" alt="" class="brand-icon" aria-hidden="true">
         <div class="brand-text">
           <div class="row">
-            <span class="title-md">ZYROS ÇEKİRDEK</span>
+            <img src="zyros-logo.svg" alt="Zyros" class="brand-logo">
             <button id="brain-badge" type="button" class="badge badge-success" role="status" title="Beyin ve model ayarlarını aç">Yerel • Çevrimdışı</button>
           </div>
           <span id="brain-line" class="mono-sm muted">beyin: — • 0 Byte Bulut Aktarımı</span>
@@ -395,7 +384,10 @@
   <!-- Beyin Ayarları Modalı -->
   <div id="settings" class="overlay" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
     <form id="settings-form" class="modal" autocomplete="off">
-      <h2 id="settings-title" class="headline-md">Beyin ayarları</h2>
+      <div class="row">
+        <img src="zyros-icon.svg" alt="" class="modal-icon" aria-hidden="true">
+        <h2 id="settings-title" class="headline-md">Beyin ayarları</h2>
+      </div>
       <fieldset>
         <legend class="body-md muted">Zyros hangi modelle düşünsün?</legend>
         <label class="opt"><input type="radio" name="brain" value="local">
@@ -460,6 +452,7 @@
           <input type="checkbox" id="pref-autostart">
           <span><span class="label-lg">Windows açılışında başlat</span><small class="body-md muted">Oturum açıldığında Zyros'u otomatik çalıştırır.</small></span>
         </label>
+        <button type="button" id="create-shortcut" class="btn-secondary"><span class="label-lg">Masaüstüne Zyros kısayolu oluştur</span></button>
       </div>
       <details class="help-box">
         <summary class="label-sm">Model indirip nereye koyacağım?</summary>

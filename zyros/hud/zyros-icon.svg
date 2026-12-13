@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="zyros icon">
+  <defs>
+    <linearGradient id="zyrosGold" x1="40" y1="40" x2="216" y2="216" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF2B2" />
+      <stop offset="18%" stop-color="#E5BE62" />
+      <stop offset="38%" stop-color="#B68322" />
+      <stop offset="56%" stop-color="#F8E18E" />
+      <stop offset="78%" stop-color="#CFA034" />
+      <stop offset="100%" stop-color="#8F6314" />
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#0B0B0E" stroke="url(#zyrosGold)" stroke-width="6" />
+  <g transform="translate(128 128) scale(1.22) translate(-111.5 -115)">
+    <path fill="url(#zyrosGold)" d="M 69 50 L 165 50 L 165 60 L 85 163 L 165 163 L 154 180 L 58 180 L 58 170 L 138 67 L 58 67 Z" />
+  </g>
+</svg>

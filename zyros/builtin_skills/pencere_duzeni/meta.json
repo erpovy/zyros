@@ -1,12 +1,12 @@
 {
-  "description": "Bir pencereyi ekranın soluna, sağına, tam ekranına yerleştirir veya iki pencereyi yan yana hizalar.",
+  "description": "Bir pencereyi sola, sağa, ortaya, tam ekrana yerleştirir, küçültür/kapatır veya pencereleri yan yana / alt-üst / dörtlü ızgara hizalar.",
   "parameters": {
     "type": "object",
     "properties": {
       "layout": {
         "type": "string",
-        "enum": ["sol", "sag", "tam", "yan_yana"],
-        "description": "Pencere düzeni"
+        "enum": ["sol", "sag", "ortala", "tam", "kucult", "kapat", "yan_yana", "ust_alt", "dortlu"],
+        "description": "Pencere düzeni veya eylemi"
       },
       "title": {
         "type": "string",
@@ -14,12 +14,20 @@
       },
       "second_title": {
         "type": "string",
-        "description": "yan_yana düzeninde sağa alınacak ikinci pencere başlığı"
+        "description": "İkinci pencere başlığı"
+      },
+      "third_title": {
+        "type": "string",
+        "description": "Dörtlü ızgarada üçüncü pencere başlığı"
+      },
+      "fourth_title": {
+        "type": "string",
+        "description": "Dörtlü ızgarada dördüncü pencere başlığı"
       }
     },
     "required": ["layout", "title"]
   },
   "risks": [],
   "mutating": true,
-  "version": 1
+  "version": 2
 }

@@ -164,7 +164,22 @@ body[data-booting="1"] .app { opacity: 0; transform: scale(.985); pointer-events
   padding: 10px var(--page); background: rgba(13, 12, 11, .82); border-bottom: 1px solid var(--outline-variant);
   backdrop-filter: blur(10px);
 }
+.flux-logo {
+  height: 58px; width: auto; display: block;
+  filter: drop-shadow(0 0 18px rgba(232, 197, 110, .28));
+}
 .brand { display: flex; align-items: center; gap: var(--g-md); min-width: 0; }
+.brand-icon {
+  width: 34px; height: 34px; border-radius: 8px; flex: none; display: block;
+  box-shadow: 0 0 12px rgba(232, 197, 110, .18);
+}
+.modal-icon { width: 24px; height: 24px; border-radius: 6px; flex: none; display: block; }
+.who-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.zyros-avatar { width: 16px; height: 16px; border-radius: 4px; flex: none; display: block; }
+.brand-logo {
+  height: 30px; width: auto; display: block; flex: none;
+  filter: drop-shadow(0 0 10px rgba(232, 197, 110, .22));
+}
 .brand-mark {
   width: 36px; height: 36px; flex: none; display: grid; place-items: center; color: var(--primary);
   background: var(--surface-lowest); border: 1px solid rgba(232, 197, 110, .32); border-radius: var(--r);

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="zyros/hud/zyros-logo.svg" alt="Zyros" width="260">
+</p>
+
 # Zyros
 
 Windows bilgisayarını sesle yöneten, görevleri araçlarla gerçekten yapan ve kendine yeni yetenekler yazabilen kişisel yapay zekâ asistanı.

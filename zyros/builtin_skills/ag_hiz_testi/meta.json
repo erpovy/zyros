@@ -1,0 +1,25 @@
+{
+  "description": "Yerel/genel IP adresini gösterir, ping atar, TCP portunu yoklar ve internet indirme hızını ölçer.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["summary", "ping", "speed", "port"],
+        "description": "summary: IP ve gecikme özeti, ping: ping testi, speed: indirme hızı ölç, port: TCP port kontrolü"
+      },
+      "host": {
+        "type": "string",
+        "description": "Hedef alan adı veya IP (varsayılan '1.1.1.1')"
+      },
+      "port": {
+        "type": "integer",
+        "description": "action='port' için TCP port numarası (varsayılan 443)"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "mutating": false,
+  "version": 1
+}

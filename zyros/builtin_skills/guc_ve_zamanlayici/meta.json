@@ -1,0 +1,21 @@
+{
+  "description": "Bilgisayarı kapatır, yeniden başlatır, uyku/hazırda bekletme moduna alır veya zamanlanmış kapatmayı iptal eder.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["shutdown", "restart", "sleep", "hibernate", "cancel"],
+        "description": "shutdown: kapat, restart: yeniden başlat, sleep: uyku, hibernate: hazırda beklet, cancel: zamanlanmış kapatmayı iptal et"
+      },
+      "minutes": {
+        "type": "number",
+        "description": "Kaç dakika sonra kapatılacağı/yeniden başlatılacağı (varsayılan 0 = hemen)"
+      }
+    },
+    "required": ["action"]
+  },
+  "risks": ["delete"],
+  "mutating": true,
+  "version": 1
+}

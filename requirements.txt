@@ -12,6 +12,7 @@ psutil
 pyautogui
 pycaw
 pygetwindow
+pypdf
 pyperclip
 pytest
 pywebview

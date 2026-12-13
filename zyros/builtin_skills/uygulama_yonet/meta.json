@@ -1,0 +1,37 @@
+{
+  "description": "Çalışan uygulamaları ve bellek kullanımlarını listeler, uygulama arar, TCP portunu kullanan süreci bulur veya takılan uygulamayı kapatır.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["list", "find", "close", "port"],
+        "description": "list: en çok bellek kullananlar, find: isimle ara, close: kapat, port: portu kullanan süreci bul"
+      },
+      "name": {
+        "type": "string",
+        "description": "Uygulama adı (ör. 'chrome', 'notepad')"
+      },
+      "pid": {
+        "type": "integer",
+        "description": "Kapatılacak sürecin PID numarası"
+      },
+      "port": {
+        "type": "integer",
+        "description": "Sorgulanacak TCP port numarası (ör. 8080)"
+      },
+      "force": {
+        "type": "boolean",
+        "description": "true ise zorla sonlandırır (kill)"
+      },
+      "top_n": {
+        "type": "integer",
+        "description": "Listelenecek süreç sayısı (varsayılan 10)"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

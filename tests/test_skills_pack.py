@@ -28,6 +28,12 @@ EXPECTED_SKILLS = {
     "sistem_saglik",
     "pencere_duzeni",
     "git_ozet",
+    "guc_ve_zamanlayici",
+    "uygulama_yonet",
+    "pomodoro_odak",
+    "arsiv_islem",
+    "ag_hiz_testi",
+    "pano_gecmisi",
 }
 
 
@@ -56,7 +62,7 @@ def test_all_14_builtin_skills_load_and_validate(tmp_path):
 
     reg = Registry()
     mgr = SkillManager(tmp_path, reg, safety.deny_all, builtin_root=BUILTIN_SKILLS_DIR)
-    assert mgr.load_all() == 14
+    assert mgr.load_all() == 20
     listed = {item["tool"]: item for item in mgr.list_skills()}
     assert set(listed) == {f"skill_{n}" for n in EXPECTED_SKILLS}
     assert all(item["builtin"] is True for item in listed.values())
@@ -65,7 +71,7 @@ def test_all_14_builtin_skills_load_and_validate(tmp_path):
 def test_builtin_disable_show_and_user_override(tmp_path):
     reg = Registry()
     mgr = SkillManager(tmp_path, reg, safety.deny_all, builtin_root=BUILTIN_SKILLS_DIR)
-    assert mgr.load_all() == 14
+    assert mgr.load_all() == 20
 
     assert "def run(" in mgr.show_skill("skill_hava_durumu")
     assert "devre dışı" in mgr.delete_skill("skill_hava_durumu")
@@ -75,7 +81,7 @@ def test_builtin_disable_show_and_user_override(tmp_path):
     # Yeniden yüklenince devre dışı kalmaya devam etmeli
     reg2 = Registry()
     mgr2 = SkillManager(tmp_path, reg2, safety.deny_all, builtin_root=BUILTIN_SKILLS_DIR)
-    assert mgr2.load_all() == 13
+    assert mgr2.load_all() == 19
     assert reg2.get("skill_hava_durumu") is None
     assert [d["tool"] for d in mgr2.disabled_builtins()] == ["skill_hava_durumu"]
 
@@ -247,9 +253,149 @@ def test_hava_doviz_and_youtube_parsing_offline(monkeypatch):
     d_out = doviz.run("USD,EUR")
     assert "USD/TRY: Alış 35.10 / Satış 35.20" in d_out and "Gram Altın: Alış 3100 TL / Satış 3125 TL" in d_out
 
+    # Döviz çevirici (yt.httpx.get üzerine yazılmadan önce)
+    conv = doviz.run(amount=100, from_currency="USD", to_currency="TRY")
+    assert "100 USD = 3,520.00 TRY" in conv
+
     yt = _load_module("youtube_play")
     opened = []
     monkeypatch.setattr(yt.httpx, "get", lambda *a, **kw: httpx.Response(200, request=httpx.Request("GET", a[0]), text='{"videoId":"dQw4w9WgXcQ"}'))
     monkeypatch.setattr(yt.webbrowser, "open", lambda u: opened.append(u) or True)
     y_out = yt.run("test")
     assert opened == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"] and "dQw4w9WgXcQ" in y_out
+
+    # YouTube list_only & index
+    opened.clear()
+    yt_html = '{"videoId":"aaaaaaaaaaa","title":{"runs":[{"text":"Birinci"}]}} {"videoId":"bbbbbbbbbbb","title":{"runs":[{"text":"İkinci"}]}}'
+    monkeypatch.setattr(yt.httpx, "get", lambda *a, **kw: httpx.Response(200, request=httpx.Request("GET", a[0]), text=yt_html))
+    listed = yt.run("deneme", list_only=True)
+    assert "1. Birinci" in listed and "2. İkinci" in listed and opened == []
+    picked = yt.run("deneme", index=2)
+    assert opened == ["https://www.youtube.com/watch?v=bbbbbbbbbbb"] and "2." in picked
+
+
+def test_upgraded_pdf_xlsx_pptx_notes_and_sort_undo(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZYROS_DATA_DIR", str(tmp_path))
+
+    # XLSX ve PPTX okuma
+    pdf_py = BUILTIN_SKILLS_DIR / "pdf_oku_ozetle" / "skill.py"
+    xlsx = tmp_path / "tablo.xlsx"
+    with zipfile.ZipFile(xlsx, "w") as zf:
+        zf.writestr(
+            "xl/sharedStrings.xml",
+            '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Ürün</t></si><si><t>Fiyat</t></si></sst>',
+        )
+        zf.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+            '<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row>'
+            '<row><c t="inlineStr"><is><t>Klavye</t></is></c><c><v>1250</v></c></row>'
+            "</sheetData></worksheet>",
+        )
+    ok, x_out = run_skill_file(pdf_py, {"path": str(xlsx)})
+    assert ok and "Ürün | Fiyat" in x_out and "Klavye | 1250" in x_out
+
+    pptx = tmp_path / "sunum.pptx"
+    with zipfile.ZipFile(pptx, "w") as zf:
+        zf.writestr(
+            "ppt/slides/slide1.xml",
+            '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:t>Zyros Sunum Başlığı</a:t></p:sld>',
+        )
+    ok, p_out = run_skill_file(pdf_py, {"path": str(pptx)})
+    assert ok and "[Slayt 1]" in p_out and "Zyros Sunum Başlığı" in p_out
+
+    # gunluk_not pending / search / delete
+    note_py = BUILTIN_SKILLS_DIR / "gunluk_not" / "skill.py"
+    run_skill_file(note_py, {"action": "todo", "text": "Rapor yaz", "date": "2026-12-13"})
+    run_skill_file(note_py, {"action": "add", "text": "Toplantı notu", "date": "2026-12-13"})
+    ok, pend = run_skill_file(note_py, {"action": "pending"})
+    assert ok and "Rapor yaz" in pend
+    ok, srch = run_skill_file(note_py, {"action": "search", "text": "Toplantı"})
+    assert ok and "Toplantı notu" in srch
+    ok, dlt = run_skill_file(note_py, {"action": "delete", "text": "Toplantı", "date": "2026-12-13"})
+    assert ok and "silindi" in dlt
+
+    # indirilenler_duzenle Kod kategorisi ve undo
+    sort_dir = tmp_path / "sort"
+    sort_dir.mkdir()
+    (sort_dir / "app.py").write_text("print(1)", encoding="utf-8")
+    sort_py = BUILTIN_SKILLS_DIR / "indirilenler_duzenle" / "skill.py"
+    ok, res = run_skill_file(sort_py, {"folder": str(sort_dir)})
+    assert ok and "Kod: 1" in res and (sort_dir / "Kod" / "app.py").is_file()
+    ok, u_res = run_skill_file(sort_py, {"folder": str(sort_dir), "undo": True})
+    assert ok and "Geri alındı" in u_res and (sort_dir / "app.py").is_file()
+    assert not (sort_dir / "Kod").exists()
+
+
+def test_new_6_builtin_skills_offline(tmp_path, monkeypatch):
+    import os
+    import sys
+    import types
+
+    monkeypatch.setenv("ZYROS_DATA_DIR", str(tmp_path))
+
+    # 1. arsiv_islem (zip, list, unzip + Zip-Slip koruması)
+    arsiv_py = BUILTIN_SKILLS_DIR / "arsiv_islem" / "skill.py"
+    src_dir = tmp_path / "proje"
+    src_dir.mkdir()
+    (src_dir / "merhaba.txt").write_text("zyros zip test", encoding="utf-8")
+    zip_file = tmp_path / "arsiv.zip"
+    ok, z_out = run_skill_file(arsiv_py, {"action": "zip", "source": str(src_dir), "destination": str(zip_file)})
+    assert ok and zip_file.is_file() and "ZIP oluşturuldu" in z_out
+    ok, l_out = run_skill_file(arsiv_py, {"action": "list", "source": str(zip_file)})
+    assert ok and "merhaba.txt" in l_out
+    unzip_dir = tmp_path / "cikti"
+    ok, u_out = run_skill_file(arsiv_py, {"action": "unzip", "source": str(zip_file), "destination": str(unzip_dir)})
+    assert ok and (unzip_dir / "proje" / "merhaba.txt").read_text(encoding="utf-8") == "zyros zip test"
+
+    evil_zip = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil_zip, "w") as zf:
+        zf.writestr("../../kotu.txt", "boom")
+    ok, e_out = run_skill_file(arsiv_py, {"action": "unzip", "source": str(evil_zip), "destination": str(unzip_dir)})
+    assert ok and "Zip-Slip" in e_out
+
+    # 2. pomodoro_odak (start, status, stop, stats + reminders.json senkronu)
+    pomo_py = BUILTIN_SKILLS_DIR / "pomodoro_odak" / "skill.py"
+    ok, st_out = run_skill_file(pomo_py, {"action": "start", "minutes": 25, "task": "Kodlama"})
+    assert ok and "başlatıldı" in st_out
+    rems = json.loads((tmp_path / "reminders.json").read_text(encoding="utf-8"))
+    assert len(rems) == 1 and "Kodlama" in rems[0]["message"]
+    ok, s_out = run_skill_file(pomo_py, {"action": "status"})
+    assert ok and "Kodlama" in s_out
+    ok, sp_out = run_skill_file(pomo_py, {"action": "stop"})
+    assert ok and "durduruldu" in sp_out
+    ok, stat_out = run_skill_file(pomo_py, {"action": "stats"})
+    assert ok and "Bugün tamamlanan Pomodoro" in stat_out
+
+    # 3. pano_gecmisi (save, list, search, restore, clear)
+    clip = {"val": "gizli metin"}
+    monkeypatch.setitem(sys.modules, "pyperclip", types.SimpleNamespace(paste=lambda: clip["val"], copy=lambda v: clip.__setitem__("val", v)))
+    pano = _load_module("pano_gecmisi")
+    assert "kaydedildi" in pano.run("save")
+    assert "gizli metin" in pano.run("list")
+    assert "gizli metin" in pano.run("search", query="gizli")
+    clip["val"] = "baska"
+    assert "geri yüklendi" in pano.run("restore", index=1) and clip["val"] == "gizli metin"
+    assert "temizlendi" in pano.run("clear")
+
+    # 4. uygulama_yonet (list, find, self-PID koruması)
+    proc_mod = _load_module("uygulama_yonet")
+    assert "En çok bellek kullanan uygulamalar" in proc_mod.run("list", top_n=3)
+    assert "HATA: Kritik veya etkin süreç kapatılamaz" in proc_mod.run("close", pid=os.getpid())
+
+    # 5. guc_ve_zamanlayici (mocked shutdown)
+    pwr = _load_module("guc_ve_zamanlayici")
+    cmds = []
+    monkeypatch.setattr(pwr, "_run_shutdown", lambda args: cmds.append(args) or (0, "ok"))
+    assert "600 saniye" in pwr.run("shutdown", minutes=10)
+    assert cmds[-1] == ["shutdown", "/s", "/t", "600"]
+    assert "iptal edildi" in pwr.run("cancel")
+
+    # 6. ag_hiz_testi (host doğrulama ve mocked summary/port)
+    net = _load_module("ag_hiz_testi")
+    assert net.run("ping", host="1.1.1.1 & calc").startswith("HATA:")
+    monkeypatch.setattr(net, "_tcp_ping", lambda h, p, timeout=2.0: 12.4)
+    monkeypatch.setattr(net.httpx, "get", lambda *a, **kw: httpx.Response(200, request=httpx.Request("GET", a[0]), text="198.51.100.2"))
+    assert "198.51.100.2" in net.run("summary") and "12 ms" in net.run("summary")
+    assert "açık" in net.run("port", host="1.1.1.1", port=443)

@@ -1,17 +1,55 @@
-// Zyros Speaking Orb — WebGL / Canvas parçacık küresi ve uçuşan parçacık altyazı motoru.
+// Zyros Speaking Orb — WebGL / Canvas parçacık küresi, işleme göre 3B şekil değiştirme ve bekleme animasyonları.
 // Temel kaynak: Ship Notes (aqualang89/shipnotes-components, MIT) — Zyros'un çevrimdışı WebView HUD'una uyarlanmıştır.
 (() => {
-  const NAMES = ["listening", "thinking", "searching", "speaking", "done"];
-  const COLORS = [
-    [238, 196, 102], // listening (şampanya altın)
-    [212, 160, 62],  // thinking (derin kehribar altın)
-    [250, 224, 150], // searching (açık platin altın)
-    [255, 206, 92],  // speaking (parlak erimiş altın)
-    [136, 239, 194], // done (zümrüt onay)
+  const NAMES = [
+    "listening", "thinking", "searching", "speaking", "done",
+    "coding", "vision", "music", "files", "memory", "timer", "shield",
   ];
+  const COLORS = [
+    [238, 196, 102], // 0: listening (şampanya altın)
+    [212, 160, 62],  // 1: thinking (kehribar altın)
+    [250, 224, 150], // 2: searching (açık platin altın)
+    [255, 206, 92],  // 3: speaking (parlak erimiş altın)
+    [136, 239, 194], // 4: done (zümrüt onay)
+    [244, 184, 89],  // 5: coding (3B küp & oktahedron)
+    [255, 240, 184], // 6: vision (tarayıcı göz)
+    [255, 213, 107], // 7: music (dairesel ekolayzer)
+    [230, 169, 87],  // 8: files (katmanlı belge düzlemleri)
+    [245, 226, 184], // 9: memory (çift sarmal DNA)
+    [255, 184, 92],  // 10: timer (kum saati)
+    [255, 152, 79],  // 11: shield (onay kalkanı)
+  ];
+  const IDLE_SHOWS = ["z_logo", "wink", "saturn", "star", "infinity", "galaxy"];
+  const IDLE_DURATION = 4.6;
+  const IDLE_COOLDOWN_MIN = 8.5;
+  const IDLE_COOLDOWN_MAX = 12.5;
   const SPK = 3;
   const TAU = Math.PI * 2;
   const SEED_CACHE = new Map();
+
+  // Zyros Z monogram köşeleri (zyros-logo.svg ile aynı oranlar)
+  const Z_POLY = [
+    [69, 50], [165, 50], [165, 60], [85, 163], [165, 163],
+    [154, 180], [58, 180], [58, 170], [138, 67], [58, 67],
+  ].map(([x, y]) => [(x - 111.5) * 2.25, (y - 115) * 2.25]);
+
+  // 3B Küp kenar çiftleri (coding modu)
+  const CUBE_VERTS = [
+    [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+    [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1],
+  ];
+  const CUBE_EDGES = [
+    [0, 1], [1, 2], [2, 3], [3, 0],
+    [4, 5], [5, 6], [6, 7], [7, 4],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+
+  // 5 köşeli yıldız (idle "star" gösterisi)
+  const STAR_PTS = Array.from({ length: 10 }, (_, idx) => {
+    const a = (idx / 10) * TAU - Math.PI / 2;
+    const rad = idx % 2 === 0 ? 185 : 82;
+    return [Math.cos(a) * rad, Math.sin(a) * rad];
+  });
 
   function seedsFor(count) {
     const jitter = count > 1000 ? ((1 - 1000 / count) * 1.6) / Math.sqrt(count) : 0;
@@ -110,6 +148,16 @@
     return text;
   }
 
+  function polySample(poly, u) {
+    const n = poly.length;
+    const f = clamp(u, 0, 0.999999) * n;
+    const idx = f | 0;
+    const frac = f - idx;
+    const a = poly[idx];
+    const b = poly[(idx + 1) % n];
+    return [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac];
+  }
+
   const VS =
     "attribute vec2 p;attribute vec3 d;uniform vec2 res;varying float a;varying float s;" +
     "void main(){float size=max(d.x,2.0);float k=min(1.0,d.x*d.x/(size*size));a=d.y*k;s=d.z*k;" +
@@ -198,6 +246,20 @@
       this.line = null;
       this.frame = 0;
       this.glyphCache = new Map();
+
+      // Bekleme (idle) eğlenceli gösteri durumu
+      this._idle = false;
+      this._idleShowIdx = -1;
+      this._idleShowName = "";
+      this._idleShowStart = 0;
+      this._nextIdleAt = 4.5;
+      this._idleMix = 0;
+
+      // İmleç paralaks bakışı
+      this._targetGazeX = 0;
+      this._targetGazeY = 0;
+      this._gazeX = 0;
+      this._gazeY = 0;
     }
 
     mount() {
@@ -233,6 +295,20 @@
       this.observer.observe(this.root);
       this.resize();
 
+      this.onPointerMove = (e) => {
+        if (!this.orbBox || this.media?.matches) return;
+        const r = this.orbBox.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        this._targetGazeX = clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1, 1);
+        this._targetGazeY = clamp(((e.clientY - r.top) / r.height) * 2 - 1, -1, 1);
+      };
+      this.onPointerLeave = () => {
+        this._targetGazeX = 0;
+        this._targetGazeY = 0;
+      };
+      this.orbBox?.addEventListener("pointermove", this.onPointerMove);
+      this.orbBox?.addEventListener("pointerleave", this.onPointerLeave);
+
       this.onMotion = () => {
         cancelAnimationFrame(this.frame);
         this.last = 0;
@@ -246,6 +322,8 @@
       cancelAnimationFrame(this.frame);
       this.observer?.disconnect();
       this.media?.removeEventListener("change", this.onMotion);
+      this.orbBox?.removeEventListener("pointermove", this.onPointerMove);
+      this.orbBox?.removeEventListener("pointerleave", this.onPointerLeave);
     }
 
     start() {
@@ -258,7 +336,33 @@
 
     setState(v) {
       this._state = NAMES.includes(v) ? v : "listening";
+      if (this._state !== "listening") {
+        this._idleShowName = "";
+      }
       this.orbBox?.setAttribute("aria-label", `Ses çekirdeği: ${this._state}`);
+    }
+
+    setIdle(active) {
+      const next = !!active;
+      if (next && !this._idle) {
+        this._nextIdleAt = this.time + 3.2;
+      }
+      this._idle = next;
+      if (!next) {
+        this._idleShowName = "";
+      }
+    }
+
+    triggerFunShow(forcedName = "") {
+      if (this.media?.matches) return;
+      if (forcedName && IDLE_SHOWS.includes(forcedName)) {
+        this._idleShowName = forcedName;
+      } else {
+        this._idleShowIdx = (this._idleShowIdx + 1) % IDLE_SHOWS.length;
+        this._idleShowName = IDLE_SHOWS[this._idleShowIdx];
+      }
+      this._idleShowStart = this.time;
+      this._nextIdleAt = this.time + IDLE_DURATION + IDLE_COOLDOWN_MIN;
     }
 
     get level() {
@@ -296,8 +400,6 @@
       });
     }
 
-    // Piper TTS zaten Python'da konuştuğu için tarayıcı SpeechSynthesis kullanılmaz;
-    // parçacık-uçuşlu altyazı ve konuşma dalgası zamanlaması sürdürülür.
     sayText(text, opts = {}) {
       const cleaned = cleanCaptionText(text);
       if (!cleaned) {
@@ -349,6 +451,38 @@
       const k = 1 - Math.exp(-dt * 7);
       this.weights = this.weights.map((w, i) => w + ((NAMES[i] === this._state ? 1 : 0) - w) * k);
 
+      const gk = 1 - Math.exp(-dt * 6);
+      this._gazeX += (this._targetGazeX - this._gazeX) * gk;
+      this._gazeY += (this._targetGazeY - this._gazeY) * gk;
+
+      // Bekleme gösterileri zamanlayıcısı
+      const reduced = !!this.media?.matches;
+      let targetIdleMix = 0;
+      if (!reduced && this._idle && this._state === "listening") {
+        if (!this._idleShowName && this.time >= this._nextIdleAt) {
+          this._idleShowIdx = (this._idleShowIdx + 1) % IDLE_SHOWS.length;
+          this._idleShowName = IDLE_SHOWS[this._idleShowIdx];
+          this._idleShowStart = this.time;
+        }
+        if (this._idleShowName) {
+          const age = this.time - this._idleShowStart;
+          if (age >= IDLE_DURATION) {
+            this._idleShowName = "";
+            const span = IDLE_COOLDOWN_MAX - IDLE_COOLDOWN_MIN;
+            const pseudo = (Math.sin(this.time * 7.3) * 0.5 + 0.5);
+            this._nextIdleAt = this.time + IDLE_COOLDOWN_MIN + pseudo * span;
+          } else {
+            const fadeIn = clamp(age / 0.65);
+            const fadeOut = clamp((IDLE_DURATION - age) / 0.75);
+            targetIdleMix = ease(Math.min(fadeIn, fadeOut));
+          }
+        }
+      } else if (!this._idle || this._state !== "listening") {
+        this._idleShowName = "";
+      }
+      const mk = 1 - Math.exp(-dt * 6.5);
+      this._idleMix += (targetIdleMix - this._idleMix) * mk;
+
       const L = this.line;
       let raw = this._state === "speaking" ? this._externalEnv : 0;
       let lt = 0;
@@ -371,10 +505,12 @@
       }
       this.onsets = this.onsets.filter((o) => this.time - o < 1.2);
 
-      const reduced = !!this.media?.matches;
       this.paint(reduced ? 0 : this.time, this.weights, {
         env: reduced ? 0 : this.env,
         onsets: reduced ? [] : this.onsets,
+        idleMix: reduced ? 0 : this._idleMix,
+        idleShow: this._idleShowName,
+        idleAge: this._idleShowName ? this.time - this._idleShowStart : 0,
       });
       this.caption(L ? lt : 0, L);
       this.frame = requestAnimationFrame(this.tick);
@@ -384,6 +520,9 @@
       this.paint(t, this.weights || NAMES.map((n) => (n === this._state ? 1 : 0)), {
         env: this.env || 0,
         onsets: this.onsets || [],
+        idleMix: this._idleMix || 0,
+        idleShow: this._idleShowName || "",
+        idleAge: this._idleShowName ? this.time - this._idleShowStart : 0,
       });
     }
 
@@ -548,7 +687,7 @@
       g.globalCompositeOperation = "source-over";
     }
 
-    paint(t, w, { env, onsets }) {
+    paint(t, w, { env, onsets, idleMix = 0, idleShow = "", idleAge = 0 }) {
       const ctx = this.ctx;
       const size = this.canvas.width;
       if (!size) return;
@@ -561,8 +700,8 @@
       const rgb = [0, 1, 2].map((c) => Math.round(COLORS.reduce((s, col, i) => s + col[c] * w[i], 0)));
       const color = rgb.join(",");
       const ws = w[SPK];
-      const glow = 0.08 + 0.055 * env * ws;
-      const halo = ctx.createRadialGradient(HALF, HALF, 10, HALF, HALF, 255 + 15 * env * ws);
+      const glow = 0.08 + 0.055 * env * ws + 0.03 * idleMix;
+      const halo = ctx.createRadialGradient(HALF, HALF, 10, HALF, HALF, 255 + 15 * env * ws + 10 * idleMix);
       halo.addColorStop(0, `rgba(${color},${glow})`);
       halo.addColorStop(0.57, `rgba(${color},${glow * 0.47})`);
       halo.addColorStop(1, `rgba(${color},0)`);
@@ -577,7 +716,10 @@
       if (!this.buf || this.buf.length < count * 5) this.buf = new Float32Array(count * 5);
 
       const buf = this.buf;
-      const [w0, w1, w2, w3, w4] = w;
+      const [w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11] = w;
+      const w0Base = w0 * (1 - idleMix);
+      const wIdle = w0 * idleMix;
+
       const spin = t * 0.23;
       const cs = Math.cos(spin);
       const sn = Math.sin(spin);
@@ -587,17 +729,142 @@
         return { h: -1.15 + a * 2.1, g: Math.pow(1 - a / 1.2, 2) };
       });
 
+      // Şekiller için önceden hesaplanan açı trig'leri (döngü içinde sıfır tahsisat)
+      const cYaw = Math.cos(t * 0.68);
+      const sYaw = Math.sin(t * 0.68);
+      const cPit = Math.cos(t * 0.43);
+      const sPit = Math.sin(t * 0.43);
+      const cIdle = Math.cos(t * 0.55);
+      const sIdle = Math.sin(t * 0.55);
+      const cGazeX = Math.cos(this._gazeX * 0.28);
+      const sGazeX = Math.sin(this._gazeX * 0.28);
+      const cGazeY = Math.cos(this._gazeY * 0.26);
+      const sGazeY = Math.sin(this._gazeY * 0.26);
+
+      // Göz kırpma çarpanı (idle "wink")
+      const winkPulse = idleShow === "wink"
+        ? Math.max(0, 1 - Math.exp(-Math.pow((idleAge - 2.1) / 0.22, 2) * 3.5))
+        : 1;
+      const blinkScale = idleShow === "wink"
+        ? 0.14 + 0.86 * winkPulse
+        : 1;
+
       for (let i = 0; i < count; i++) {
         const p = seeds[i];
         let vx = 0, vy = 0, vz = 0, lit = 0;
-        if (w0 > 0.001) {
+
+        // 0. Dinleme (listening küresi)
+        if (w0Base > 0.001) {
           const x = p.x * cs + p.z * sn;
           const z = p.z * cs - p.x * sn;
-          const r = (192 + Math.sin(p.y * 11 - t * 3 + p.a * 0.03) * wave + Math.sin(p.a * 0.17 + t * 2) * 5) * w0;
+          const r = (192 + Math.sin(p.y * 11 - t * 3 + p.a * 0.03) * wave + Math.sin(p.a * 0.17 + t * 2) * 5) * w0Base;
           vx += x * r;
           vy += p.y * r;
           vz += z * r;
         }
+
+        // 0-idle. Beklerken eğlenceli gösteriler
+        if (wIdle > 0.001 && idleShow) {
+          let ix = 0, iy = 0, iz = 0, ilit = 0;
+          if (idleShow === "z_logo") {
+            const [zx, zy] = polySample(Z_POLY, p.u);
+            const thick = (p.sa * 5.5);
+            const lx = zx + p.ca * thick;
+            const ly = zy + p.sa * thick;
+            const lz = p.y * 18;
+            ix = lx * Math.cos(Math.sin(t * 0.9) * 0.28) + lz * Math.sin(Math.sin(t * 0.9) * 0.28);
+            iy = ly;
+            iz = lz * Math.cos(Math.sin(t * 0.9) * 0.28) - lx * Math.sin(Math.sin(t * 0.9) * 0.28);
+            const shimmer = Math.exp(-Math.pow(((lx + ly) / 140 - Math.sin(t * 2.2) * 1.3), 2) * 4);
+            ilit = shimmer * 0.8;
+          } else if (idleShow === "wink") {
+            if (i < count * 0.56) {
+              // Dış kafa halkası
+              const q = (i / (count * 0.56)) * TAU;
+              const rr = 186 + 6 * p.sa;
+              ix = Math.cos(q) * rr;
+              iy = Math.sin(q) * rr;
+              iz = 12 * p.ca;
+            } else if (i < count * 0.78) {
+              // Sol göz (her zaman açık + bakar)
+              const q = ((i - count * 0.56) / (count * 0.22)) * TAU;
+              const lookX = Math.sin(t * 1.7) * 10;
+              const er = 26 * (0.4 + 0.6 * ((i % 7) / 6));
+              ix = -66 + lookX + Math.cos(q) * er;
+              iy = -16 + Math.sin(q) * er * 1.15;
+              iz = 26;
+              ilit = 0.6;
+            } else {
+              // Sağ göz (göz kırpar!)
+              const q = ((i - count * 0.78) / (count * 0.22)) * TAU;
+              const lookX = Math.sin(t * 1.7) * 10;
+              const er = 26 * (0.4 + 0.6 * ((i % 7) / 6));
+              ix = 66 + lookX + Math.cos(q) * er;
+              iy = -16 + Math.sin(q) * er * 1.15 * blinkScale;
+              iz = 26;
+              ilit = 0.7;
+            }
+          } else if (idleShow === "saturn") {
+            if (i < count * 0.52) {
+              const x = p.x * cs + p.z * sn;
+              const z = p.z * cs - p.x * sn;
+              const rr = 104 + 4 * Math.sin(p.y * 8 + t * 2);
+              ix = x * rr;
+              iy = p.y * rr;
+              iz = z * rr;
+            } else {
+              const q = ((i - count * 0.52) / (count * 0.48)) * TAU * 3 + t * 0.75;
+              const rr = 152 + 64 * ((i % 13) / 12) + 5 * p.sa;
+              const rx = Math.cos(q) * rr;
+              const rz = Math.sin(q) * rr;
+              const ry = 4 * p.ca;
+              ix = rx * 0.94 - ry * 0.34;
+              iy = (rx * 0.34 + ry * 0.94) * 0.88 - rz * 0.48;
+              iz = (rx * 0.34 + ry * 0.94) * 0.48 + rz * 0.88;
+              ilit = 0.35;
+            }
+          } else if (idleShow === "star") {
+            const [sx, sy] = polySample(STAR_PTS, (p.u + t * 0.04) % 1);
+            const pulse = 0.92 + 0.1 * Math.sin(t * 3.1);
+            const lx = sx * pulse + p.ca * 6;
+            const ly = sy * pulse + p.sa * 6;
+            const lz = p.y * 28;
+            ix = lx * cIdle + lz * sIdle;
+            iy = ly;
+            iz = lz * cIdle - lx * sIdle;
+            ilit = 0.45;
+          } else if (idleShow === "infinity") {
+            const a = p.u * TAU + t * 0.9;
+            const denom = 1 + Math.sin(a) * Math.sin(a);
+            const sc = 195 / denom;
+            const lx = sc * Math.cos(a) + p.ca * 9;
+            const ly = sc * Math.sin(a) * Math.cos(a) * 1.15 + p.sa * 9;
+            const lz = 44 * Math.sin(a * 2 + t * 1.2) + p.y * 12;
+            ix = lx * Math.cos(0.35) + lz * Math.sin(0.35);
+            iy = ly;
+            iz = lz * Math.cos(0.35) - lx * Math.sin(0.35);
+            ilit = 0.4 * Math.max(0, Math.sin(a * 2 - t * 3));
+          } else {
+            // galaxy (3 kollu sarmal galaksi)
+            const arm = i % 3;
+            const frac = (i / count);
+            const rad = 24 + frac * 182;
+            const ang = frac * TAU * 2.2 + (arm * TAU) / 3 - t * 0.95;
+            const gx = Math.cos(ang) * rad + p.ca * (8 + frac * 12);
+            const gz = Math.sin(ang) * rad + p.sa * (8 + frac * 12);
+            const gy = (1 - frac) * 14 * p.y;
+            ix = gx;
+            iy = gy * 0.72 - gz * 0.69;
+            iz = gy * 0.69 + gz * 0.72;
+            ilit = Math.max(0, 1 - frac * 1.3) * 0.7;
+          }
+          vx += ix * wIdle;
+          vy += iy * wIdle;
+          vz += iz * wIdle;
+          lit += ilit * wIdle;
+        }
+
+        // 1. Düşünme (torus düğümü)
         if (w1 > 0.001) {
           const theta = p.u * TAU * 3 + t * 0.57;
           const phi = p.u * TAU * 8 - t * 0.48;
@@ -609,6 +876,8 @@
           vy += (by * 0.77 - bz * 0.52) * w1;
           vz += (by * 0.52 + bz * 0.77) * w1;
         }
+
+        // 2. Arama (3 eğimli yörünge halkası)
         if (w2 > 0.001) {
           const band = i % 3;
           const angle = p.u * TAU * 5 + t * (0.7 + band * 0.2);
@@ -623,6 +892,8 @@
           vy += (sx * sr2 + sy2 * cr2) * w2;
           vz += sz * w2;
         }
+
+        // 3. Konuşma (harmonik ses küresi + darbe halkaları)
         if (w3 > 0.001) {
           const x = p.x * cs + p.z * sn;
           const z = p.z * cs - p.x * sn;
@@ -639,6 +910,8 @@
           vz += z * r * w3;
           lit *= w3;
         }
+
+        // 4. Tamamlandı (zümrüt onay çemberi + tik)
         if (w4 > 0.001) {
           if (i < ring) {
             const q = (i / ring) * TAU;
@@ -654,6 +927,178 @@
             vy += ((first ? 57 * v : 57 - 133 * v) + 6 * p.ca) * w4;
           }
         }
+
+        // 5. Kod / Sistem / Süreç (3B dönen tel kafes küp + iç çekirdek)
+        if (w5 > 0.001) {
+          let lx, ly, lz;
+          if (i < count * 0.78) {
+            const edge = CUBE_EDGES[i % 12];
+            const a = CUBE_VERTS[edge[0]];
+            const b = CUBE_VERTS[edge[1]];
+            const u = ((i / 12) % 100) / 99;
+            const sc = 118;
+            lx = (a[0] + (b[0] - a[0]) * u) * sc + p.ca * 4;
+            ly = (a[1] + (b[1] - a[1]) * u) * sc + p.sa * 4;
+            lz = (a[2] + (b[2] - a[2]) * u) * sc;
+          } else {
+            const pulse = 56 + 10 * Math.sin(t * 4);
+            lx = p.x * pulse;
+            ly = p.y * pulse;
+            lz = p.z * pulse;
+            lit += 0.55 * w5;
+          }
+          const rx = lx * cYaw + lz * sYaw;
+          const rz = lz * cYaw - lx * sYaw;
+          const ry = ly * cPit - rz * sPit;
+          const fz = ly * sPit + rz * cPit;
+          vx += rx * w5;
+          vy += ry * w5;
+          vz += fz * w5;
+        }
+
+        // 6. Ekran / Görüntü (tarayıcı göz + hareketli iris)
+        if (w6 > 0.001) {
+          let lx, ly, lz = 12 * p.ca;
+          if (i < count * 0.48) {
+            const u = (i / (count * 0.48)) * TAU;
+            const sign = u < Math.PI ? 1 : -1;
+            const xNorm = Math.cos(u);
+            lx = xNorm * 205;
+            ly = sign * Math.pow(Math.max(0, 1 - xNorm * xNorm), 0.75) * 98 + p.sa * 4;
+          } else if (i < count * 0.84) {
+            const q = ((i - count * 0.48) / (count * 0.36)) * TAU;
+            const scanX = Math.sin(t * 1.9) * 26;
+            const rr = 68 + 8 * p.sa;
+            lx = scanX + Math.cos(q) * rr;
+            ly = Math.sin(q) * rr;
+            lz = 24;
+            lit += 0.45 * w6;
+          } else {
+            const q = ((i - count * 0.84) / (count * 0.16)) * TAU;
+            const scanX = Math.sin(t * 1.9) * 26;
+            const rr = 22 * (0.4 + 0.6 * p.u);
+            lx = scanX + Math.cos(q) * rr;
+            ly = Math.sin(q) * rr;
+            lz = 36;
+            lit += 0.9 * w6;
+          }
+          vx += lx * w6;
+          vy += ly * w6;
+          vz += lz * w6;
+        }
+
+        // 7. Müzik / Medya (dairesel ses ekolayzer çubukları)
+        if (w7 > 0.001) {
+          const bars = 24;
+          const b = i % bars;
+          const ang = (b / bars) * TAU + t * 0.35;
+          const amp = 0.35 + 0.65 * Math.abs(Math.sin(b * 0.9 + t * 5.2) * Math.cos(b * 0.4 - t * 2.8));
+          const slot = (i / count);
+          const rad = 112 + slot * 98 * amp;
+          const lx = Math.cos(ang) * rad + p.ca * 4;
+          const ly = Math.sin(ang) * rad + p.sa * 4;
+          const lz = Math.sin(ang * 2 + t * 3) * 18;
+          vx += lx * w7;
+          vy += ly * w7;
+          vz += lz * w7;
+          lit += amp * 0.55 * w7;
+        }
+
+        // 8. Dosya / Belge / Arşiv (3 katmanlı yüzen belge düzlemi)
+        if (w8 > 0.001) {
+          const layer = i % 3;
+          const gx = ((i % 43) / 42 - 0.5) * 190;
+          const gz = (((i / 43) | 0) % 43 / 42 - 0.5) * 150;
+          const gy = (layer - 1) * 64 + Math.sin(t * 2.1 + layer * 1.2 + gx * 0.02) * 8;
+          const rx = gx * Math.cos(0.45 + Math.sin(t * 0.5) * 0.12) + gz * Math.sin(0.45);
+          const rz = gz * Math.cos(0.45) - gx * Math.sin(0.45);
+          const ry = gy * 0.88 - rz * 0.42;
+          const fz = gy * 0.42 + rz * 0.88;
+          vx += rx * w8;
+          vy += ry * w8;
+          vz += fz * w8;
+          if (layer === 1) lit += 0.25 * w8;
+        }
+
+        // 9. Hafıza / Not (çift sarmal DNA)
+        if (w9 > 0.001) {
+          const turns = p.u * TAU * 2.6 + t * 1.4;
+          const yPos = (p.u - 0.5) * 310;
+          let lx, lz;
+          if (i % 7 === 0) {
+            // Baz çifti basamakları
+            const bridge = (p.sa);
+            lx = Math.cos(turns) * 92 * bridge;
+            lz = Math.sin(turns) * 92 * bridge;
+            lit += 0.4 * w9;
+          } else {
+            const strand = i % 2 === 0 ? 0 : Math.PI;
+            lx = Math.cos(turns + strand) * 92 + p.ca * 5;
+            lz = Math.sin(turns + strand) * 92 + p.sa * 5;
+          }
+          vx += (lx * Math.cos(0.25) - yPos * Math.sin(0.25)) * w9;
+          vy += (lx * Math.sin(0.25) + yPos * Math.cos(0.25)) * w9;
+          vz += lz * w9;
+        }
+
+        // 10. Zamanlayıcı / Pomodoro / Hatırlatıcı (kum saati)
+        if (w10 > 0.001) {
+          let lx, ly, lz;
+          if (i < count * 0.86) {
+            const half = i % 2 === 0 ? 1 : -1;
+            const hFrac = (p.u * 1.0);
+            const coneR = 16 + hFrac * 124;
+            const q = p.a + t * 0.6;
+            lx = Math.cos(q) * coneR;
+            lz = Math.sin(q) * coneR;
+            ly = half * (14 + hFrac * 145);
+          } else {
+            // Düşen altın kum akışı
+            const drop = ((p.u + t * 0.65) % 1);
+            lx = p.ca * 6;
+            lz = p.sa * 6;
+            ly = -20 + drop * 155;
+            lit += 0.85 * w10;
+          }
+          vx += lx * w10;
+          vy += ly * w10;
+          vz += lz * w10;
+        }
+
+        // 11. Onay / Güç / Güvenlik (3B koruma kalkanı)
+        if (w11 > 0.001) {
+          let lx, ly, lz;
+          if (i < count * 0.72) {
+            const q = (i / (count * 0.72)) * TAU;
+            const sx = Math.sin(q);
+            const cy = Math.cos(q);
+            lx = sx * 158;
+            ly = cy >= 0 ? -155 + (1 - cy) * 32 : -123 + Math.pow(-cy, 0.85) * 285;
+            lz = 14 * Math.sin(q * 2 + t * 1.8);
+          } else {
+            const pulse = 54 + 8 * Math.sin(t * 4.5);
+            lx = p.x * pulse;
+            ly = p.y * pulse;
+            lz = p.z * pulse + 22;
+            lit += 0.75 * w11;
+          }
+          const sway = Math.sin(t * 1.3) * 0.18;
+          vx += (lx * Math.cos(sway) + lz * Math.sin(sway)) * w11;
+          vy += ly * w11;
+          vz += (lz * Math.cos(sway) - lx * Math.sin(sway)) * w11;
+        }
+
+        // İmleç paralaks eğimi
+        if (Math.abs(this._gazeX) > 0.005 || Math.abs(this._gazeY) > 0.005) {
+          const gx = vx * cGazeX + vz * sGazeX;
+          const gz = vz * cGazeX - vx * sGazeX;
+          const gy = vy * cGazeY - gz * sGazeY;
+          const fz = vy * sGazeY + gz * cGazeY;
+          vx = gx;
+          vy = gy;
+          vz = fz;
+        }
+
         const depth = (vz + 240) / 480;
         const persp = 850 / (850 - vz);
         const alpha = 0.22 + 0.72 * depth + 0.35 * env * ws;

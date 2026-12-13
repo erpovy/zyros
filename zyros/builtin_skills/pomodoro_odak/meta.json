@@ -1,0 +1,25 @@
+{
+  "description": "Pomodoro odaklanma ve mola zamanlayıcısı başlatır, kalan süreyi gösterir, durdurur veya günlük istatistikleri verir (bitince Zyros sesli uyarır).",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["start", "break", "status", "stop", "stats"],
+        "description": "start: odak başlat, break: mola başlat, status: kalan süre, stop: durdur, stats: bugünkü istatistik"
+      },
+      "minutes": {
+        "type": "number",
+        "description": "Dakika süresi (odak varsayılan 25, mola varsayılan 5)"
+      },
+      "task": {
+        "type": "string",
+        "description": "Çalışılan konu/görev adı"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

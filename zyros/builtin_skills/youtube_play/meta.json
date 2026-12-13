@@ -1,16 +1,24 @@
 {
-  "description": "YouTube'da arama yapıp ilk videoyu doğrudan tarayıcıda açar.",
+  "description": "YouTube'da arama yapıp ilk veya seçilen sıradaki videoyu tarayıcıda açar ya da sonuçları listeler.",
   "parameters": {
     "type": "object",
     "properties": {
       "query": {
         "type": "string",
         "description": "YouTube'da açılacak video veya şarkı adı"
+      },
+      "index": {
+        "type": "integer",
+        "description": "Açılacak sonuç sırası (1-5, varsayılan 1)"
+      },
+      "list_only": {
+        "type": "boolean",
+        "description": "true ise tarayıcı açmadan bulunan videoları listeler"
       }
     },
     "required": ["query"]
   },
   "risks": [],
   "mutating": true,
-  "version": 1
+  "version": 2
 }

@@ -1,4 +1,4 @@
-"""Ekran parlaklığını ve Windows koyu/açık temasını kontrol eder."""
+"""Ekran parlaklığını (%0-100 veya +/- adım) ve Windows koyu/açık temasını kontrol eder."""
 from __future__ import annotations
 
 import subprocess
@@ -13,18 +13,28 @@ def _ps(cmd: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def run(brightness: int | None = None, theme: str | None = None) -> str:
+def run(brightness: int | None = None, delta: int | None = None, theme: str | None = None) -> str:
     results: list[str] = []
 
+    target_b: int | None = None
     if brightness is not None:
-        val = max(0, min(int(brightness), 100))
+        target_b = max(0, min(int(brightness), 100))
+    elif delta is not None:
+        cur = _ps("(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction Stop | Select-Object -First 1).CurrentBrightness")
+        try:
+            current_val = int(cur.stdout.strip().splitlines()[0])
+            target_b = max(0, min(current_val + int(delta), 100))
+        except Exception:
+            results.append("Mevcut parlaklık okunamadı (harici masaüstü monitörü WMI desteklemiyor olabilir).")
+
+    if target_b is not None:
         proc = _ps(
             f"$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1; "
-            f"Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{Timeout=1; Brightness={val}}} | Out-Null; "
+            f"Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{Timeout=1; Brightness={target_b}}} | Out-Null; "
             f"'OK'"
         )
         if proc.returncode == 0 and "OK" in proc.stdout:
-            results.append(f"Ekran parlaklığı %{val} yapıldı.")
+            results.append(f"Ekran parlaklığı %{target_b} yapıldı.")
         else:
             results.append("Bu monitör Windows WMI üzerinden parlaklık değişimini desteklemiyor (masaüstü harici ekran olabilir).")
 

@@ -1,16 +1,16 @@
 {
-  "description": "Tarih damgalı günlük not ekler, yapılacaklar listesi tutar, tamamlananları işaretler ve geçmiş günleri okur.",
+  "description": "Tarih damgalı günlük not ekler, yapılacaklar listesi tutar, açık görevleri listeler, notlarda arama yapar veya satır siler.",
   "parameters": {
     "type": "object",
     "properties": {
       "action": {
         "type": "string",
-        "enum": ["add", "read", "todo", "done", "list_days"],
+        "enum": ["add", "read", "todo", "done", "pending", "search", "delete", "list_days"],
         "description": "Yapılacak işlem"
       },
       "text": {
         "type": "string",
-        "description": "Not veya yapılacak madde metni"
+        "description": "Not, görev veya aranacak metin"
       },
       "date": {
         "type": "string",
@@ -21,5 +21,5 @@
   },
   "risks": [],
   "mutating": true,
-  "version": 1
+  "version": 2
 }

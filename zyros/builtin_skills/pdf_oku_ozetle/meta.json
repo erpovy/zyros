@@ -1,20 +1,28 @@
 {
-  "description": "PDF, DOCX veya metin dosyalarının içeriğini temiz metin olarak okur ve özetlemeye hazır hale getirir.",
+  "description": "PDF, DOCX, XLSX, PPTX veya metin dosyalarının içeriğini temiz metin olarak okur ve özetlemeye hazır hale getirir.",
   "parameters": {
     "type": "object",
     "properties": {
       "path": {
         "type": "string",
-        "description": "Okunacak PDF, DOCX veya metin dosyasının yolu"
+        "description": "Okunacak PDF, DOCX, XLSX, PPTX veya metin dosyasının yolu"
       },
       "max_chars": {
         "type": "integer",
         "description": "Döndürülecek azami karakter sayısı (varsayılan 8000)"
+      },
+      "page_start": {
+        "type": "integer",
+        "description": "PDF için başlangıç sayfa numarası (1'den başlar, isteğe bağlı)"
+      },
+      "page_end": {
+        "type": "integer",
+        "description": "PDF için bitiş sayfa numarası (dahil, isteğe bağlı)"
       }
     },
     "required": ["path"]
   },
   "risks": [],
   "mutating": false,
-  "version": 1
+  "version": 2
 }
