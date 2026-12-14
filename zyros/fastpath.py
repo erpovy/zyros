@@ -1,0 +1,125 @@
+"""Sık kullanılan net Türkçe komutlar için sıfır gecikmeli hızlı yönlendirici (LLM atlanır)."""
+from __future__ import annotations
+
+import re
+from typing import Any, Callable
+
+from zyros import safety
+from zyros.brain.base import EventSink
+from zyros.tools.registry import Registry
+from zyros.voice.wake import normalize
+
+FastMatch = tuple[str, dict[str, Any], Callable[[str], str]]
+
+_TIME_EXACT = {
+    "saat kac",
+    "saat kacta",
+    "saat kacti",
+    "bugun gunlerden ne",
+    "bugun ayin kaci",
+    "tarih ne",
+    "bugunun tarihi",
+    "bugunun tarihi ne",
+}
+_MULTI_WORDS = (" ve ", " sonra ", " ardindan ", " ayrica ")
+_VOL_RE = re.compile(r"^(?:sesi|ses seviyesini)\s+(?:yuzde\s+)?(\d{1,3})\s*(?:yap|ayarla|cevir|getir)?$")
+_SPOTIFY_PREFIX_RE = re.compile(
+    r"^(?:spotify(?:'da|'dan|'ta|'tan|da|dan|ta|tan)?\s+)(.+?)"
+    r"(?:\s+(?:şarkısını|sarkisini|parçasını|parcasini|çalma listesini|calma listesini|albümünü|albumunu))?"
+    r"\s+(?:aç|ac|çal|cal|başlat|baslat|oynat)$",
+    re.I,
+)
+_SPOTIFY_SONG_RE = re.compile(
+    r"^(.+?)\s+(?:şarkısını|sarkisini|parçasını|parcasini)\s+(?:aç|ac|çal|cal|başlat|baslat|oynat)$",
+    re.I,
+)
+_REMINDER_RE = re.compile(
+    r"^(\d+)\s+(dakika|dk|saniye|sn)\s+sonra\s+(.+?)(?:\s+diye)?\s+"
+    r"(?:hatırlat|hatirlat|hatırlatıcı kur|hatirlatici kur|alarm kur)$",
+    re.I,
+)
+_POSSESSIVE_RE = re.compile(r"['’](?:tan|ten|dan|den|ın|in|un|ün|nın|nin|nun|nün)\b", re.I)
+
+
+def _clean_spotify_query(raw: str) -> str:
+    cleaned = _POSSESSIVE_RE.sub("", raw).strip(" \"'.,!?")
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def match_command(command: str) -> FastMatch | None:
+    """Tek niyetli net komut eşleşirse (araç_adı, argümanlar, yanıt_biçimleyici) döndürür."""
+    raw = (command or "").strip().strip(".,!?")
+    if not raw:
+        return None
+    norm = normalize(raw)
+    if not norm or len(norm.split()) > 14:
+        return None
+
+    m_rem = _REMINDER_RE.match(raw)
+    if m_rem:
+        amount = int(m_rem.group(1))
+        unit = m_rem.group(2).lower()
+        msg = m_rem.group(3).strip(" \"'.,!?")
+        if msg and 1 <= amount <= 1440:
+            args: dict[str, Any] = {
+                "action": "set",
+                "message": msg,
+                "minutes": amount if unit in ("dakika", "dk") else 0,
+                "seconds": amount if unit in ("saniye", "sn") else 0,
+            }
+            return ("skill_hatirlatici_kur", args, lambda out: out)
+
+    if any(sep in f" {norm} " for sep in _MULTI_WORDS):
+        return None
+
+    if norm in _TIME_EXACT or (norm.startswith("saat kac") and len(norm.split()) <= 3):
+        return ("get_datetime", {}, lambda out: f"{out}.")
+
+    if norm in {"sesi kapat", "sesi sifirla"}:
+        return ("set_volume", {"percent": 0}, lambda _o: "Ses seviyesini yüzde 0 yaptım.")
+    if norm in {"sesi fulle", "sesi tamamen ac", "sesi en yuksege al"}:
+        return ("set_volume", {"percent": 100}, lambda _o: "Ses seviyesini yüzde 100 yaptım.")
+    m_vol = _VOL_RE.match(norm)
+    if m_vol:
+        pct = max(0, min(int(m_vol.group(1)), 100))
+        return ("set_volume", {"percent": pct}, lambda _o, p=pct: f"Ses seviyesini yüzde {p} yaptım.")
+
+    if norm in {"muzigi durdur", "muzigi duraklat", "sarkiyi durdur", "sarkiyi duraklat", "medyayi durdur", "medyayi duraklat"}:
+        return ("media_key", {"action": "duraklat"}, lambda _o: "Müziği duraklattım.")
+    if norm in {"muzigi oynat", "muzigi baslat", "muzigi devam et", "muzigi devam ettir", "sarkiyi devam ettir", "sarkiyi oynat"}:
+        return ("media_key", {"action": "oynat"}, lambda _o: "Müziği devam ettiriyorum.")
+    if norm in {"sonraki sarki", "sonraki parca", "sarkiyi gec", "sarkiyi degistir", "sarkiyi atla"}:
+        return ("media_key", {"action": "sonraki"}, lambda _o: "Sonraki şarkıya geçtim.")
+    if norm in {"onceki sarki", "onceki parca"}:
+        return ("media_key", {"action": "onceki"}, lambda _o: "Önceki şarkıya döndüm.")
+    if norm in {"sesi sessize al", "sessize al"}:
+        return ("media_key", {"action": "sessiz"}, lambda _o: "Sesi sessize aldım.")
+
+    if norm in {"ekrani kilitle", "bilgisayari kilitle", "oturumu kilitle"}:
+        return ("lock_screen", {}, lambda _o: "Ekranı kilitledim.")
+
+    m_sp = _SPOTIFY_PREFIX_RE.match(raw) or _SPOTIFY_SONG_RE.match(raw)
+    if m_sp:
+        query = _clean_spotify_query(m_sp.group(1))
+        if query and "youtube" not in normalize(query):
+            return ("skill_spotify_play", {"query": query}, lambda out: out)
+
+    return None
+
+
+def try_fastpath(command: str, registry: Registry, emit: EventSink, confirm: safety.Confirmer) -> str | None:
+    """Hızlı yol eşleşir ve araç kayıtlıysa doğrudan çalıştırıp yanıtı döndürür."""
+    hit = match_command(command)
+    if hit is None:
+        return None
+    tool_name, args, formatter = hit
+    if registry.get(tool_name) is None:
+        return None
+    emit("tool", {"name": tool_name, "args": args})
+    out = registry.execute(tool_name, args, confirm)
+    emit("tool_result", {"name": tool_name, "result": out[:400]})
+    if "PLAN_MODU_ENGELI" in out:
+        return None
+    if out.startswith("HATA"):
+        return out
+    return formatter(out)

@@ -2,10 +2,41 @@
 from __future__ import annotations
 
 import os
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+ROOT = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent.parent
+
+
+def _default_user_dir(sub: str) -> str:
+    if IS_FROZEN and not (ROOT / ".portable").exists():
+        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / ".zyros")) / "Zyros"
+        return str(base / sub)
+    return str(ROOT / sub)
+
+
+def _resolve_writable_dir(env_name: str, sub: str) -> Path:
+    explicit = os.environ.get(env_name, "").strip()
+    if explicit:
+        p = Path(explicit)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+    candidates = [
+        Path(_default_user_dir(sub)),
+        ROOT / sub,
+        Path(tempfile.gettempdir()) / "Zyros" / sub,
+    ]
+    for cand in candidates:
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            return cand
+        except OSError:
+            continue
+    return Path(tempfile.gettempdir()) / "Zyros" / sub
 
 
 def _load_dotenv(path: Path) -> None:
@@ -62,8 +93,8 @@ class Settings:
     zonos_cli: Path = Path(_env("ZYROS_ZONOS_CLI", r"E:\QairaData\bin\zonos3\zonos3-cli.exe"))
     zonos_model: Path = Path(_env("ZYROS_ZONOS_MODEL", r"E:\QairaData\models\speech-chat\zonos3\backbone-ptq.gguf"))
     zonos_ref_audio: str = _env("ZYROS_ZONOS_REF_AUDIO", "")
-    data_dir: Path = Path(_env("ZYROS_DATA_DIR", str(ROOT / "data")))
-    skills_dir: Path = Path(_env("ZYROS_SKILLS_DIR", str(ROOT / "skills")))
+    data_dir: Path = field(default_factory=lambda: _resolve_writable_dir("ZYROS_DATA_DIR", "data"))
+    skills_dir: Path = field(default_factory=lambda: _resolve_writable_dir("ZYROS_SKILLS_DIR", "skills"))
     wake_words: tuple[str, ...] = field(default_factory=lambda: tuple(
         w.strip() for w in _env(
             "ZYROS_WAKE_WORDS",
@@ -81,5 +112,3 @@ class Settings:
 
 
 settings = Settings()
-settings.data_dir.mkdir(parents=True, exist_ok=True)
-settings.skills_dir.mkdir(parents=True, exist_ok=True)

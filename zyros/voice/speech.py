@@ -840,3 +840,29 @@ class Speaker:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+def build_chime(kind: str = "wake", rate: int = 24000) -> np.ndarray:
+    """Uyandırma veya bildirim için kısa, yumuşak harmonik ses dalgası üretir."""
+    def _tone(freq: float, dur_s: float, amp: float) -> np.ndarray:
+        n = max(1, int(rate * dur_s))
+        t = np.arange(n, dtype=np.float32) / float(rate)
+        env = np.hanning(n).astype(np.float32)
+        wave_s = np.sin(2.0 * np.pi * freq * t) + 0.25 * np.sin(4.0 * np.pi * freq * t)
+        return (wave_s * env * amp).astype(np.float32)
+
+    if kind == "done":
+        return _tone(660.0, 0.08, 0.14)
+    gap = np.zeros(int(rate * 0.015), dtype=np.float32)
+    return np.concatenate([_tone(587.33, 0.07, 0.18), gap, _tone(880.0, 0.095, 0.18)])
+
+
+def play_chime(kind: str = "wake") -> bool:
+    """Anlık onay sesini engellemeden (non-blocking) çalar."""
+    try:
+        import sounddevice as sd
+        wave_arr = build_chime(kind, rate=24000)
+        sd.play(wave_arr, samplerate=24000, blocking=False)
+        return True
+    except Exception:
+        return False

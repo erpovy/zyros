@@ -17,6 +17,8 @@ AUTOSTART_VALUE = "Zyros"
 def autostart_command() -> str:
     """Windows açılışında konsolsuz çalışacak Zyros başlatma komutunu döndürür."""
     exe = Path(sys.executable)
+    if getattr(sys, "frozen", False):
+        return f'"{exe}"'
     pythonw = exe.with_name("pythonw.exe")
     target = pythonw if pythonw.is_file() else exe
     return f'"{target}" -m zyros'
@@ -55,14 +57,25 @@ def set_autostart(enabled: bool) -> bool:
 def create_desktop_shortcut() -> str:
     """Masaüstüne Zyros Z simgeli kısayol (Zyros.lnk) oluşturur."""
     import subprocess
-    root = Path(__file__).resolve().parent.parent
-    target = root / "baslat.bat"
-    ico = root / "zyros" / "hud" / "zyros.ico"
-    if not target.is_file():
-        return "HATA: baslat.bat bulunamadı."
+    from zyros.config import BUNDLE_DIR, IS_FROZEN
+    if IS_FROZEN:
+        target = Path(sys.executable).resolve()
+        workdir = target.parent
+        ico = target
+        icon_loc = f"{target},0"
+    else:
+        root = Path(__file__).resolve().parent.parent
+        target = root / "baslat.bat"
+        workdir = root
+        ico = BUNDLE_DIR / "zyros" / "hud" / "zyros.ico"
+        if not ico.is_file():
+            ico = root / "zyros" / "hud" / "zyros.ico"
+        icon_loc = f"{ico},0" if ico.is_file() else ""
+        if not target.is_file():
+            return "HATA: baslat.bat bulunamadı."
     t_q = str(target).replace("'", "''")
-    w_q = str(root).replace("'", "''")
-    i_q = f"{ico},0".replace("'", "''") if ico.is_file() else ""
+    w_q = str(workdir).replace("'", "''")
+    i_q = icon_loc.replace("'", "''")
     icon_line = f"$sc.IconLocation = '{i_q}'; " if i_q else ""
     ps = (
         "$desktop = [Environment]::GetFolderPath('Desktop'); "
@@ -92,7 +105,10 @@ def create_desktop_shortcut() -> str:
 
 def _create_tray_icon(drawing_mod):
     """Zyros.ico dosyasından veya programatik Z monogramından tepsi simgesi üretir."""
-    ico = Path(__file__).parent / "hud" / "zyros.ico"
+    from zyros.config import BUNDLE_DIR
+    ico = BUNDLE_DIR / "zyros" / "hud" / "zyros.ico"
+    if not ico.is_file():
+        ico = Path(__file__).parent / "hud" / "zyros.ico"
     if ico.is_file():
         try:
             return drawing_mod.Icon(str(ico))

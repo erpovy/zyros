@@ -71,6 +71,56 @@ def current_model() -> Path:
     return settings.llama_model
 
 
+_SKIP_MODEL_DIRS = frozenset({"blobs", ".git", ".venv", "__pycache__", "node_modules"})
+
+
+def _iter_gguf(folder: Path, max_depth: int = 3) -> tuple[list[tuple[Path, int]], list[Path]]:
+    models: list[tuple[Path, int]] = []
+    mmprojs: list[Path] = []
+    base = str(folder)
+    base_sep = base.rstrip("\\/").count(os.sep)
+    for root, dirnames, filenames in os.walk(base):
+        depth = root.rstrip("\\/").count(os.sep) - base_sep
+        if depth >= max_depth:
+            dirnames[:] = []
+        else:
+            dirnames[:] = [d for d in dirnames if d.lower() not in _SKIP_MODEL_DIRS]
+        for fname in filenames:
+            low = fname.lower()
+            if not low.endswith(".gguf"):
+                continue
+            p = Path(root) / fname
+            if low.startswith("mmproj"):
+                mmprojs.append(p)
+                continue
+            try:
+                size = p.stat().st_size
+            except OSError:
+                continue
+            if size >= MIN_MODEL_BYTES:
+                models.append((p, size))
+    return models, mmprojs
+
+
+def _match_mmproj(model: Path, mmprojs: list[Path]) -> Path | None:
+    key = re.sub(r"[-._](q\d.*|iq\d.*|f16|bf16|f32)$", "", model.stem.lower())
+    base_key = re.sub(r"[-._](it|instruct|chat)$", "", key)
+    same_dir = [p for p in mmprojs if p.parent == model.parent]
+    for candidate in same_dir:
+        low = candidate.stem.lower()
+        if key and (key in low or (base_key and base_key in low)):
+            return candidate
+    if len(same_dir) == 1:
+        parent_low = model.parent.name.lower()
+        if key and (key in parent_low or (base_key and base_key in parent_low)):
+            return same_dir[0]
+    for candidate in mmprojs:
+        low = candidate.stem.lower()
+        if key and (key in low or (base_key and base_key in low)):
+            return candidate
+    return None
+
+
 def find_models() -> list[dict[str, Any]]:
     """Model klasörlerindeki sohbet modellerini (.gguf) listeler."""
     seen: dict[str, dict[str, Any]] = {}
@@ -79,24 +129,24 @@ def find_models() -> list[dict[str, Any]]:
     data_dir = getattr(settings, "data_dir", None)
     if data_dir is not None:
         folders.append(data_dir / "models" / "llm")
+    found_models: list[tuple[Path, int]] = []
+    found_mmprojs: list[Path] = []
     for folder in folders:
         if not folder.is_dir():
             continue
-        for path in folder.rglob("*.gguf"):
-            try:
-                size = path.stat().st_size
-            except OSError:
-                continue
-            if path.name.lower().startswith("mmproj") or size < MIN_MODEL_BYTES:
-                continue
-            size_gb = round(size / 1024 ** 3, 1)
-            seen[str(path).lower()] = {
-                "path": str(path),
-                "name": path.stem,
-                "size_gb": size_gb,
-                "vision": find_mmproj(path) is not None,
-                "vram_warning": bool(vram_gb and (size / 1024 ** 3) >= vram_gb * 0.85),
-            }
+        m_list, mm_list = _iter_gguf(folder)
+        found_models.extend(m_list)
+        found_mmprojs.extend(mm_list)
+    found_mmprojs.sort()
+    for path, size in found_models:
+        size_gb = round(size / 1024 ** 3, 1)
+        seen[str(path).lower()] = {
+            "path": str(path),
+            "name": path.stem,
+            "size_gb": size_gb,
+            "vision": _match_mmproj(path, found_mmprojs) is not None,
+            "vram_warning": bool(vram_gb and (size / 1024 ** 3) >= vram_gb * 0.85),
+        }
     return sorted(seen.values(), key=lambda m: m["name"].lower())
 
 

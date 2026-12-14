@@ -1006,6 +1006,7 @@
     setup: (d) => {
       voiceEnabled = !!d.voice;
       if (d.mode) renderMode(d.mode);
+      if (d.version && $("app-version")) $("app-version").textContent = `Zyros v${d.version}`;
       if (!voiceEnabled) {
         for (const id of ["model-asr-state", "model-tts-state"]) {
           $(id).textContent = "Kapalı";
@@ -1017,6 +1018,10 @@
       renderMic();
       renderTts();
     },
+    open_setup: (d) => openSetupModal(d.deps),
+    setup_progress: (d) => updateSetupProgress(d),
+    update_available: (d) => showUpdateBanner(d),
+    update_progress: (d) => updateBannerProgress(d),
     mode: (d) => { if (d.mode) renderMode(d.mode); },
     latency: (d) => {
       if (typeof d.ms !== "number") return;
@@ -1142,22 +1147,26 @@
     tts_label: (d) => { if (d.label) $("model-tts-name").textContent = d.label; },
     tts_download: (d) => {
       const wrap = $("tts-dl-wrap");
-      if (!wrap) return;
-      wrap.hidden = false;
-      const pct = Math.max(0, Math.min(100, Number(d.percent || 0)));
-      $("tts-dl-text").textContent = d.text || "İndiriliyor…";
-      $("tts-dl-pct").textContent = `${pct}%`;
-      $("tts-dl-bar").style.width = `${pct}%`;
+      if (wrap) {
+        wrap.hidden = false;
+        const pct = Math.max(0, Math.min(100, Number(d.percent || 0)));
+        $("tts-dl-text").textContent = d.text || "İndiriliyor…";
+        $("tts-dl-pct").textContent = `${pct}%`;
+        $("tts-dl-bar").style.width = `${pct}%`;
+      }
+      if (!$("setup-modal").hidden) updateSetupProgress(d);
     },
     asset_download: (d) => {
       const prefix = d.scope === "asr" ? "asr-dl" : "local-dl";
       const wrap = $(`${prefix}-wrap`);
-      if (!wrap) return;
-      wrap.hidden = false;
-      const pct = Math.max(0, Math.min(100, Number(d.percent || 0)));
-      $(`${prefix}-text`).textContent = d.text || "İndiriliyor…";
-      $(`${prefix}-pct`).textContent = `${pct}%`;
-      $(`${prefix}-bar`).style.width = `${pct}%`;
+      if (wrap) {
+        wrap.hidden = false;
+        const pct = Math.max(0, Math.min(100, Number(d.percent || 0)));
+        $(`${prefix}-text`).textContent = d.text || "İndiriliyor…";
+        $(`${prefix}-pct`).textContent = `${pct}%`;
+        $(`${prefix}-bar`).style.width = `${pct}%`;
+      }
+      if (!$("setup-modal").hidden) updateSetupProgress(d);
     },
     asr_label: (d) => { if (d.label) $("model-asr-name").textContent = d.label; },
     confirm: (d) => showApproval(d.question),
@@ -1324,6 +1333,7 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (!$("approval").hidden) api("confirm", false);
+      else if (!$("setup-modal").hidden) closeSetupModal(false);
       else if (!$("settings").hidden) closeSettings();
       else if (!$("slash-menu").hidden) $("slash-menu").hidden = true;
       return;
@@ -1484,6 +1494,7 @@
     renderAsrOptions(info.asr);
     $("pref-tray").checked = !!info.system?.minimize_to_tray;
     $("pref-autostart").checked = !!info.system?.autostart;
+    if (info.version && $("app-version")) $("app-version").textContent = `Zyros v${info.version}`;
     $("gemini-key").value = "";
     $("settings-status").textContent = "";
     if (!ttsDownloading && $("tts-dl-wrap")) $("tts-dl-wrap").hidden = true;
@@ -1501,6 +1512,186 @@
   $("create-shortcut").onclick = async () => {
     const msg = await api("create_shortcut");
     if (msg) toast(msg);
+  };
+
+  // --- Güncelleme & Harici Bağımlılık Kurulum Ekranı -------------------------
+  let pendingUpdate = null;
+  let updateInstalling = false;
+  let setupBusy = false;
+
+  function showUpdateBanner(info) {
+    if (!info || !info.available) return;
+    pendingUpdate = info;
+    $("update-title").textContent = `Zyros v${info.latest} hazır (mevcut: v${info.current})`;
+    $("update-notes").textContent = (info.notes || "Yeni sürüm yayınlandı.").split(/\r?\n/)[0];
+    $("update-link").hidden = !info.html_url;
+    $("update-dl-wrap").hidden = true;
+    $("update-banner").hidden = false;
+  }
+
+  function updateBannerProgress(d) {
+    $("update-dl-wrap").hidden = false;
+    const pct = Math.max(0, Math.min(100, Number(d.percent || 0)));
+    $("update-dl-text").textContent = d.text || "Güncelleniyor…";
+    $("update-dl-pct").textContent = `${pct}%`;
+    $("update-dl-bar").style.width = `${pct}%`;
+  }
+
+  $("update-later").onclick = () => {
+    if (!updateInstalling) $("update-banner").hidden = true;
+  };
+  $("update-link").onclick = () => {
+    const url = pendingUpdate?.html_url;
+    if (url) {
+      if (window.pywebview?.api?.open_external) api("open_external", url);
+      else window.open(url, "_blank", "noopener");
+    }
+  };
+  $("update-now").onclick = async () => {
+    if (updateInstalling) return;
+    updateInstalling = true;
+    $("update-now").disabled = true;
+    $("update-dl-wrap").hidden = false;
+    $("update-dl-text").textContent = "Güncelleme indiriliyor…";
+    $("update-dl-pct").textContent = "0%";
+    $("update-dl-bar").style.width = "0%";
+    try {
+      const res = await api("install_update");
+      if (res && res.ok) {
+        toast(res.message || "Güncelleme başlatıldı.");
+      } else {
+        const msg = res?.message || "Güncelleme indirilemedi.";
+        $("update-dl-text").textContent = msg;
+        toast(msg);
+      }
+    } catch {
+      $("update-dl-text").textContent = "Güncelleme sırasında hata oluştu.";
+    } finally {
+      updateInstalling = false;
+      $("update-now").disabled = false;
+    }
+  };
+
+  $("check-update-btn").onclick = async () => {
+    $("check-update-btn").disabled = true;
+    $("settings-status").textContent = "Güncellemeler denetleniyor…";
+    try {
+      const info = await api("check_updates");
+      if (info && info.available) {
+        showUpdateBanner(info);
+        $("settings-status").textContent = `Yeni sürüm bulundu: v${info.latest}`;
+        toast(`Yeni sürüm hazır: v${info.latest}`);
+      } else {
+        const msg = info?.message || (info?.error ? `Denetlenemedi: ${info.error}` : "Zyros güncel.");
+        $("settings-status").textContent = msg;
+        toast(msg);
+      }
+    } catch {
+      $("settings-status").textContent = "Güncelleme denetimi başarısız.";
+    } finally {
+      $("check-update-btn").disabled = false;
+    }
+  };
+
+  function updateSetupProgress(d) {
+    $("setup-dl-wrap").hidden = false;
+    const pct = Math.max(0, Math.min(100, Number(d.percent || 0)));
+    $("setup-dl-text").textContent = d.text || "Kuruluyor…";
+    $("setup-dl-pct").textContent = `${pct}%`;
+    $("setup-dl-bar").style.width = `${pct}%`;
+  }
+
+  function renderSetupDeps(deps) {
+    const list = $("setup-list");
+    list.replaceChildren();
+    for (const dep of deps || []) {
+      const li = el("li", "dep-card");
+      const meta = el("div", "dep-meta");
+      const head = el("div", "dep-head");
+      const name = el("span", "label-lg", dep.name);
+      const badge = el(
+        "span",
+        "badge " + (dep.installed ? "badge-success" : dep.required ? "badge-warning" : "badge-cloud"),
+        dep.installed ? "✓ Kurulu" : dep.required ? "Zorunlu" : "Kurulmadı",
+      );
+      const size = el("span", "mono-sm muted", `${dep.category} · ${dep.size}`);
+      head.append(name, badge);
+      const desc = el("p", "body-md muted", dep.description || "");
+      desc.style.margin = "0";
+      meta.append(head, size, desc);
+
+      const actions = el("div", "dep-actions");
+      const btn = el("button", dep.installed ? "btn-secondary" : "btn-primary", dep.installed ? "✓ Hazır" : "Kur");
+      btn.type = "button";
+      btn.disabled = !!dep.installed || setupBusy;
+      btn.onclick = () => installOneDep(dep.id);
+      actions.append(btn);
+      li.append(meta, actions);
+      list.append(li);
+    }
+  }
+
+  async function installOneDep(depId) {
+    if (setupBusy) return;
+    setupBusy = true;
+    $("setup-install-all").disabled = true;
+    $("setup-refresh").disabled = true;
+    $("setup-status").textContent = "Kurulum başlatılıyor…";
+    $("setup-dl-wrap").hidden = false;
+    $("setup-dl-pct").textContent = "0%";
+    $("setup-dl-bar").style.width = "0%";
+    try {
+      const res = await api("install_dependency", depId);
+      if (res?.deps) renderSetupDeps(res.deps);
+      $("setup-status").textContent = res?.message || (res?.ok ? "Kuruldu." : "Kurulamadı.");
+      if (res?.ok) toast(res.message || "Kurulum tamamlandı.");
+    } catch {
+      $("setup-status").textContent = "Kurulum sırasında hata oluştu.";
+    } finally {
+      setupBusy = false;
+      $("setup-install-all").disabled = false;
+      $("setup-refresh").disabled = false;
+      const latest = await api("dependency_status");
+      if (latest) renderSetupDeps(latest);
+    }
+  }
+
+  async function openSetupModal(initialDeps) {
+    $("setup-dl-wrap").hidden = true;
+    $("setup-status").textContent = "";
+    const deps = initialDeps || (await api("dependency_status")) || [];
+    renderSetupDeps(deps);
+    $("setup-modal").hidden = false;
+  }
+
+  async function closeSetupModal(markDone = true) {
+    if (markDone) await api("complete_setup");
+    $("setup-modal").hidden = true;
+  }
+
+  $("open-setup-btn").onclick = () => {
+    closeSettings();
+    openSetupModal();
+  };
+  $("setup-refresh").onclick = async () => {
+    const deps = await api("dependency_status");
+    renderSetupDeps(deps || []);
+    $("setup-status").textContent = "Bağımlılık durumu güncellendi.";
+  };
+  $("setup-close").onclick = () => closeSetupModal(true);
+  $("setup-modal").addEventListener("click", (e) => { if (e.target === $("setup-modal")) closeSetupModal(false); });
+  $("setup-install-all").onclick = async () => {
+    if (setupBusy) return;
+    const deps = (await api("dependency_status")) || [];
+    const missing = deps.filter((d) => !d.installed);
+    if (!missing.length) {
+      $("setup-status").textContent = "Tüm bağımlılıklar zaten kurulu.";
+      return;
+    }
+    for (const dep of missing) {
+      await installOneDep(dep.id);
+    }
+    $("setup-status").textContent = "Eksik bağımlılık kurulumları tamamlandı.";
   };
   $("settings-cancel").onclick = closeSettings;
   $("settings").addEventListener("click", (e) => { if (e.target === $("settings")) closeSettings(); });

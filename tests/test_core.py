@@ -2787,3 +2787,311 @@ def test_zonos_status_and_uninstalled_cooldown(tmp_path, monkeypatch):
     before = time.monotonic()
     spk.synthesize("test")
     assert spk._zonos_retry_after - before >= speech.ZONOS_UNINSTALLED_COOLDOWN - 5.0
+
+
+def test_audio_ducker_ducks_other_sessions_and_restores_safely(monkeypatch):
+    import os
+    import sys
+    import types
+    from zyros.voice import ducking
+
+    class FakeVol:
+        def __init__(self, level: float, muted: bool = False):
+            self.level = level
+            self.muted = muted
+            self.history: list[float] = []
+
+        def GetMute(self):
+            return self.muted
+
+        def GetMasterVolume(self):
+            return self.level
+
+        def SetMasterVolume(self, val, _ctx):
+            self.level = float(val)
+            self.history.append(self.level)
+
+    own_vol = FakeVol(0.90)
+    spotify_vol = FakeVol(0.80)
+    muted_vol = FakeVol(0.60, muted=True)
+
+    sessions = [
+        types.SimpleNamespace(ProcessId=os.getpid(), SimpleAudioVolume=own_vol),
+        types.SimpleNamespace(ProcessId=4242, SimpleAudioVolume=spotify_vol),
+        types.SimpleNamespace(ProcessId=5151, SimpleAudioVolume=muted_vol),
+    ]
+    fake_comtypes = types.SimpleNamespace(CoInitialize=lambda: None, CoUninitialize=lambda: None)
+    fake_pycaw_mod = types.SimpleNamespace(AudioUtilities=types.SimpleNamespace(GetAllSessions=lambda: sessions))
+    monkeypatch.setitem(sys.modules, "comtypes", fake_comtypes)
+    monkeypatch.setitem(sys.modules, "pycaw", types.SimpleNamespace(pycaw=fake_pycaw_mod))
+    monkeypatch.setitem(sys.modules, "pycaw.pycaw", fake_pycaw_mod)
+
+    ducker = ducking.AudioDucker(factor=0.25, min_volume=0.05)
+    assert ducker.duck() == 1
+    assert own_vol.level == 0.90 and muted_vol.level == 0.60
+    assert abs(spotify_vol.level - 0.20) < 1e-6
+
+    # İç içe ikinci duck() çağrısında tekrar kısmaz; ilk restore() geri açmaz
+    assert ducker.duck() == 0
+    assert ducker.restore() == 0
+    assert abs(spotify_vol.level - 0.20) < 1e-6
+
+    # Eşleşen ikinci restore() eski sesi geri yükler
+    assert ducker.restore() == 1
+    assert abs(spotify_vol.level - 0.80) < 1e-6
+
+    # COM hatasında istisna fırlatmadan güvenli 0 döner
+    fake_pycaw_mod.AudioUtilities.GetAllSessions = lambda: (_ for _ in ()).throw(OSError("COM hata"))
+    assert ducker.duck() == 0
+    assert ducker.restore(force=True) == 0
+
+
+def test_wake_chime_waveform_and_safe_playback(monkeypatch):
+    import sys
+    import types
+    from zyros.voice import speech
+
+    for kind in ("wake", "done"):
+        arr = speech.build_chime(kind)
+        assert arr.dtype == np.float32 and arr.size > 100
+        assert np.all(np.isfinite(arr))
+        assert float(np.max(np.abs(arr))) <= 1.0
+
+    played = []
+    fake_sd = types.SimpleNamespace(play=lambda arr, samplerate=24000, blocking=False: played.append((len(arr), samplerate, blocking)))
+    monkeypatch.setitem(sys.modules, "sounddevice", fake_sd)
+    assert speech.play_chime("wake") is True
+    assert played and played[0][1] == 24000 and played[0][2] is False
+
+    fake_sd.play = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("ses cihazı yok"))
+    assert speech.play_chime("wake") is False
+
+
+def test_fastpath_router_matches_clear_commands_and_skips_ambiguous(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros import app, fastpath
+    from zyros.tools.registry import Registry, Tool, schema
+
+    assert fastpath.match_command("Saat kaç?")[0] == "get_datetime"
+    assert fastpath.match_command("Sesi yüzde 35 yap")[1] == {"percent": 35}
+    assert fastpath.match_command("Sonraki şarkı")[1] == {"action": "sonraki"}
+    assert fastpath.match_command("Ekranı kilitle")[0] == "lock_screen"
+    assert fastpath.match_command("Spotify'da Linkin Park Numb aç")[1] == {"query": "Linkin Park Numb"}
+    assert fastpath.match_command("Linkin Park'tan Numb şarkısını aç")[1] == {"query": "Linkin Park Numb"}
+    assert fastpath.match_command("5 dakika sonra çay demle hatırlat")[1] == {
+        "action": "set",
+        "message": "çay demle",
+        "minutes": 5,
+        "seconds": 0,
+    }
+    assert fastpath.match_command("Saat kaç ve hava nasıl?") is None
+    assert fastpath.match_command("Elmalı tart tarifi ver") is None
+
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    events = []
+    z = app.Zyros(lambda ev, d: events.append((ev, d)), voice=False)
+    try:
+        z.registry = Registry()
+        z.registry.add(Tool("get_datetime", "tarih", schema({}), lambda: "14.12.2026 11:30, Pazartesi"))
+        brain_calls = []
+
+        class SpyBrain:
+            label = "Spy"
+
+            def respond(self, text, emit):
+                brain_calls.append(text)
+                return "LLM yanıtı"
+
+            def reset(self):
+                pass
+
+        z.brain = SpyBrain()
+        z.busy.acquire()
+        z._run("Saat kaç?")
+        assert brain_calls == []
+        assert any(ev == "reply" and "14.12.2026 11:30, Pazartesi" in d["text"] for ev, d in events)
+
+        z.busy.acquire()
+        z._run("Elmalı tart tarifi ver")
+        assert len(brain_calls) == 1
+    finally:
+        z.shutdown()
+
+
+def test_web_search_multi_fallback_and_wikipedia(monkeypatch):
+    import sys
+    import types
+    import httpx
+    from zyros.tools import system
+
+    calls = []
+
+    class FakeDDGS:
+        def text(self, query, **kw):
+            calls.append(kw)
+            if kw.get("region") == "tr-tr":
+                raise RuntimeError("tr-tr geçici hata")
+            if kw.get("region") == "wt-wt" and kw.get("backend") == "auto":
+                return [{"title": "Elmalı Tart", "href": "https://ornek.com/tart", "body": "Tarif"}]
+            return []
+
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=FakeDDGS))
+    res = system.web_search("elmalı tart tarifi")
+    assert len(calls) == 2 and res == [{"title": "Elmalı Tart", "url": "https://ornek.com/tart", "snippet": "Tarif"}]
+
+    class EmptyDDGS:
+        def text(self, query, **kw):
+            return []
+
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=EmptyDDGS))
+    monkeypatch.setattr(
+        system.httpx,
+        "get",
+        lambda url, params, timeout, headers: httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={"query": {"search": [{"title": "Elmalı turta", "snippet": "<span>Elma</span> ve hamur tatlısı"}]}},
+        ),
+    )
+    wiki_res = system.web_search("elmalı tart tarifi")
+    assert wiki_res == [{
+        "title": "Elmalı turta",
+        "url": "https://tr.wikipedia.org/wiki/Elmal%C4%B1_turta",
+        "snippet": "Elma ve hamur tatlısı",
+    }]
+
+
+def test_updater_semver_asset_selection_sha256_and_download(tmp_path, monkeypatch):
+    import hashlib
+    from dataclasses import replace
+    from pathlib import Path
+    from zyros import downloads, updater
+
+    assert updater.parse_version("v1.2.3") == (1, 2, 3)
+    assert updater.is_newer("v1.1.0", "1.0.0") is True
+    assert updater.is_newer("v1.0.0", "1.0.0") is False
+    assert updater.is_newer("v0.9.9", "1.0.0") is False
+
+    assets = [
+        {"name": "Zyros-1.1.0-win-x64.zip", "browser_download_url": "https://ex/Zyros.zip", "size": 100},
+        {"name": "ZyrosSetup-1.1.0.exe", "browser_download_url": "https://ex/ZyrosSetup.exe", "size": 200},
+        {"name": "SHA256SUMS.txt", "browser_download_url": "https://ex/SHA256SUMS.txt", "size": 10},
+    ]
+    assert updater.select_release_asset(assets, prefer_installer=True)["name"] == "ZyrosSetup-1.1.0.exe"
+    assert updater.select_release_asset(assets, prefer_installer=False)["name"] == "Zyros-1.1.0-win-x64.zip"
+    assert updater.find_sha256_asset(assets)["name"] == "SHA256SUMS.txt"
+
+    payload = b"MZ" + b"\x90" * 64
+    good_hex = hashlib.sha256(payload).hexdigest()
+
+    class FakeResp:
+        def __init__(self, content=b"", text="", status_code=200):
+            self.status_code = status_code
+            self._content = content
+            self.text = text
+            self.headers = {"content-length": str(len(content))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError("http error")
+
+        def iter_bytes(self, chunk_size=65536):
+            yield self._content
+
+    class FakeClient:
+        def __init__(self, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url):
+            return FakeResp(text=f"{good_hex} *ZyrosSetup-1.1.0.exe\n")
+
+        def stream(self, method, url, headers=None):
+            return FakeResp(content=payload)
+
+    monkeypatch.setattr(updater.httpx, "get", lambda *a, **kw: type("R", (), {
+        "status_code": 200,
+        "raise_for_status": lambda self: None,
+        "json": lambda self: {"tag_name": "v1.1.0", "body": "Yeni özellikler", "html_url": "https://ex/rel", "assets": assets},
+    })())
+    info = updater.check_for_update("1.0.0")
+    assert info["available"] is True and info["latest"] == "1.1.0" and info["asset_name"] == "ZyrosSetup-1.1.0.exe"
+
+    monkeypatch.setattr(updater, "settings", replace(updater.settings, data_dir=tmp_path))
+    monkeypatch.setattr(updater.httpx, "Client", FakeClient)
+    pkg = updater.download_update(info)
+    assert pkg.is_file() and pkg.read_bytes() == payload
+
+    # Yanlış SHA-256 reddedilmeli
+    FakeClient.get = lambda self, url: FakeResp(text=("0" * 64) + " *ZyrosSetup-1.1.0.exe\n")
+    pkg.unlink()
+    with pytest.raises(ValueError):
+        updater.download_update(info)
+
+
+def test_setup_deps_status_and_needs_setup(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros import __main__ as zyros_main
+    from zyros import app, prefs, setup_deps, vault
+    from zyros.brain import local
+    from zyros.voice import speech
+
+    missing = tmp_path / "missing"
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+    monkeypatch.setattr(vault, "get", lambda k: "")
+    monkeypatch.setattr(setup_deps, "is_webview2_installed", lambda: True)
+    monkeypatch.setattr(setup_deps, "is_vcredist_installed", lambda: True)
+    monkeypatch.setattr(local, "settings", replace(local.settings, data_dir=tmp_path, llama_server=missing / "llama-server.exe", llama_model=missing / "m.gguf", model_dirs=()))
+    monkeypatch.setattr(speech, "settings", replace(speech.settings, data_dir=tmp_path, asr_dir=missing / "asr", tts_dir=missing / "tts", tts_voice=missing / "v.onnx"))
+
+    deps = setup_deps.dependency_status()
+    ids = [d["id"] for d in deps]
+    assert ids == ["webview2", "vcredist", "llama_server", "gemma4_e4b", "whisper_small", "fahrettin"]
+    assert setup_deps.needs_setup(deps) is True
+
+    prefs.save(setup_completed=True)
+    assert setup_deps.needs_setup(deps) is False
+
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    z = app.Zyros(lambda ev, d: None, voice=False)
+    try:
+        api = zyros_main.HudApi()
+        api._zyros = z
+        assert len(api.dependency_status()) == 6
+        assert api.complete_setup()["ok"] is True
+        monkeypatch.setattr("zyros.updater.check_for_update", lambda: {"available": False, "current": "1.0.0", "latest": "1.0.0"})
+        assert api.check_updates()["available"] is False
+    finally:
+        z.shutdown()
+
+
+def test_frozen_mode_paths_and_skill_runner_dispatch(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+    from zyros import skills, tray
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "Zyros.exe"))
+    assert tray.autostart_command() == f'"{tmp_path / "Zyros.exe"}"'
+
+    seen_cmds = []
+
+    def fake_run(cmd, **kw):
+        seen_cmds.append(cmd)
+        return type("P", (), {"stdout": f"\n{skills.MARKER}" + '{"ok": true, "result": "tamam"}\n', "stderr": ""})()
+
+    monkeypatch.setattr(skills.subprocess, "run", fake_run)
+    ok, out = skills.run_skill_file(tmp_path / "skill.py", {"a": 1})
+    assert ok is True and out == "tamam"
+    assert seen_cmds[0][:3] == [str(tmp_path / "Zyros.exe"), "--run-skill", str(tmp_path / "skill.py")]

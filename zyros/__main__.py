@@ -15,7 +15,8 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from zyros.config import settings
+from zyros.config import BUNDLE_DIR, IS_FROZEN, settings
+from zyros.version import __version__
 
 LEVEL_INTERVAL = 1 / 15   # mikrofon/ses seviyesi HUD'a en fazla 15 kez/sn gider
 
@@ -208,11 +209,44 @@ class HudApi:
         from zyros import tray
         return tray.create_desktop_shortcut()
 
+    def dependency_status(self) -> list[dict[str, Any]]:
+        if self._zyros:
+            return self._zyros.dependency_status()
+        from zyros import setup_deps
+        return setup_deps.dependency_status()
 
-def run_hud(voice: bool) -> None:
+    def install_dependency(self, dep_id: str) -> dict[str, Any]:
+        if not self._zyros:
+            return {"ok": False, "message": "Zyros henüz hazır değil."}
+        return self._zyros.install_dependency(str(dep_id or "")[:64])
+
+    def complete_setup(self) -> dict[str, Any]:
+        if not self._zyros:
+            return {"ok": False}
+        return self._zyros.complete_setup()
+
+    def check_updates(self) -> dict[str, Any]:
+        if self._zyros:
+            return self._zyros.check_updates()
+        from zyros import updater
+        return updater.check_for_update()
+
+    def install_update(self) -> dict[str, Any]:
+        if not self._zyros:
+            return {"ok": False, "message": "Zyros henüz hazır değil."}
+        res = self._zyros.install_update()
+        if res.get("ok") and res.get("restart") and getattr(self, "_quit_cb", None):
+            threading.Timer(0.6, self._quit_cb).start()
+        return res
+
+
+def run_hud(voice: bool, force_setup: bool = False) -> None:
     import webview
+    from zyros import setup_deps
     from zyros.app import Zyros, saved_minimize_to_tray
     from zyros.tray import TrayController
+
+    setup_deps.ensure_webview2_before_hud()
 
     try:
         import ctypes
@@ -220,8 +254,12 @@ def run_hud(voice: bool) -> None:
     except Exception:
         pass
 
+    hud_dir = (BUNDLE_DIR / "zyros" / "hud") if IS_FROZEN else (Path(__file__).parent / "hud")
+    if not (hud_dir / "index.html").is_file():
+        hud_dir = Path(__file__).parent / "hud"
+
     api = HudApi()
-    window = webview.create_window(settings.name, str(Path(__file__).parent / "hud" / "index.html"), js_api=api,
+    window = webview.create_window(settings.name, str(hud_dir / "index.html"), js_api=api,
                                    width=1320, height=820, min_size=(760, 560), background_color="#070709")
     api._window = window
     last_level = {"mic": 0.0, "voice": 0.0}
@@ -270,6 +308,8 @@ def run_hud(voice: bool) -> None:
         except Exception:
             pass
 
+    api._quit_cb = quit_app
+
     tray_ctrl = TrayController(
         settings.name,
         on_show=show_window,
@@ -290,7 +330,7 @@ def run_hud(voice: bool) -> None:
 
     def start() -> None:
         threading.Thread(target=tray_ctrl.start, name="tray-init", daemon=True).start()
-        zyros = Zyros(ui, voice=voice)
+        zyros = Zyros(ui, voice=voice, force_setup=force_setup)
         api._zyros = zyros
         try:
             zyros.boot()
@@ -302,15 +342,37 @@ def run_hud(voice: bool) -> None:
     window.events.closing += on_closing
     window.events.closed += teardown
     window.events.loaded += lambda: threading.Thread(target=start, name="boot", daemon=True).start()
-    ico_path = Path(__file__).parent / "hud" / "zyros.ico"
+    ico_path = hud_dir / "zyros.ico"
     webview.start(icon=str(ico_path) if ico_path.is_file() else None)
     teardown()
 
 
+def _exec_python_stdin() -> None:
+    code = sys.stdin.read()
+    exec(compile(code, "<zyros-exec>", "exec"), {"__name__": "__main__"})
+
+
 def main() -> None:
+    if len(sys.argv) >= 4 and sys.argv[1] == "--run-skill":
+        from zyros import skill_runner
+        sys.argv = [sys.argv[0], sys.argv[2], sys.argv[3]]
+        skill_runner.main()
+        return
+    if len(sys.argv) >= 2 and sys.argv[1] == "--exec-python":
+        _exec_python_stdin()
+        return
+    if "--version" in sys.argv:
+        print(f"Zyros {__version__}")
+        return
+    if "--check-deps" in sys.argv:
+        from zyros import setup_deps
+        print(json.dumps(setup_deps.dependency_status(), ensure_ascii=False, indent=2))
+        return
+
     parser = argparse.ArgumentParser(prog="zyros")
     parser.add_argument("--text", action="store_true", help="terminalde yazılı sohbet")
     parser.add_argument("--no-voice", action="store_true", help="arayüz açılır, mikrofon/ses kapalı")
+    parser.add_argument("--setup", action="store_true", help="bağımlılık kurulum ekranını aç")
     args = parser.parse_args()
     setup_logging()
     from zyros.vision import ensure_dpi_aware
@@ -318,7 +380,7 @@ def main() -> None:
     if args.text:
         run_text()
     else:
-        run_hud(voice=not args.no_voice)
+        run_hud(voice=not args.no_voice, force_setup=args.setup)
 
 
 if __name__ == "__main__":

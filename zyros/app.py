@@ -20,6 +20,9 @@ from zyros.memory import Memory
 from zyros.skills import BUILTIN_SKILLS_DIR, SkillManager
 from zyros.tools import system as system_tools
 from zyros.tools.registry import Registry, Tool
+from zyros.fastpath import try_fastpath
+from zyros.version import __version__
+from zyros.voice.ducking import AudioDucker
 from zyros.voice.wake import is_yes, normalize, split_wake
 
 log = logging.getLogger(__name__)
@@ -114,9 +117,11 @@ def build_brain(registry: Registry, memory: Memory, confirm, choice: str) -> Bra
 
 
 class Zyros:
-    def __init__(self, ui: UiSink, voice: bool = True) -> None:
+    def __init__(self, ui: UiSink, voice: bool = True, force_setup: bool = False) -> None:
         self.ui = ui
         self.voice_enabled = voice
+        self.force_setup = bool(force_setup)
+        self._pending_update: dict[str, Any] | None = None
         self.registry = Registry()
         self.memory = Memory(settings.db_path)
         self.speaker = None
@@ -143,6 +148,8 @@ class Zyros:
         self._plan_pending = False
         self._plan_approved = False
         self._hotkey = None
+        self.ducker = AudioDucker()
+        self._ducked_state = False
         self.input_lock = InputLock(self._on_lock_change)
         self.registry.on_input = self.input_lock.acquire
         self.registry.policy_check = self._policy_check
@@ -275,7 +282,7 @@ class Zyros:
         threading.Thread(target=self._telemetry_loop, name="telemetry", daemon=True).start()
         threading.Thread(target=self._reminder_loop, name="reminders", daemon=True).start()
         self._boot_step(98, "arayüz hazırlanıyor", "Geçmiş ve telemetri bağlanıyor")
-        self.ui("setup", {"voice": self.voice_enabled, "hotkey": settings.hotkey, "mode": self.mode})
+        self.ui("setup", {"voice": self.voice_enabled, "hotkey": settings.hotkey, "mode": self.mode, "version": __version__})
         self.ui("mode", {"mode": self.mode})
         self.ui("tts_state", {"muted": self.tts_muted})
         self.ui("history", {"messages": self.recent_messages(24)})
@@ -290,6 +297,32 @@ class Zyros:
                 threading.Thread(target=self.say, args=(greeting,), name="boot-greet", daemon=True).start()
             else:
                 self.say(greeting)
+        threading.Thread(target=self._bg_setup_and_update, name="setup-update-check", daemon=True).start()
+
+    def _bg_setup_and_update(self) -> None:
+        stopped = getattr(self, "_stopped", None)
+        if self.force_setup or not prefs.load().get("setup_completed"):
+            if stopped and stopped.wait(0.2):
+                return
+            try:
+                from zyros import setup_deps
+                deps = setup_deps.dependency_status()
+                if not (stopped and stopped.is_set()) and (self.force_setup or setup_deps.needs_setup(deps)):
+                    self.ui("open_setup", {"deps": deps, "first_run": True})
+            except Exception:
+                log.debug("Bağımlılık kontrolü atlandı", exc_info=True)
+        if stopped and stopped.wait(1.3):
+            return
+        try:
+            from zyros import updater
+            info = updater.check_for_update()
+            if stopped and stopped.is_set():
+                return
+            if info.get("available"):
+                self._pending_update = info
+                self.ui("update_available", info)
+        except Exception:
+            log.debug("Arka plan güncelleme denetimi başarısız", exc_info=True)
 
     def _on_listener_event(self, payload: dict[str, Any]) -> None:
         if payload.get("phase") == "mic_fallback":
@@ -310,6 +343,15 @@ class Zyros:
 
     def state(self, name: str, text: str = "") -> None:
         self._state = name
+        ducker = getattr(self, "ducker", None)
+        if ducker is not None and getattr(self, "voice_enabled", False) and not getattr(self, "tts_muted", False):
+            want_duck = name in ("listening", "speaking", "confirm")
+            if want_duck and not getattr(self, "_ducked_state", False):
+                self._ducked_state = True
+                ducker.duck()
+            elif not want_duck and getattr(self, "_ducked_state", False):
+                self._ducked_state = False
+                ducker.restore()
         self.ui("state", {"state": name, "text": text})
 
     def _idle_ticker(self) -> None:
@@ -420,8 +462,13 @@ class Zyros:
 
     def set_tts_muted(self, muted: bool) -> None:
         self.tts_muted = bool(muted)
-        if self.tts_muted and self.speaker:
-            self.speaker.stop()
+        if self.tts_muted:
+            if self.speaker:
+                self.speaker.stop()
+            ducker = getattr(self, "ducker", None)
+            if ducker is not None and getattr(self, "_ducked_state", False):
+                self._ducked_state = False
+                ducker.restore(force=True)
         self.ui("tts_state", {"muted": self.tts_muted})
 
     def memory_list(self) -> list[dict[str, Any]]:
@@ -469,6 +516,9 @@ class Zyros:
     def wake(self) -> None:
         if self.speaker and self.speaker.speaking.is_set():
             self.speaker.stop()
+        if getattr(self, "voice_enabled", False) and not getattr(self, "tts_muted", False):
+            from zyros.voice import speech
+            speech.play_chime("wake")
         self.awake_until = time.monotonic() + AWAKE_SECONDS
         self.state("listening", "Dinliyorum")
 
@@ -688,7 +738,13 @@ class Zyros:
                     self.ui(event, data)
 
             t0 = time.monotonic()
-            reply = self.brain.respond(self._apply_mode(command), task_emit)
+            fast_reply = None
+            if getattr(self, "mode", "approval") != "plan" and not isinstance(self.brain, UnconfiguredBrain):
+                fast_reply = try_fastpath(command, self.registry, task_emit, self.confirm)
+            if fast_reply is not None:
+                reply = fast_reply
+            else:
+                reply = self.brain.respond(self._apply_mode(command), task_emit)
             self.ui("latency", {"ms": round((time.monotonic() - t0) * 1000)})
             self.input_lock.release()
 
@@ -999,7 +1055,93 @@ class Zyros:
                 "local_model": str(current_model()), "models": find_models(),
                 "llama_server": str(srv), "llama_server_ready": srv.is_file(),
                 "tts": self.tts_info(), "asr": self.asr_info(),
-                "system": self.system_prefs()}
+                "system": self.system_prefs(),
+                "version": __version__}
+
+    def dependency_status(self) -> list[dict[str, Any]]:
+        from zyros import setup_deps
+        return setup_deps.dependency_status()
+
+    def complete_setup(self) -> dict[str, Any]:
+        prefs.save(setup_completed=True)
+        return {"ok": True, "deps": self.dependency_status()}
+
+    def install_dependency(self, dep_id: str) -> dict[str, Any]:
+        did = str(dep_id or "").strip().lower()
+        if did in ("webview2", "vcredist"):
+            from zyros import setup_deps
+            lock = getattr(self, "_asset_dl_lock", None)
+            if lock is not None and not lock.acquire(blocking=False):
+                return {"ok": False, "message": "Zaten başka bir kurulum sürüyor, lütfen bekleyin.", "deps": self.dependency_status()}
+            ev = getattr(self, "_asset_dl_cancel", None)
+            if ev is not None:
+                ev.clear()
+            try:
+                def report(pct: int, text: str) -> None:
+                    self.ui("setup_progress", {"id": did, "state": "downloading", "percent": pct, "text": text})
+                msg = setup_deps.install_system_dep(did, on_progress=report, cancel_event=ev)
+                self.ui("setup_progress", {"id": did, "state": "done", "percent": 100, "text": msg})
+                return {"ok": True, "message": msg, "deps": self.dependency_status()}
+            except Exception as exc:
+                err = f"Kurulum başarısız: {exc}"
+                self.ui("setup_progress", {"id": did, "state": "error", "percent": 0, "text": err})
+                return {"ok": False, "message": err, "deps": self.dependency_status()}
+            finally:
+                if lock is not None:
+                    lock.release()
+        if did == "llama_server":
+            res = self.download_llama_server()
+        elif did in ("gemma4_e4b", "gemma4_12b"):
+            res = self.download_local_model(did)
+        elif did in ("whisper_small", "whisper_turbo"):
+            res = self.download_asr_model(did)
+        elif did in ("fahrettin", "fettah", "dfki"):
+            res = self.download_piper_voice(did)
+        else:
+            return {"ok": False, "message": f"Bilinmeyen bağımlılık: {dep_id}", "deps": self.dependency_status()}
+        res["deps"] = self.dependency_status()
+        return res
+
+    def check_updates(self) -> dict[str, Any]:
+        from zyros import updater
+        info = updater.check_for_update()
+        if info.get("available"):
+            self._pending_update = info
+            self.ui("update_available", info)
+        return info
+
+    def install_update(self, update_info: dict[str, Any] | None = None) -> dict[str, Any]:
+        from zyros import updater
+        from zyros.config import IS_FROZEN
+        from zyros.downloads import DownloadCancelled
+        info = update_info or getattr(self, "_pending_update", None) or updater.check_for_update()
+        if not info.get("available"):
+            return {"ok": False, "message": info.get("message") or "Yeni güncelleme yok."}
+        lock = getattr(self, "_asset_dl_lock", None)
+        if lock is not None and not lock.acquire(blocking=False):
+            return {"ok": False, "message": "Zaten başka bir indirme sürüyor, lütfen bekleyin."}
+        ev = getattr(self, "_asset_dl_cancel", None)
+        if ev is not None:
+            ev.clear()
+        try:
+            def report(pct: int, text: str) -> None:
+                self.ui("update_progress", {"state": "downloading", "percent": pct, "text": text})
+            pkg_path = updater.download_update(info, on_progress=report, cancel_event=ev)
+            msg = updater.launch_update_installer(pkg_path)
+            self.ui("update_progress", {"state": "done", "percent": 100, "text": msg})
+            restart = bool(pkg_path.suffix.lower() == ".exe" or IS_FROZEN)
+            return {"ok": True, "message": msg, "path": str(pkg_path), "restart": restart}
+        except DownloadCancelled:
+            msg = "Güncelleme indirmesi iptal edildi."
+            self.ui("update_progress", {"state": "cancelled", "percent": 0, "text": msg})
+            return {"ok": False, "cancelled": True, "message": msg}
+        except Exception as exc:
+            msg = f"Güncellenemedi: {exc}"
+            self.ui("update_progress", {"state": "error", "percent": 0, "text": msg})
+            return {"ok": False, "message": msg}
+        finally:
+            if lock is not None:
+                lock.release()
 
     def cancel_asset_download(self) -> bool:
         ev = getattr(self, "_asset_dl_cancel", None)
@@ -1144,6 +1286,10 @@ class Zyros:
                 return
             stopped.set()
         self.cancel_task(clear_queue=True)
+        ducker = getattr(self, "ducker", None)
+        if ducker is not None:
+            self._ducked_state = False
+            ducker.restore(force=True)
         if getattr(self, "listener", None):
             self.listener.stop()
         spk = getattr(self, "speaker", None)

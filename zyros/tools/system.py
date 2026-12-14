@@ -11,6 +11,7 @@ import time
 import webbrowser
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -51,8 +52,10 @@ def run_powershell(command: str, timeout: int = 60) -> str:
 
 def run_python(code: str, timeout: int = 120) -> str:
     timeout = max(1, min(int(timeout), 600))
+    frozen = getattr(sys, "frozen", False)
+    cmd = [sys.executable, "--exec-python"] if frozen else [sys.executable, "-I", "-X", "utf8", "-c", code]
     proc = subprocess.run(
-        [sys.executable, "-I", "-X", "utf8", "-c", code], capture_output=True, text=True, encoding="utf-8",
+        cmd, input=code if frozen else None, capture_output=True, text=True, encoding="utf-8",
         errors="replace", timeout=timeout, creationflags=NO_WINDOW, cwd=str(settings.data_dir),
         env={**os.environ, "PYTHONIOENCODING": "utf-8"},
     )
@@ -174,14 +177,79 @@ def open_url(url: str) -> str:
     return f"Tarayıcıda açıldı: {url}"
 
 
+def _wiki_tr_search(query: str, limit: int) -> list[dict[str, Any]]:
+    resp = httpx.get(
+        "https://tr.wikipedia.org/w/api.php",
+        params={
+            "action": "query",
+            "list": "search",
+            "srsearch": query,
+            "format": "json",
+            "utf8": 1,
+            "srlimit": max(1, min(limit, 5)),
+        },
+        timeout=8,
+        headers={"User-Agent": "Zyros/1.0"},
+    )
+    resp.raise_for_status()
+    hits = resp.json().get("query", {}).get("search", []) or []
+    out: list[dict[str, Any]] = []
+    for item in hits:
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        raw_snip = re.sub(r"<[^>]+>", " ", str(item.get("snippet") or ""))
+        snip = re.sub(r"\s+", " ", html.unescape(raw_snip)).strip()
+        out.append({
+            "title": title,
+            "url": f"https://tr.wikipedia.org/wiki/{quote(title.replace(' ', '_'))}",
+            "snippet": snip,
+        })
+    return out
+
+
 def web_search(query: str, max_results: int = 6) -> list[dict[str, Any]] | str:
     from ddgs import DDGS
-    from ddgs.exceptions import DDGSException
-    try:
-        results = DDGS().text(query, region="tr-tr", max_results=max(1, min(int(max_results), 15)))
-    except DDGSException:
+
+    q = (query or "").strip()
+    if not q:
+        return "Arama sorgusu boş olamaz."
+    limit = max(1, min(int(max_results), 15))
+
+    attempts: tuple[dict[str, Any], ...] = (
+        {"region": "tr-tr", "max_results": limit},
+        {"region": "wt-wt", "backend": "auto", "max_results": limit},
+        {"region": "wt-wt", "backend": "duckduckgo,bing,brave,wikipedia", "max_results": limit},
+    )
+    rows: list[dict[str, Any]] = []
+    for kw in attempts:
+        try:
+            got = DDGS().text(q, **kw)
+            if got:
+                rows = list(got)
+                break
+        except Exception:
+            continue
+
+    results: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for r in rows:
+        url = str(r.get("href") or r.get("url") or "").strip()
+        if url and url in seen_urls:
+            continue
+        if url:
+            seen_urls.add(url)
+        results.append({"title": r.get("title"), "url": url or None, "snippet": r.get("body") or r.get("snippet")})
+
+    if not results:
+        try:
+            results = _wiki_tr_search(q, min(limit, 5))
+        except Exception:
+            results = []
+
+    if not results:
         return "Arama sonucu bulunamadı; farklı anahtar kelimelerle tekrar dene."
-    return [{"title": r.get("title"), "url": r.get("href"), "snippet": r.get("body")} for r in results]
+    return results
 
 
 def fetch_page(url: str) -> str:

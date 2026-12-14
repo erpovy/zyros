@@ -18,13 +18,13 @@ from pathlib import Path
 from typing import Any
 
 from zyros import safety
-from zyros.config import settings
+from zyros.config import BUNDLE_DIR, IS_FROZEN, settings
 from zyros.skill_runner import MARKER
 from zyros.tools.registry import Registry, Tool, schema
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,40}$")
 RUNNER = Path(__file__).with_name("skill_runner.py")
-BUILTIN_SKILLS_DIR = Path(__file__).resolve().parent / "builtin_skills"
+BUILTIN_SKILLS_DIR = (BUNDLE_DIR / "zyros" / "builtin_skills") if IS_FROZEN else (Path(__file__).resolve().parent / "builtin_skills")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RUN_TIMEOUT = 300
 PREFIX = "skill_"
@@ -54,9 +54,14 @@ def run_skill_file(path: Path, args: dict[str, Any], timeout: int = RUN_TIMEOUT)
         "PYTHONIOENCODING": "utf-8",
         "ZYROS_DATA_DIR": os.environ.get("ZYROS_DATA_DIR") or str(settings.data_dir),
     }
+    cmd = (
+        [sys.executable, "--run-skill", str(path), json.dumps(args, ensure_ascii=False)]
+        if getattr(sys, "frozen", False)
+        else [sys.executable, "-I", "-X", "utf8", str(RUNNER), str(path), json.dumps(args, ensure_ascii=False)]
+    )
     try:
         proc = subprocess.run(
-            [sys.executable, "-I", "-X", "utf8", str(RUNNER), str(path), json.dumps(args, ensure_ascii=False)],
+            cmd,
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
             creationflags=NO_WINDOW, cwd=str(path.parent), env=env,
         )
