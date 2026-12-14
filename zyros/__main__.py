@@ -122,10 +122,21 @@ class HudApi:
     def cancel_asset_download(self) -> bool:
         return self._zyros.cancel_asset_download() if self._zyros else False
 
-    def set_asr(self, model_dir: str = "", mic_device: str = "") -> str:
+    def set_asr(
+        self,
+        model_dir: str = "",
+        mic_device: str = "",
+        pause_on_media: bool | None = None,
+        smart_vad: bool | None = None,
+    ) -> str:
         if not self._zyros:
             return "Zyros henüz hazır değil."
-        return self._zyros.set_asr(str(model_dir or "")[:1024], str(mic_device or "")[:256])
+        return self._zyros.set_asr(
+            str(model_dir or "")[:1024],
+            str(mic_device or "")[:256],
+            pause_on_media=None if pause_on_media is None else bool(pause_on_media),
+            smart_vad=None if smart_vad is None else bool(smart_vad),
+        )
 
     def set_system_prefs(self, minimize_to_tray: bool, autostart: bool) -> str:
         if not self._zyros:

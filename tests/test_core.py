@@ -3163,3 +3163,211 @@ def test_set_brain_clears_unconfigured_state_handles_live_diff_and_safe_rollback
         assert "Yerel (m1)" in ok_msg2 and z.brain.model_path == m1
     finally:
         z.shutdown()
+
+
+def test_other_media_peak_and_media_monitor(monkeypatch):
+    import os
+    import sys
+    import types
+    from zyros.voice import ducking
+
+    class FakeVol:
+        def __init__(self, level: float, muted: bool = False):
+            self._level = level
+            self._muted = muted
+
+        def GetMute(self):
+            return self._muted
+
+        def GetMasterVolume(self):
+            return self._level
+
+    class FakeMeter:
+        def __init__(self, peak: float):
+            self._peak = peak
+
+        def GetPeakValue(self):
+            return self._peak
+
+    class FakeCtl:
+        def __init__(self, peak: float):
+            self._peak = peak
+
+        def QueryInterface(self, _iface):
+            return FakeMeter(self._peak)
+
+    meter_iface = object()
+    sessions = [
+        # Kendi PID'miz atlanmalı
+        types.SimpleNamespace(ProcessId=os.getpid(), State=1, SimpleAudioVolume=FakeVol(1.0), _ctl=FakeCtl(0.9)),
+        # Pasif oturum (State=0) atlanmalı
+        types.SimpleNamespace(ProcessId=2001, State=0, SimpleAudioVolume=FakeVol(1.0), _ctl=FakeCtl(0.8)),
+        # Sessize alınmış oturum atlanmalı
+        types.SimpleNamespace(ProcessId=2002, State=1, SimpleAudioVolume=FakeVol(1.0, muted=True), _ctl=FakeCtl(0.7)),
+        # Sıfıra yakın ses düzeyi atlanmalı
+        types.SimpleNamespace(ProcessId=2003, State=1, SimpleAudioVolume=FakeVol(0.005), _ctl=FakeCtl(0.6)),
+        # Etkin Spotify oturumu dikkate alınmalı
+        types.SimpleNamespace(ProcessId=2004, State=1, SimpleAudioVolume=FakeVol(0.75), _ctl=FakeCtl(0.32)),
+    ]
+    fake_comtypes = types.SimpleNamespace(CoInitialize=lambda: None, CoUninitialize=lambda: None)
+    fake_pycaw_mod = types.SimpleNamespace(
+        AudioUtilities=types.SimpleNamespace(GetAllSessions=lambda: sessions),
+        IAudioMeterInformation=meter_iface,
+    )
+    monkeypatch.setitem(sys.modules, "comtypes", fake_comtypes)
+    monkeypatch.setitem(sys.modules, "pycaw", types.SimpleNamespace(pycaw=fake_pycaw_mod))
+    monkeypatch.setitem(sys.modules, "pycaw.pycaw", fake_pycaw_mod)
+
+    assert abs(ducking.other_media_peak() - 0.32) < 1e-6
+
+    # COM hatasında güvenli 0.0 döndürmeli
+    fake_pycaw_mod.AudioUtilities.GetAllSessions = lambda: (_ for _ in ()).throw(OSError("COM hata"))
+    assert ducking.other_media_peak() == 0.0
+
+    # Histerezis testi: tepe düşünce hold_seconds dolana kadar True kalmalı, yalnızca geçişte on_change tetiklenmeli
+    peaks = iter([0.0, 0.25, 0.0, 0.0, 0.0])
+    changes = []
+    mon = ducking.MediaMonitor(
+        peak_threshold=0.02,
+        hold_seconds=1.5,
+        on_change=changes.append,
+        probe=lambda: next(peaks),
+    )
+    assert mon.poll_once(now=10.0) is False
+    assert mon.poll_once(now=11.0) is True
+    assert mon.poll_once(now=11.8) is True   # tutma süresi (0.8s < 1.5s) içinde
+    assert mon.poll_once(now=12.4) is True   # 1.4s < 1.5s içinde
+    assert mon.poll_once(now=12.6) is False  # 1.6s >= 1.5s -> kapandı
+    assert changes == [True, False]
+
+
+def test_silero_stream_vad_and_segmenter_music_rejection():
+    from zyros.voice.listener import END_SILENCE_FRAMES, FRAME, Segmenter, SileroStreamVAD
+
+    vad = SileroStreamVAD.try_load()
+    assert vad is not None
+
+    seg = Segmenter(vad=vad)
+    rng = np.random.default_rng(7)
+    t = np.arange(FRAME, dtype=np.float32) / 16000.0
+    chord = (
+        0.15 * np.sin(2 * np.pi * 261.6 * t)
+        + 0.15 * np.sin(2 * np.pi * 329.6 * t)
+        + 0.15 * np.sin(2 * np.pi * 392.0 * t)
+        + 0.10 * np.sin(2 * np.pi * 65.4 * t)
+    ).astype(np.float32)
+    initial_noise = seg.noise
+
+    for frame in [np.zeros(FRAME, np.float32)] * 10 + [chord] * 50 + [rng.normal(0, 0.04, FRAME).astype(np.float32)] * 30:
+        assert seg.feed(frame) is None
+    assert seg.noise > initial_noise * 2
+
+    # Konuşma olasılığı veren sahte VAD ile parça üretimi, is_awake ve reset doğrulaması
+    class StubVAD:
+        def __init__(self):
+            self.prob = 0.0
+            self.resets = 0
+
+        def __call__(self, _frame):
+            return self.prob
+
+        def reset(self):
+            self.resets += 1
+
+    stub = StubVAD()
+    awake_flag = False
+    seg2 = Segmenter(vad=stub, vad_threshold=0.55, is_awake=lambda: awake_flag)
+    speech_frame = np.full(FRAME, 0.20, dtype=np.float32)
+    silence_frame = np.zeros(FRAME, dtype=np.float32)
+
+    # Uyanık değilken 0.48 olasılık başlamamalı; uyanıkken (threshold - 0.10 = 0.45) başlamalı
+    stub.prob = 0.48
+    for _ in range(8):
+        assert seg2.feed(speech_frame) is None
+    assert not seg2.active
+
+    awake_flag = True
+    for _ in range(8):
+        assert seg2.feed(speech_frame) is None
+    assert seg2.active
+
+    stub.prob = 0.05
+    emitted = []
+    for _ in range(END_SILENCE_FRAMES + 2):
+        out = seg2.feed(silence_frame)
+        if out is not None:
+            emitted.append(out)
+    assert len(emitted) == 1
+
+    seg2.reset()
+    assert stub.resets == 1
+
+
+def test_zyros_media_auto_pause_wake_override_and_quiet_standby(tmp_path, monkeypatch):
+    import time
+    from dataclasses import replace
+    from zyros import app, prefs
+
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+
+    events = []
+    z = app.Zyros(lambda ev, d: events.append((ev, d)), voice=False)
+    try:
+        class FakeMon:
+            def __init__(self, playing: bool):
+                self._playing = playing
+
+            def is_playing(self):
+                return self._playing
+
+            def stop(self):
+                pass
+
+        z.media_monitor = FakeMon(True)
+        z.pause_on_media = True
+
+        # Boştayken medya çalıyorsa mikrofon susturulmalı; uyanınca (Ctrl+Alt+Z / wake) açılmalı
+        assert z._is_listener_muted() is True
+        z.awake_until = time.monotonic() + 10.0
+        assert z._is_listener_muted() is False
+        z.awake_until = 0.0
+        z._confirm_pending = True
+        assert z._is_listener_muted() is False
+        z._confirm_pending = False
+
+        # Bekleme (idle) modunda listening/transcribing dikte dalgaları HUD'a gönderilmemeli
+        events.clear()
+        z._on_listener_event({"phase": "listening"})
+        z._on_listener_event({"phase": "transcribing"})
+        assert events == []
+
+        z.awake_until = time.monotonic() + 10.0
+        z._on_listener_event({"phase": "listening"})
+        z._on_listener_event({"phase": "transcribing"})
+        assert events == [("dictation", {"phase": "listening"}), ("dictation", {"phase": "transcribing"})]
+
+        # set_asr yeni tercihleri kalıcı olarak kaydetmeli ve Listener'a aktarmalı
+        vad_calls = []
+
+        class FakeLst:
+            vad_active = True
+            recognizer = type("R", (), {"label": "Whisper small", "device": "cpu", "model_dir": tmp_path})()
+
+            def set_smart_vad(self, enabled):
+                vad_calls.append(enabled)
+
+            def stop(self):
+                pass
+
+        z.listener = FakeLst()
+        events.clear()
+        msg = z.set_asr(pause_on_media=False, smart_vad=False)
+        assert "Medya duraklatma: Kapalı" in msg and "Silero VAD: Kapalı" in msg
+        assert prefs.load()["pause_on_media"] is False
+        assert prefs.load()["smart_vad"] is False
+        assert vad_calls == [False]
+        assert z._is_listener_muted() is False
+        assert any(ev == "mic_state" and d["media_paused"] is False for ev, d in events)
+    finally:
+        z.shutdown()

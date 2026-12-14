@@ -22,7 +22,7 @@ from zyros.tools import system as system_tools
 from zyros.tools.registry import Registry, Tool
 from zyros.fastpath import try_fastpath
 from zyros.version import __version__
-from zyros.voice.ducking import AudioDucker
+from zyros.voice.ducking import AudioDucker, MediaMonitor
 from zyros.voice.wake import is_yes, normalize, split_wake
 
 log = logging.getLogger(__name__)
@@ -141,6 +141,9 @@ class Zyros:
         self._state = "booting"
         self.mic_paused = False
         self.tts_muted = False
+        self.pause_on_media = bool(prefs.load().get("pause_on_media", True))
+        self.smart_vad = bool(prefs.load().get("smart_vad", True))
+        self.media_monitor: MediaMonitor | None = None
         self.mode = saved_mode()
         self.skills: SkillManager | None = None
         self._stopped = threading.Event()
@@ -214,8 +217,10 @@ class Zyros:
                 lst = Listener(
                     self.on_heard,
                     lambda v: self.ui("mic", {"level": v}),
-                    lambda: self.mic_paused or bool(self.speaker and self.speaker.speaking.is_set()),
+                    self._is_listener_muted,
                     on_event=self._on_listener_event,
+                    is_awake=self._is_awake_for_voice,
+                    smart_vad=self.smart_vad,
                 )
                 return lst, ""
             except Exception as exc:
@@ -276,6 +281,9 @@ class Zyros:
                 if lst_obj:
                     self.ui("asr_label", {"label": lst_obj.recognizer.label})
                     lst_obj.start()
+                    mon = MediaMonitor(on_change=self._on_media_state)
+                    self.media_monitor = mon
+                    mon.start()
                 else:
                     self.ui("asr_label", {"label": "ASR yok"})
                     if lst_note:
@@ -330,11 +338,36 @@ class Zyros:
         except Exception:
             log.debug("Arka plan güncelleme denetimi başarısız", exc_info=True)
 
+    def _is_awake_for_voice(self) -> bool:
+        return bool(getattr(self, "_confirm_pending", False) or time.monotonic() < getattr(self, "awake_until", 0.0))
+
+    def _is_media_paused_now(self) -> bool:
+        mon = getattr(self, "media_monitor", None)
+        return bool(getattr(self, "pause_on_media", True) and mon is not None and mon.is_playing())
+
+    def _is_listener_muted(self) -> bool:
+        if self.mic_paused:
+            return True
+        spk = getattr(self, "speaker", None)
+        if spk and spk.speaking.is_set():
+            return True
+        if self._is_media_paused_now() and not self._is_awake_for_voice():
+            return True
+        return False
+
+    def _emit_mic_state(self) -> None:
+        self.ui("mic_state", {"paused": self.mic_paused, "media_paused": self._is_media_paused_now()})
+
+    def _on_media_state(self, _playing: bool) -> None:
+        self._emit_mic_state()
+
     def _on_listener_event(self, payload: dict[str, Any]) -> None:
         if payload.get("phase") == "mic_fallback":
             self.ui("log", {
                 "text": f"Mikrofon '{payload.get('from', '')}' ses vermedi; '{payload.get('to', '')}' cihazına geçildi."
             })
+            return
+        if payload.get("phase") in ("listening", "transcribing") and not self._is_awake_for_voice():
             return
         self.ui("dictation", payload)
 
@@ -464,7 +497,7 @@ class Zyros:
 
     def set_mic_paused(self, paused: bool) -> None:
         self.mic_paused = bool(paused)
-        self.ui("mic_state", {"paused": self.mic_paused})
+        self._emit_mic_state()
 
     def set_tts_muted(self, muted: bool) -> None:
         self.tts_muted = bool(muted)
@@ -1026,6 +1059,7 @@ class Zyros:
         from zyros.voice.listener import current_mic_device, list_input_devices
         from zyros.voice.speech import current_asr_model, find_asr_models
         lst = getattr(self, "listener", None)
+        mon = getattr(self, "media_monitor", None)
         return {
             "model": str(current_asr_model()),
             "models": find_asr_models(),
@@ -1033,9 +1067,19 @@ class Zyros:
             "mics": list_input_devices(),
             "label": lst.recognizer.label if lst else "Kapalı",
             "device": lst.recognizer.device if lst else "cpu",
+            "pause_on_media": bool(getattr(self, "pause_on_media", True)),
+            "smart_vad": bool(getattr(self, "smart_vad", True)),
+            "vad_active": bool(lst and getattr(lst, "vad_active", False)),
+            "media_playing": bool(mon and mon.is_playing()),
         }
 
-    def set_asr(self, model_dir: str = "", mic_device: str = "") -> str:
+    def set_asr(
+        self,
+        model_dir: str = "",
+        mic_device: str = "",
+        pause_on_media: bool | None = None,
+        smart_vad: bool | None = None,
+    ) -> str:
         from zyros.voice.listener import current_mic_device
         from zyros.voice.speech import current_asr_model
         md_str = model_dir.strip()
@@ -1049,13 +1093,21 @@ class Zyros:
         model_changed = bool(mp and (mp.resolve() != old_model.resolve() or live_changed))
         mic_norm = mic_device.strip()
         mic_changed = mic_norm != old_mic
-        if not model_changed and not mic_changed:
+        cur_pause = bool(getattr(self, "pause_on_media", True))
+        cur_vad = bool(getattr(self, "smart_vad", True))
+        pause_changed = pause_on_media is not None and bool(pause_on_media) != cur_pause
+        vad_changed = smart_vad is not None and bool(smart_vad) != cur_vad
+        if not model_changed and not mic_changed and not pause_changed and not vad_changed:
             return ""
         save_kw: dict[str, Any] = {}
         if model_changed and mp:
             save_kw["asr_model"] = str(mp)
         if mic_changed:
             save_kw["mic_device"] = mic_norm
+        if pause_changed:
+            save_kw["pause_on_media"] = bool(pause_on_media)
+        if vad_changed:
+            save_kw["smart_vad"] = bool(smart_vad)
         prefs.save(**save_kw)
         notes: list[str] = []
         if model_changed and mp and lst:
@@ -1068,6 +1120,15 @@ class Zyros:
             if lst:
                 lst.set_device(mic_norm)
             notes.append(f"Mikrofon: {mic_norm or 'Varsayılan'}")
+        if pause_changed:
+            self.pause_on_media = bool(pause_on_media)
+            self._emit_mic_state()
+            notes.append("Medya duraklatma: " + ("Açık" if self.pause_on_media else "Kapalı"))
+        if vad_changed:
+            self.smart_vad = bool(smart_vad)
+            if lst:
+                lst.set_smart_vad(self.smart_vad)
+            notes.append("Silero VAD: " + ("Açık" if self.smart_vad else "Kapalı"))
         return " · ".join(notes)
 
     def system_prefs(self) -> dict[str, bool]:
@@ -1283,8 +1344,10 @@ class Zyros:
                     lst = Listener(
                         self.on_heard,
                         lambda v: self.ui("mic", {"level": v}),
-                        lambda: self.mic_paused or bool(self.speaker and self.speaker.speaking.is_set()),
+                        self._is_listener_muted,
                         on_event=self._on_listener_event,
+                        is_awake=self._is_awake_for_voice,
+                        smart_vad=self.smart_vad,
                     )
                     self.listener = lst
                     lst.start()
@@ -1335,6 +1398,9 @@ class Zyros:
         if ducker is not None:
             self._ducked_state = False
             ducker.restore(force=True)
+        mon = getattr(self, "media_monitor", None)
+        if mon is not None and callable(getattr(mon, "stop", None)):
+            mon.stop()
         if getattr(self, "listener", None):
             self.listener.stop()
         spk = getattr(self, "speaker", None)

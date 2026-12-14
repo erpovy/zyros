@@ -116,6 +116,7 @@
   let thinkingClockTimer = null;
   let thinkingStartedAt = 0;
   let micPaused = false;
+  let mediaPaused = false;
   let ttsMuted = false;
   let pinned = false;
   let voiceEnabled = true;
@@ -879,10 +880,24 @@
       return;
     }
     btn.disabled = false;
-    badge.textContent = micPaused ? "Duraklatıldı • Mikrofon kapalı" : "Dinleniyor • Mikrofon açık";
-    btn.setAttribute("aria-pressed", String(micPaused));
-    $("mic-label").textContent = micPaused ? "Beklemede" : "Dinliyor";
-    $("mic-icon").setAttribute("href", micPaused ? "#i-mic-off" : "#i-mic");
+    if (micPaused) {
+      badge.textContent = "Duraklatıldı • Mikrofon kapalı";
+      btn.setAttribute("aria-pressed", "true");
+      $("mic-label").textContent = "Beklemede";
+      $("mic-icon").setAttribute("href", "#i-mic-off");
+      return;
+    }
+    if (mediaPaused) {
+      badge.textContent = "Medya çalıyor • Otomatik duraklatıldı";
+      btn.setAttribute("aria-pressed", "false");
+      $("mic-label").textContent = "Medya";
+      $("mic-icon").setAttribute("href", "#i-mic-off");
+      return;
+    }
+    badge.textContent = "Dinleniyor • Mikrofon açık";
+    btn.setAttribute("aria-pressed", "false");
+    $("mic-label").textContent = "Dinliyor";
+    $("mic-icon").setAttribute("href", "#i-mic");
   }
 
   function renderTts() {
@@ -1148,8 +1163,9 @@
     voice: (d) => { voice = d.level || 0; },
     mic_state: (d) => {
       micPaused = !!d.paused;
+      if (d.media_paused !== undefined) mediaPaused = !!d.media_paused;
       renderMic();
-      if (micPaused) dune?.cancel(true);
+      if (micPaused || (mediaPaused && state === "idle")) dune?.cancel(true);
     },
     tts_state: (d) => { ttsMuted = !!d.muted; renderTts(); },
     tts_label: (d) => { if (d.label) $("model-tts-name").textContent = d.label; },
@@ -1471,8 +1487,11 @@
       if (info.mic && d.name.toLowerCase() === info.mic.toLowerCase()) opt.selected = true;
       $("mic-device").append(opt);
     }
+    $("pref-pause-media").checked = info.pause_on_media !== false;
+    $("pref-smart-vad").checked = info.smart_vad !== false;
     const devNote = info.device === "cuda" ? "GPU (CUDA)" : "CPU int8";
-    $("asr-hint").textContent = `Etkin cihaz: ${devNote}. NVIDIA Broadcast gürültü azaltması çok yüksekse kısa heceleri kesebilir; doğrudan mikrofonu deneyebilirsin.`;
+    const vadNote = info.smart_vad === false ? "Silero VAD: Kapalı" : (info.vad_active ? "Silero VAD: Etkin" : "Silero VAD: Hazır");
+    $("asr-hint").textContent = `Etkin cihaz: ${devNote} · ${vadNote}. NVIDIA Broadcast gürültü azaltması çok yüksekse kısa heceleri kesebilir; doğrudan mikrofonu deneyebilirsin.`;
     const asrPaths = (info.models || []).map((m) => String(m.path || "").toLowerCase());
     for (const btn of document.querySelectorAll(".dl-asr-btn[data-asr]")) {
       const id = btn.dataset.asr || "";
@@ -1806,7 +1825,13 @@
     $("settings-status").textContent = choice === "local" ? "Ayarlar kaydediliyor (yerel model yüklenebilir)…" : "Kaydediliyor…";
     try {
       const ttsRes = await api("set_tts", $("tts-engine").value, $("tts-voice").value || "");
-      const asrRes = await api("set_asr", $("asr-model").value || "", $("mic-device").value || "");
+      const asrRes = await api(
+        "set_asr",
+        $("asr-model").value || "",
+        $("mic-device").value || "",
+        $("pref-pause-media").checked,
+        $("pref-smart-vad").checked,
+      );
       const sysRes = await api("set_system_prefs", $("pref-tray").checked, $("pref-autostart").checked);
       if (!choice) {
         $("settings-status").textContent = [ttsRes, asrRes, sysRes].filter(Boolean).join(" · ") || "Lütfen bir beyin seç.";

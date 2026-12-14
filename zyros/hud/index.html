@@ -573,6 +573,14 @@
         </div>
         <label for="mic-device" class="label-sm muted">Mikrofon cihazı</label>
         <select id="mic-device" class="input"></select>
+        <label class="opt opt-compact">
+          <input type="checkbox" id="pref-pause-media">
+          <span><span class="label-lg">Medya çalarken dinlemeyi otomatik duraklat</span><small class="body-md muted">Bilgisayarda şarkı veya video çalarken sürekli dinleme durur; Ctrl+Alt+Z ile yine uyandırabilirsin.</small></span>
+        </label>
+        <label class="opt opt-compact">
+          <input type="checkbox" id="pref-smart-vad">
+          <span><span class="label-lg">Akıllı insan sesi filtresi (Silero VAD)</span><small class="body-md muted">Müzik ve ortam gürültüsünü konuşma tanımaya göndermeden eler.</small></span>
+        </label>
         <p id="asr-hint" class="body-md muted"></p>
         <div class="link-row">
           <button type="button" class="ext-link" data-url="https://huggingface.co/Systran/faster-whisper-small">Whisper Small (~500 MB) ↗</button>
@@ -591,7 +599,7 @@
         </label>
         <button type="button" id="create-shortcut" class="btn-secondary"><span class="label-lg">Masaüstüne Zyros kısayolu oluştur</span></button>
         <div class="row sys-actions">
-          <span id="app-version" class="mono-sm muted">Zyros v1.0.1</span>
+          <span id="app-version" class="mono-sm muted">Zyros v1.0.2</span>
           <div class="row">
             <button type="button" id="open-setup-btn" class="btn-secondary"><span class="label-lg">Bağımlılık Kurulum Ekranı</span></button>
             <button type="button" id="check-update-btn" class="btn-secondary"><span class="label-lg">Güncellemeleri Denetle</span></button>
