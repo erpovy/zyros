@@ -101,6 +101,9 @@
         <button id="pin-toggle" type="button" class="icon-btn" aria-pressed="false" title="Pencereyi üstte tut" aria-label="Pencereyi üstte tut">
           <svg class="ic" aria-hidden="true"><use href="#i-pin"/></svg>
         </button>
+        <button id="compact-toggle" type="button" class="icon-btn" aria-pressed="false" title="Mini Mod (Kayan Asistan)" aria-label="Mini Mod">
+          <svg class="ic" aria-hidden="true"><use href="#i-sparkle"/></svg>
+        </button>
         <button id="settings-open" type="button" class="icon-btn" title="Beyin ve model ayarları (Ctrl+,)" aria-label="Ayarlar">
           <svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg>
         </button>
@@ -141,26 +144,6 @@
               <span class="dot dot-success" role="status"></span>
             </button>
           </header>
-
-    <!-- Güncelleme Bildirim Çubuğu -->
-    <div id="update-banner" class="update-banner" role="region" aria-label="Güncelleme bildirimi" hidden>
-      <div class="update-info">
-        <strong id="update-title" class="label-lg">Yeni güncelleme hazır</strong>
-        <p id="update-notes" class="body-md muted"></p>
-      </div>
-      <div id="update-dl-wrap" class="dl-progress update-dl" hidden>
-        <div class="meter-row">
-          <span id="update-dl-text" class="body-md muted">İndiriliyor…</span>
-          <span id="update-dl-pct" class="mono-sm primary">0%</span>
-        </div>
-        <div class="bar"><div id="update-dl-bar" class="bar-fill"></div></div>
-      </div>
-      <div class="row update-actions">
-        <button type="button" id="update-now" class="btn-primary"><span class="label-lg">Şimdi Güncelle</span></button>
-        <button type="button" id="update-link" class="ext-link">Sürüm Notları ↗</button>
-        <button type="button" id="update-later" class="text-btn">Sonra</button>
-      </div>
-    </div>
           <div class="kv-list">
             <div class="kv">
               <div class="kv-text">
@@ -198,26 +181,6 @@
             <h2 class="title-md">Donanım Telemetrisi</h2>
             <span id="gpu-temp" class="mono-sm muted">—</span>
           </header>
-
-    <!-- Güncelleme Bildirim Çubuğu -->
-    <div id="update-banner" class="update-banner" role="region" aria-label="Güncelleme bildirimi" hidden>
-      <div class="update-info">
-        <strong id="update-title" class="label-lg">Yeni güncelleme hazır</strong>
-        <p id="update-notes" class="body-md muted"></p>
-      </div>
-      <div id="update-dl-wrap" class="dl-progress update-dl" hidden>
-        <div class="meter-row">
-          <span id="update-dl-text" class="body-md muted">İndiriliyor…</span>
-          <span id="update-dl-pct" class="mono-sm primary">0%</span>
-        </div>
-        <div class="bar"><div id="update-dl-bar" class="bar-fill"></div></div>
-      </div>
-      <div class="row update-actions">
-        <button type="button" id="update-now" class="btn-primary"><span class="label-lg">Şimdi Güncelle</span></button>
-        <button type="button" id="update-link" class="ext-link">Sürüm Notları ↗</button>
-        <button type="button" id="update-later" class="text-btn">Sonra</button>
-      </div>
-    </div>
           <div class="meter">
             <div class="meter-row"><span class="label-sm muted">GPU VRAM</span><span id="vram-text" class="mono-sm">—</span></div>
             <div class="bar"><div id="vram-bar" class="bar-fill"></div></div>
@@ -260,6 +223,7 @@
           <div class="row">
             <span id="latency-badge" class="mono-sm muted" hidden></span>
             <span id="hotkey-text" class="mono-sm muted"></span>
+            <button id="expand-toggle" type="button" class="text-btn compact-only" title="Tam Kokpit Görünümüne Dön">Kokpiti Aç ↗</button>
           </div>
         </div>
 
@@ -280,15 +244,20 @@
         <!-- Canlı Konuşma Dökümü (esnek tam yükseklik) -->
         <div class="transcript">
           <div class="transcript-head">
-            <div class="row">
-              <h2 class="label-sm muted">Canlı Konuşma Dökümü</h2>
+            <div class="row session-controls">
+              <select id="session-select" class="input-sm session-select" aria-label="Konuşma oturumu"></select>
+              <button id="session-new" type="button" class="text-btn" title="Yeni sohbet oturumu">+ Yeni</button>
+              <button id="session-del" type="button" class="text-btn muted" title="Aktif oturumu sil">Sil</button>
               <div id="thinking-bar" class="thinking-pill" hidden>
                 <span class="pulse-dot" aria-hidden="true"></span>
                 <span id="thinking-text" class="mono-sm">Düşünüyorum…</span>
                 <button id="cancel-task" type="button" class="pill-cancel" title="Aktif görevi iptal et">İptal</button>
               </div>
             </div>
-            <button id="reset" type="button" class="text-btn" title="Yeni konuşma (Ctrl+L)">Yeni konuşma</button>
+            <div class="row">
+              <input id="session-search" class="input-sm session-search" type="search" placeholder="Geçmişte ara…">
+              <button id="reset" type="button" class="text-btn" title="Yeni konuşma (Ctrl+L)">Sıfırla</button>
+            </div>
           </div>
 
           <div id="feed-wrap" class="feed-wrap">
@@ -338,11 +307,28 @@
               </span>
             </button>
           </div>
+          <div id="selection-bar" class="selection-bar" hidden>
+            <div class="selection-head">
+              <span id="selection-win" class="mono-sm primary">Seçili Metin</span>
+              <button id="selection-close" type="button" class="queue-rm" aria-label="Kapat">×</button>
+            </div>
+            <p id="selection-preview" class="body-md muted"></p>
+            <div class="row selection-actions">
+              <button type="button" class="text-btn sel-act" data-act="translate">Türkçeye Çevir</button>
+              <button type="button" class="text-btn sel-act" data-act="summarize">Özetle</button>
+              <button type="button" class="text-btn sel-act" data-act="rewrite">Düzenle &amp; Yapıştır</button>
+              <button type="button" class="text-btn sel-act" data-act="explain">Açıkla</button>
+            </div>
+          </div>
+          <div id="attach-bar" class="attach-bar" hidden></div>
           <div id="slash-menu" class="slash-menu" role="listbox" hidden></div>
           <form id="prompt" class="dock" autocomplete="off">
             <button id="mic-toggle" type="button" class="btn-primary" aria-pressed="false" title="Mikrofonu aç/kapat (Ctrl+M)">
               <svg class="ic" aria-hidden="true"><use id="mic-icon" href="#i-mic"/></svg>
               <span id="mic-label" class="label-lg">Dinliyor</span>
+            </button>
+            <button id="attach-btn" type="button" class="icon-btn" title="Dosya veya görsel ekle (Sürükle-bırak / Ctrl+V)" aria-label="Dosya ekle">
+              <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>
             </button>
             <button id="slash-btn" type="button" class="icon-btn" title="Hızlı komutlar (/)" aria-label="Hızlı komutlar">
               <svg class="ic" aria-hidden="true"><use href="#i-sparkle"/></svg>
@@ -362,7 +348,7 @@
       <!-- SAĞ SÜTUN: İşlem Akışı, Hafıza, Yetenekler ve Kritik Onay -->
       <aside class="rail rail-right">
         <!-- Alt Sekme Çubuğu -->
-        <nav class="rail-tabs" role="tablist" aria-label="Sağ panel sekmeleri">
+        <nav class="rail-tabs rail-tabs-4" role="tablist" aria-label="Sağ panel sekmeleri">
           <button id="tab-steps" type="button" class="rail-tab active" role="tab" aria-selected="true" data-tab="steps">
             <span>Akış</span><span id="step-counter" class="badge-numeric">0/0</span>
           </button>
@@ -370,7 +356,10 @@
             <span>Hafıza</span><span id="mem-badge" class="badge-numeric">0</span>
           </button>
           <button id="tab-skills" type="button" class="rail-tab" role="tab" aria-selected="false" data-tab="skills">
-            <span>Yetenekler</span><span id="skill-badge" class="badge-numeric">0</span>
+            <span>Yetenek</span><span id="skill-badge" class="badge-numeric">0</span>
+          </button>
+          <button id="tab-auto" type="button" class="rail-tab" role="tab" aria-selected="false" data-tab="auto">
+            <span>Otomasyon</span>
           </button>
         </nav>
 
@@ -398,26 +387,6 @@
               </div>
               <span id="approval-timer" class="mono-sm secondary">45 sn</span>
             </header>
-
-    <!-- Güncelleme Bildirim Çubuğu -->
-    <div id="update-banner" class="update-banner" role="region" aria-label="Güncelleme bildirimi" hidden>
-      <div class="update-info">
-        <strong id="update-title" class="label-lg">Yeni güncelleme hazır</strong>
-        <p id="update-notes" class="body-md muted"></p>
-      </div>
-      <div id="update-dl-wrap" class="dl-progress update-dl" hidden>
-        <div class="meter-row">
-          <span id="update-dl-text" class="body-md muted">İndiriliyor…</span>
-          <span id="update-dl-pct" class="mono-sm primary">0%</span>
-        </div>
-        <div class="bar"><div id="update-dl-bar" class="bar-fill"></div></div>
-      </div>
-      <div class="row update-actions">
-        <button type="button" id="update-now" class="btn-primary"><span class="label-lg">Şimdi Güncelle</span></button>
-        <button type="button" id="update-link" class="ext-link">Sürüm Notları ↗</button>
-        <button type="button" id="update-later" class="text-btn">Sonra</button>
-      </div>
-    </div>
             <p id="approval-q" class="body-md"></p>
             <footer class="row">
               <button id="yes" type="button" class="btn-danger">
@@ -431,12 +400,31 @@
         <!-- Sekme 2: Kalıcı Hafıza -->
         <div id="pane-memory" class="rail-pane" role="tabpanel" hidden>
           <form id="mem-form" class="row" autocomplete="off">
+            <select id="mem-cat" class="input-sm mem-cat" aria-label="Kategori">
+              <option value="genel">Genel</option>
+              <option value="kisi">Kişi</option>
+              <option value="konum">Konum</option>
+              <option value="tercih">Tercih</option>
+              <option value="proje">Proje</option>
+              <option value="aliskanlik">Alışkanlık</option>
+            </select>
             <input id="mem-input" class="input-sm" placeholder="Yeni bilgi ekle…">
             <button type="submit" class="icon-btn sm" title="Hafızaya ekle" aria-label="Hafızaya ekle">
               <svg class="ic-sm" aria-hidden="true"><use href="#i-plus"/></svg>
             </button>
           </form>
-          <input id="mem-search" class="input-sm" type="search" placeholder="Hafızada ara…">
+          <div class="row">
+            <input id="mem-search" class="input-sm" type="search" placeholder="Hafızada ara (FTS5)…">
+            <select id="mem-filter" class="input-sm mem-cat" aria-label="Kategori filtresi">
+              <option value="all">Tümü</option>
+              <option value="kisi">Kişi</option>
+              <option value="konum">Konum</option>
+              <option value="tercih">Tercih</option>
+              <option value="proje">Proje</option>
+              <option value="aliskanlik">Alışkanlık</option>
+              <option value="genel">Genel</option>
+            </select>
+          </div>
           <ul id="mem-list" class="item-list">
             <li class="step-empty body-md muted">Henüz kayıtlı bilgi yok.</li>
           </ul>
@@ -452,6 +440,59 @@
           </div>
           <ul id="skill-list" class="item-list">
             <li class="step-empty body-md muted">Henüz öğrenilmiş yetenek yok.</li>
+          </ul>
+        </div>
+
+        <!-- Sekme 4: Proaktif Gözcüler & MCP Sunucuları -->
+        <div id="pane-auto" class="rail-pane" role="tabpanel" hidden>
+          <div class="flow-head">
+            <span class="label-sm muted">Proaktif Gözcüler</span>
+            <button id="watcher-refresh" type="button" class="icon-btn sm" title="Yenile" aria-label="Yenile">
+              <svg class="ic-sm" aria-hidden="true"><use href="#i-refresh"/></svg>
+            </button>
+          </div>
+          <form id="watcher-form" class="auto-form" autocomplete="off">
+            <select id="watcher-kind" class="input-sm">
+              <option value="system_threshold">Sistem Eşiği (CPU/RAM/Pil/GPU)</option>
+              <option value="folder_watch">Klasör İzle (İndirilenler)</option>
+              <option value="price_alert">Fiyat / Döviz Alarmı</option>
+              <option value="morning_briefing">Sabah Brifingi (Günde 1x)</option>
+            </select>
+            <div class="row">
+              <input id="watcher-param" class="input-sm" placeholder="Metrik / Sembol / Klasör (ör. cpu, USD)">
+              <input id="watcher-target" class="input-sm" placeholder="Eşik (ör. 90)" style="max-width:96px">
+              <button type="submit" class="icon-btn sm" title="Gözcü ekle" aria-label="Gözcü ekle">
+                <svg class="ic-sm" aria-hidden="true"><use href="#i-plus"/></svg>
+              </button>
+            </div>
+          </form>
+          <ul id="watcher-list" class="item-list">
+            <li class="step-empty body-md muted">Aktif gözcü kuralı yok.</li>
+          </ul>
+
+          <div class="flow-head divider-top">
+            <span class="label-sm muted">MCP Sunucuları</span>
+            <button id="mcp-reload" type="button" class="icon-btn sm" title="MCP sunucularını yenile" aria-label="Yenile">
+              <svg class="ic-sm" aria-hidden="true"><use href="#i-refresh"/></svg>
+            </button>
+          </div>
+          <form id="mcp-form" class="auto-form" autocomplete="off">
+            <div class="row">
+              <input id="mcp-name" class="input-sm" placeholder="Sunucu adı">
+              <select id="mcp-transport" class="input-sm" style="max-width:90px">
+                <option value="stdio">stdio</option>
+                <option value="http">http</option>
+              </select>
+            </div>
+            <div class="row">
+              <input id="mcp-target" class="input-sm" placeholder="Komut + argümanlar veya HTTP URL">
+              <button type="submit" class="icon-btn sm" title="MCP sunucusu ekle" aria-label="MCP ekle">
+                <svg class="ic-sm" aria-hidden="true"><use href="#i-plus"/></svg>
+              </button>
+            </div>
+          </form>
+          <ul id="mcp-list" class="item-list">
+            <li class="step-empty body-md muted">Kayıtlı MCP sunucusu yok.</li>
           </ul>
         </div>
       </aside>
@@ -572,7 +613,11 @@
           <div class="bar"><div id="asr-dl-bar" class="bar-fill"></div></div>
         </div>
         <label for="mic-device" class="label-sm muted">Mikrofon cihazı</label>
-        <select id="mic-device" class="input"></select>
+        <div class="row">
+          <select id="mic-device" class="input" style="flex:1"></select>
+          <button type="button" id="mic-test-btn" class="btn-secondary"><span class="label-lg">🎙 Test Et (3 sn)</span></button>
+        </div>
+        <div id="mic-test-box" class="info-note" hidden></div>
         <label class="opt opt-compact">
           <input type="checkbox" id="pref-pause-media">
           <span><span class="label-lg">Medya çalarken dinlemeyi otomatik duraklat</span><small class="body-md muted">Bilgisayarda şarkı veya video çalarken sürekli dinleme durur; Ctrl+Alt+Z ile yine uyandırabilirsin.</small></span>
@@ -580,6 +625,10 @@
         <label class="opt opt-compact">
           <input type="checkbox" id="pref-smart-vad">
           <span><span class="label-lg">Akıllı insan sesi filtresi (Silero VAD)</span><small class="body-md muted">Müzik ve ortam gürültüsünü konuşma tanımaya göndermeden eler.</small></span>
+        </label>
+        <label class="opt opt-compact">
+          <input type="checkbox" id="pref-barge-in">
+          <span><span class="label-lg">Kulaklık Modu (Konuşurken Araya Girme / Barge-in)</span><small class="body-md muted">Zyros konuşurken "dur" veya "Zyros ..." diyerek yanıtı anında kesebilirsin (kulaklık önerilir).</small></span>
         </label>
         <p id="asr-hint" class="body-md muted"></p>
         <div class="link-row">
@@ -597,9 +646,13 @@
           <input type="checkbox" id="pref-autostart">
           <span><span class="label-lg">Windows açılışında başlat</span><small class="body-md muted">Oturum açıldığında Zyros'u otomatik çalıştırır.</small></span>
         </label>
+        <label class="opt opt-compact">
+          <input type="checkbox" id="pref-select-hotkey">
+          <span><span class="label-lg">Seç ve Sor global kısayolu (Ctrl+Alt+X)</span><small class="body-md muted">Herhangi bir uygulamada seçtiğin metni Zyros'a gönderir.</small></span>
+        </label>
         <button type="button" id="create-shortcut" class="btn-secondary"><span class="label-lg">Masaüstüne Zyros kısayolu oluştur</span></button>
         <div class="row sys-actions">
-          <span id="app-version" class="mono-sm muted">Zyros v1.0.2</span>
+          <span id="app-version" class="mono-sm muted">Zyros v1.1.0</span>
           <div class="row">
             <button type="button" id="open-setup-btn" class="btn-secondary"><span class="label-lg">Bağımlılık Kurulum Ekranı</span></button>
             <button type="button" id="check-update-btn" class="btn-secondary"><span class="label-lg">Güncellemeleri Denetle</span></button>

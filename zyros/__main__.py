@@ -69,10 +69,14 @@ class HudApi:
     def __init__(self) -> None:
         self._zyros = None
         self._window = None
+        self._ui_cb = None
+        self._compact = False
+        self._normal_size = (1320, 820)
+        self._pinned_before_compact = False
 
-    def send_text(self, text: str) -> None:
+    def send_text(self, text: str, attachments: list[dict[str, Any]] | None = None) -> None:
         if self._zyros and self._zyros.brain:
-            self._zyros.submit(str(text)[:4000])
+            self._zyros.submit(str(text)[:4000], attachments=attachments)
 
     def cancel_queued(self, index: int = -1) -> list[str]:
         return self._zyros.cancel_queued(int(index)) if self._zyros else []
@@ -128,6 +132,7 @@ class HudApi:
         mic_device: str = "",
         pause_on_media: bool | None = None,
         smart_vad: bool | None = None,
+        barge_in: bool | None = None,
     ) -> str:
         if not self._zyros:
             return "Zyros henüz hazır değil."
@@ -136,12 +141,22 @@ class HudApi:
             str(mic_device or "")[:256],
             pause_on_media=None if pause_on_media is None else bool(pause_on_media),
             smart_vad=None if smart_vad is None else bool(smart_vad),
+            barge_in=None if barge_in is None else bool(barge_in),
         )
 
-    def set_system_prefs(self, minimize_to_tray: bool, autostart: bool) -> str:
+    def test_microphone(self, duration: float = 2.5, device_name: str = "", playback: bool = True) -> dict[str, Any]:
+        if not self._zyros:
+            return {"ok": False, "status": "error", "advice": "Zyros henüz hazır değil."}
+        return self._zyros.test_microphone(duration=float(duration), device_name=str(device_name or "")[:256], playback=bool(playback))
+
+    def set_system_prefs(self, minimize_to_tray: bool, autostart: bool, select_hotkey_enabled: bool | None = None) -> str:
         if not self._zyros:
             return "Zyros henüz hazır değil."
-        return self._zyros.set_system_prefs(bool(minimize_to_tray), bool(autostart))
+        return self._zyros.set_system_prefs(
+            bool(minimize_to_tray),
+            bool(autostart),
+            select_hotkey_enabled=None if select_hotkey_enabled is None else bool(select_hotkey_enabled),
+        )
 
     def open_external(self, url: str) -> bool:
         """İndirme/dokümantasyon bağlantılarını yalnızca https:// olarak varsayılan tarayıcıda açar."""
@@ -160,6 +175,50 @@ class HudApi:
             return ""
         picked = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("GGUF modelleri (*.gguf)",))
         return picked[0] if picked else ""
+
+    def pick_attachments(self) -> list[dict[str, Any]]:
+        """Kullanıcının görsel veya belge eklemesi için çoklu dosya seçici açar."""
+        import webview
+        if not self._window:
+            return []
+        picked = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            allow_multiple=True,
+            file_types=(
+                "Desteklenen dosyalar (*.png;*.jpg;*.jpeg;*.webp;*.pdf;*.docx;*.xlsx;*.pptx;*.txt;*.md;*.py;*.json;*.csv)",
+                "Tüm dosyalar (*.*)",
+            ),
+        )
+        if not picked:
+            return []
+        return [{"name": Path(p).name, "path": str(p)} for p in picked[:6]]
+
+    def set_compact_mode(self, enabled: bool) -> bool:
+        target = bool(enabled)
+        win = self._window
+        if win is not None:
+            try:
+                if target and not self._compact:
+                    w = int(getattr(win, "width", 1320) or 1320)
+                    h = int(getattr(win, "height", 820) or 820)
+                    if w >= 500 and h >= 350:
+                        self._normal_size = (w, h)
+                    self._pinned_before_compact = bool(getattr(win, "on_top", False))
+                    win.on_top = True
+                    win.resize(350, 235)
+                elif not target and self._compact:
+                    nw, nh = self._normal_size
+                    win.on_top = self._pinned_before_compact
+                    win.resize(max(760, nw), max(560, nh))
+            except Exception:
+                pass
+        self._compact = target
+        if callable(self._ui_cb):
+            self._ui_cb("compact_mode", {"compact": self._compact})
+        return self._compact
+
+    def toggle_compact_mode(self) -> bool:
+        return self.set_compact_mode(not self._compact)
 
     def set_mic_paused(self, paused: bool) -> None:
         if self._zyros:
@@ -186,14 +245,62 @@ class HudApi:
         except Exception:
             return False
 
-    def memory_list(self) -> list[dict[str, Any]]:
-        return self._zyros.memory_list() if self._zyros else []
+    def memory_list(self, category: str = "", query: str = "") -> list[dict[str, Any]]:
+        return self._zyros.memory_list(category=str(category or "")[:32], query=str(query or "")[:200]) if self._zyros else []
 
-    def memory_add(self, text: str) -> list[dict[str, Any]]:
-        return self._zyros.memory_add(str(text)[:500]) if self._zyros else []
+    def memory_add(self, text: str, category: str = "", key: str = "") -> list[dict[str, Any]]:
+        return self._zyros.memory_add(str(text)[:500], category=str(category or "")[:32], key=str(key or "")[:64]) if self._zyros else []
 
     def memory_delete(self, fact_id: int) -> list[dict[str, Any]]:
         return self._zyros.memory_delete(int(fact_id)) if self._zyros else []
+
+    def sessions_list(self, query: str = "") -> list[dict[str, Any]]:
+        return self._zyros.sessions_list(query=str(query or "")[:120]) if self._zyros else []
+
+    def session_new(self, title: str = "") -> dict[str, Any]:
+        return self._zyros.session_new(title=str(title or "")[:60]) if self._zyros else {}
+
+    def session_switch(self, session_id: int) -> dict[str, Any]:
+        return self._zyros.session_switch(int(session_id)) if self._zyros else {}
+
+    def session_rename(self, session_id: int, title: str) -> list[dict[str, Any]]:
+        return self._zyros.session_rename(int(session_id), str(title or "")[:60]) if self._zyros else []
+
+    def session_delete(self, session_id: int) -> dict[str, Any]:
+        return self._zyros.session_delete(int(session_id)) if self._zyros else {}
+
+    def messages_search(self, query: str) -> list[dict[str, Any]]:
+        return self._zyros.messages_search(str(query or "")[:120]) if self._zyros else []
+
+    def watchers_list(self) -> list[dict[str, Any]]:
+        return self._zyros.watchers_list() if self._zyros else []
+
+    def watcher_add(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        return self._zyros.watcher_add(payload) if self._zyros else []
+
+    def watcher_delete(self, rule_id: str) -> list[dict[str, Any]]:
+        return self._zyros.watcher_delete(str(rule_id or "")[:32]) if self._zyros else []
+
+    def watcher_toggle(self, rule_id: str) -> list[dict[str, Any]]:
+        return self._zyros.watcher_toggle(str(rule_id or "")[:32]) if self._zyros else []
+
+    def mcp_list(self) -> list[dict[str, Any]]:
+        return self._zyros.mcp_list() if self._zyros else []
+
+    def mcp_add(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._zyros.mcp_add(payload) if self._zyros else {"servers": []}
+
+    def mcp_delete(self, name: str) -> list[dict[str, Any]]:
+        return self._zyros.mcp_delete(str(name or "")[:64]) if self._zyros else []
+
+    def mcp_toggle(self, name: str) -> list[dict[str, Any]]:
+        return self._zyros.mcp_toggle(str(name or "")[:64]) if self._zyros else []
+
+    def mcp_reload(self) -> list[dict[str, Any]]:
+        return self._zyros.mcp_reload() if self._zyros else []
+
+    def replace_last_selection(self, text: str) -> str:
+        return self._zyros.replace_last_selection(str(text or "")[:12000]) if self._zyros else "Zyros hazır değil."
 
     def skills_list(self) -> list[dict[str, Any]]:
         return self._zyros.skills_list() if self._zyros else []
@@ -271,7 +378,7 @@ def run_hud(voice: bool, force_setup: bool = False) -> None:
 
     api = HudApi()
     window = webview.create_window(settings.name, str(hud_dir / "index.html"), js_api=api,
-                                   width=1320, height=820, min_size=(760, 560), background_color="#070709")
+                                   width=1320, height=820, min_size=(310, 205), background_color="#070709")
     api._window = window
     last_level = {"mic": 0.0, "voice": 0.0}
     closing = threading.Event()
@@ -319,6 +426,7 @@ def run_hud(voice: bool, force_setup: bool = False) -> None:
         except Exception:
             pass
 
+    api._ui_cb = ui
     api._quit_cb = quit_app
 
     tray_ctrl = TrayController(
@@ -327,6 +435,7 @@ def run_hud(voice: bool, force_setup: bool = False) -> None:
         on_wake=lambda: api._zyros.wake() if api._zyros else None,
         on_toggle_mic=lambda: api._zyros.set_mic_paused(not api._zyros.mic_paused) if api._zyros else None,
         on_quit=quit_app,
+        on_toggle_compact=api.toggle_compact_mode,
     )
 
     def on_closing():
@@ -342,6 +451,7 @@ def run_hud(voice: bool, force_setup: bool = False) -> None:
     def start() -> None:
         threading.Thread(target=tray_ctrl.start, name="tray-init", daemon=True).start()
         zyros = Zyros(ui, voice=voice, force_setup=force_setup)
+        zyros.show_hud_cb = show_window
         api._zyros = zyros
         try:
             zyros.boot()

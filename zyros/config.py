@@ -104,6 +104,7 @@ class Settings:
         ).split(",") if w.strip()
     ))
     hotkey: str = _env("ZYROS_HOTKEY", "ctrl+alt+z")
+    select_hotkey: str = _env("ZYROS_SELECT_HOTKEY", "ctrl+alt+x")
     max_tool_steps: int = int(_env("ZYROS_MAX_TOOL_STEPS", "25"))
 
     @property

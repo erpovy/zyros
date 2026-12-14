@@ -222,7 +222,7 @@ class Brain:
     def is_cancelled(self) -> bool:
         return self._cancel_event().is_set()
 
-    def respond(self, text: str, emit: EventSink) -> str:
+    def respond(self, text: str, emit: EventSink, images: list[str] | None = None) -> str:
         raise NotImplementedError
 
     def see(self, prompt: str, image_b64: str) -> str:
@@ -244,7 +244,7 @@ class UnconfiguredBrain(Brain):
         super().__init__(registry, facts, confirm)
         self.reason = reason
 
-    def respond(self, text: str, emit: EventSink) -> str:
+    def respond(self, text: str, emit: EventSink, images: list[str] | None = None) -> str:
         msg = "Henüz aktif bir yapay zekâ modeli yok. Sağ üstteki Ayarlar düğmesinden Gemini API anahtarı girebilir veya bir yerel .gguf modeli seçebilirsin."
         if self.reason:
             return f"{msg} (Ayrıntı: {self.reason})"

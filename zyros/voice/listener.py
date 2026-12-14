@@ -131,6 +131,10 @@ def saved_smart_vad() -> bool:
     return bool(prefs.load().get("smart_vad", True))
 
 
+def saved_barge_in() -> bool:
+    return bool(prefs.load().get("barge_in", False))
+
+
 def list_input_devices() -> list[dict[str, Any]]:
     """Kullanılabilir giriş cihazlarını host API önceliğine göre tekilleştirerek listeler."""
     try:
@@ -370,11 +374,13 @@ class Segmenter:
         vad_threshold: float = 0.55,
         neg_threshold: float | None = None,
         is_awake: Callable[[], bool] | None = None,
+        is_tts_speaking: Callable[[], bool] | None = None,
     ) -> None:
         self.vad = vad
         self.vad_threshold = float(vad_threshold)
         self.neg_threshold = neg_threshold
         self.is_awake = is_awake
+        self.is_tts_speaking = is_tts_speaking
         self.noise = 0.0025
         self.pre = collections.deque(maxlen=PRE_ROLL_FRAMES)
         self.frames: list[np.ndarray] = []
@@ -384,9 +390,10 @@ class Segmenter:
         self.active = False
 
     def threshold(self) -> float:
-        if self.vad is not None:
-            return max(0.0018, self.noise * 1.35)
-        return max(0.0035, self.noise * 2.4)
+        base = max(0.0018, self.noise * 1.35) if self.vad is not None else max(0.0035, self.noise * 2.4)
+        if self.is_tts_speaking is not None and self.is_tts_speaking():
+            return base * 2.2
+        return base
 
     def feed(self, frame: np.ndarray) -> np.ndarray | None:
         level = float(np.sqrt(np.mean(frame * frame)))
@@ -414,7 +421,11 @@ class Segmenter:
 
         prob = float(self.vad(frame))
         awake = bool(self.is_awake()) if self.is_awake is not None else False
-        start_thresh = max(0.35, self.vad_threshold - 0.10) if awake else self.vad_threshold
+        tts_speaking = bool(self.is_tts_speaking()) if self.is_tts_speaking is not None else False
+        if tts_speaking:
+            start_thresh = min(0.85, self.vad_threshold + 0.12)
+        else:
+            start_thresh = max(0.35, self.vad_threshold - 0.10) if awake else self.vad_threshold
         end_thresh = float(self.neg_threshold) if self.neg_threshold is not None else max(0.20, start_thresh - 0.18)
         if not self.active:
             speaking = (level > self.threshold()) and (prob >= start_thresh)
@@ -458,12 +469,14 @@ class Listener:
                  is_muted: Callable[[], bool],
                  on_event: Callable[[dict[str, Any]], None] | None = None,
                  is_awake: Callable[[], bool] | None = None,
-                 smart_vad: bool | None = None) -> None:
+                 smart_vad: bool | None = None,
+                 is_tts_speaking: Callable[[], bool] | None = None) -> None:
         self.on_text = on_text
         self.on_level = on_level
         self.is_muted = is_muted
         self.on_event = on_event
         self.is_awake = is_awake
+        self.is_tts_speaking = is_tts_speaking
         self._smart_vad = saved_smart_vad() if smart_vad is None else bool(smart_vad)
         self._vad_reload = threading.Event()
         self.vad_active = False
@@ -484,7 +497,7 @@ class Listener:
         vad = SileroStreamVAD.try_load() if self._smart_vad else None
         self.vad_active = vad is not None
         try:
-            return Segmenter(vad=vad, is_awake=self.is_awake)
+            return Segmenter(vad=vad, is_awake=self.is_awake, is_tts_speaking=self.is_tts_speaking)
         except TypeError:
             return Segmenter()
 
@@ -674,3 +687,138 @@ class Listener:
                 self.on_text(text)
             else:
                 self._emit({"phase": "idle"})
+
+
+def run_mic_diagnostic(
+    device_name: str = "",
+    duration: float = 2.5,
+    recognizer: Recognizer | None = None,
+    playback: bool = True,
+) -> dict[str, Any]:
+    """Seçili mikrofonu kısa süreliğine test eder; seviye, sürücü ve örnek transkripsiyon döndürür."""
+    privacy_blocked = is_mic_privacy_blocked()
+    if privacy_blocked:
+        return {
+            "ok": False,
+            "status": "blocked",
+            "device": device_name or "Sistem varsayılanı",
+            "driver": "-",
+            "samplerate": 0,
+            "peak": 0.0,
+            "rms": 0.0,
+            "db": -96.0,
+            "vad_prob": 0.0,
+            "privacy_blocked": True,
+            "transcript": "",
+            "advice": "Windows Mikrofon gizlilik izni kapalı. Ayarlar -> Gizlilik -> Mikrofon bölümünden izin verin.",
+        }
+
+    try:
+        import sounddevice as sd
+    except Exception as exc:
+        return {
+            "ok": False,
+            "status": "error",
+            "device": device_name or "Sistem varsayılanı",
+            "driver": "-",
+            "samplerate": 0,
+            "peak": 0.0,
+            "rms": 0.0,
+            "db": -96.0,
+            "vad_prob": 0.0,
+            "privacy_blocked": False,
+            "transcript": "",
+            "advice": f"Ses kütüphanesi yüklenemedi: {exc}",
+        }
+
+    candidates = resolve_mic_candidates(device_name)
+    chunks: list[np.ndarray] = []
+    chosen_label = ""
+    active_rate = RATE
+    last_exc: Exception | None = None
+
+    def _cb(indata, _frames, _time, _status) -> None:
+        chunks.append(_mixdown_mono(indata))
+
+    for dev_idx, native_rate, dev_label in candidates[:4]:
+        chunks.clear()
+        try:
+            stream, active_rate = _open_input_stream(sd, dev_idx, native_rate, _cb)
+            chosen_label = dev_label
+            with stream:
+                time.sleep(max(0.2, min(float(duration), 6.0)))
+            if chunks:
+                break
+        except Exception as exc:
+            last_exc = exc
+            continue
+
+    if not chunks:
+        err_msg = str(last_exc or "Ses verisi alınamadı.")
+        return {
+            "ok": False,
+            "status": "error",
+            "device": chosen_label or device_name or "Sistem varsayılanı",
+            "driver": "-",
+            "samplerate": 0,
+            "peak": 0.0,
+            "rms": 0.0,
+            "db": -96.0,
+            "vad_prob": 0.0,
+            "privacy_blocked": False,
+            "transcript": "",
+            "advice": f"Mikrofondan ses okunamadı ({err_msg}). Doğru mikrofonu seçip tekrar deneyin.",
+        }
+
+    raw_audio = np.concatenate(chunks)
+    samples_16k = resample_chunk_to_16k(raw_audio, active_rate)
+    peak = float(np.max(np.abs(samples_16k))) if samples_16k.size else 0.0
+    rms = float(np.sqrt(np.mean(samples_16k * samples_16k))) if samples_16k.size else 0.0
+    db = round(20.0 * float(np.log10(max(rms, 1e-5))), 1)
+
+    driver = "WASAPI" if "WASAPI" in chosen_label else "DirectSound" if "DirectSound" in chosen_label else "MME/Varsayılan"
+    vad_prob = 0.0
+    vad = SileroStreamVAD.try_load()
+    if vad is not None and samples_16k.size >= FRAME:
+        for i in range(0, len(samples_16k) - FRAME + 1, FRAME):
+            p = float(vad(samples_16k[i:i + FRAME]))
+            if p > vad_prob:
+                vad_prob = p
+
+    if playback and peak >= 0.002 and hasattr(sd, "play"):
+        try:
+            sd.play(samples_16k, RATE, blocking=False)
+        except Exception:
+            pass
+
+    transcript = ""
+    if recognizer is not None and peak >= 0.004:
+        try:
+            transcript = recognizer.transcribe(samples_16k) or ""
+        except Exception as exc:
+            log.debug("Mikrofon testi transkripsiyonu başarısız: %s", exc)
+
+    if peak < 0.0015:
+        status = "silent"
+        advice = "Hiç ses algılanmadı. Mikrofonun fiziksel olarak susturulmadığından ve Windows ses düzeyinin açık olduğundan emin olun."
+    elif peak < 0.015:
+        status = "low"
+        advice = "Ses düzeyi düşük. Mikrofon kazancını (gain) artırabilir veya konuşurken biraz daha yaklaşabilirsiniz."
+    else:
+        status = "ok"
+        advice = "Mikrofon sağlıklı çalışıyor ve ses net alınıyor."
+
+    return {
+        "ok": status in ("ok", "low"),
+        "status": status,
+        "device": chosen_label or "Sistem varsayılanı",
+        "driver": driver,
+        "samplerate": int(active_rate),
+        "peak": round(peak, 4),
+        "rms": round(rms, 4),
+        "db": db,
+        "vad_prob": round(vad_prob, 2),
+        "privacy_blocked": False,
+        "transcript": transcript,
+        "advice": advice,
+    }

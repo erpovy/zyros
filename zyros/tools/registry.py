@@ -56,8 +56,14 @@ class Registry:
     def add(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
 
-    def remove(self, name: str) -> None:
-        self._tools.pop(name, None)
+    def remove(self, name: str) -> bool:
+        return self._tools.pop(name, None) is not None
+
+    def remove_prefix(self, prefix: str) -> int:
+        keys = [k for k in self._tools if k.startswith(prefix)]
+        for k in keys:
+            self._tools.pop(k, None)
+        return len(keys)
 
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)

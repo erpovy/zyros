@@ -1,42 +1,220 @@
-"""Kalıcı hafıza: kullanıcı hakkında öğrenilen bilgiler ve konuşma günlüğü (SQLite)."""
+"""Kalıcı hafıza 2.0: kategorize edilmiş/tekilleştirilmiş bilgiler, FTS5 arama ve çoklu konuşma oturumları (SQLite)."""
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 from pathlib import Path
+from typing import Any
 
 from zyros.tools.registry import Registry, Tool, schema
 
 MAX_FACTS_IN_PROMPT = 60
+MEMORY_CATEGORIES = ("genel", "tercih", "kisi", "proje", "konum", "aliskanlik")
+
+_QUESTION_RE = re.compile(r"(\?|\b(mi|mı|mu|mü|ne|kim|nerede|nasıl|neden|niçin|kaç|hangi)\b)", re.IGNORECASE)
+_NAME_RE = re.compile(r"(?:benim\s+adım|adım|ismim)\s+([A-Za-zÇĞİÖŞÜçğıöşü]{2,24})", re.IGNORECASE)
+_CITY_RE = re.compile(r"([A-Za-zÇĞİÖŞÜçğıöşü]{2,28})\s*(?:'?[dt][ae]|şehrinde|ilinde)\s+yaşıyorum", re.IGNORECASE)
+_JOB_RE = re.compile(r"(?:mesleğim|işim)\s+([A-Za-zÇĞİÖŞÜçğıöşü\s]{2,32}?)(?:[.,!]|$)", re.IGNORECASE)
+
+
+def infer_category_and_slot(text: str, category: str = "", key: str = "") -> tuple[str, str]:
+    """Verilen bilgi metninden kategori ve opsiyonel tekilleştirme anahtarı (slot) çıkarır."""
+    clean_cat = str(category or "").strip().lower()
+    if clean_cat not in MEMORY_CATEGORIES:
+        clean_cat = ""
+    clean_key = re.sub(r"[^a-z0-9_]", "_", str(key or "").strip().lower()).strip("_")
+    low = text.casefold()
+
+    if not clean_key:
+        if any(p in low for p in ("benim adım", "adım ", "ismim ")):
+            clean_key = "isim"
+            clean_cat = clean_cat or "kisi"
+        elif any(p in low for p in ("yaşıyorum", "şehir", "şehrim", "memleket")):
+            clean_key = "sehir"
+            clean_cat = clean_cat or "konum"
+        elif any(p in low for p in ("mesleğim", "işim ", "olarak çalışıyorum")):
+            clean_key = "meslek"
+            clean_cat = clean_cat or "kisi"
+        elif "favori dil" in low or "programlama dil" in low:
+            clean_key = "favori_dil"
+            clean_cat = clean_cat or "tercih"
+        elif "aktif proje" in low or "üzerinde çalışıyorum" in low:
+            clean_key = "aktif_proje"
+            clean_cat = clean_cat or "proje"
+
+    if not clean_cat:
+        if any(w in low for w in ("yaşıyorum", "şehir", "adres", "konum", "ilçe", "mahalle")):
+            clean_cat = "konum"
+        elif any(w in low for w in ("adım", "ismim", "mesleğim", "yaşım", "doğum", "e-posta", "telefon")):
+            clean_cat = "kisi"
+        elif any(w in low for w in ("severim", "sevmem", "tercih", "favori", "kullanırım", "isterim")):
+            clean_cat = "tercih"
+        elif any(w in low for w in ("proje", "repo", "uygulama", "kod", "sunucu")):
+            clean_cat = "proje"
+        elif any(w in low for w in ("her gün", "sabahları", "akşamları", "rutin", "alışkanlık")):
+            clean_cat = "aliskanlik"
+        else:
+            clean_cat = "genel"
+    return clean_cat, clean_key
+
+
+def extract_auto_facts(user_text: str) -> list[tuple[str, str, str]]:
+    """Kullanıcı mesajından soru içermeyen net kişisel bilgileri (metin, kategori, slot) çıkarır."""
+    raw = " ".join(str(user_text or "").split()).strip()
+    if not raw or len(raw) > 280 or _QUESTION_RE.search(raw):
+        return []
+    found: list[tuple[str, str, str]] = []
+    if m := _NAME_RE.search(raw):
+        name = m.group(1).strip().capitalize()
+        found.append((f"Kullanıcının adı {name}.", "kisi", "isim"))
+    if m := _CITY_RE.search(raw):
+        city = m.group(1).strip().capitalize()
+        found.append((f"Kullanıcı {city} şehrinde yaşıyor.", "konum", "sehir"))
+    if m := _JOB_RE.search(raw):
+        job = m.group(1).strip()
+        if 2 <= len(job) <= 32:
+            found.append((f"Kullanıcının mesleği: {job}.", "kisi", "meslek"))
+    return found
+
+
+def _make_session_title(text: str) -> str:
+    clean = " ".join(str(text or "").split()).strip()
+    if not clean:
+        return "Yeni Konuşma"
+    return clean if len(clean) <= 38 else clean[:35].rstrip() + "..."
 
 
 class Memory:
     def __init__(self, path: Path) -> None:
         self._lock = threading.Lock()
         self._db = sqlite3.connect(str(path), check_same_thread=False)
-        self._db.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS facts(
-                id INTEGER PRIMARY KEY, text TEXT NOT NULL UNIQUE,
-                created TEXT DEFAULT CURRENT_TIMESTAMP);
-            CREATE TABLE IF NOT EXISTS log(
-                id INTEGER PRIMARY KEY, role TEXT NOT NULL, text TEXT NOT NULL,
-                created TEXT DEFAULT CURRENT_TIMESTAMP);
-            """
-        )
+        self._has_fts = False
+        self.current_session_id = 1
+        self._init_schema()
 
-    def remember(self, text: str) -> str:
-        text = text.strip()
-        if not text:
-            return "Boş bilgi kaydedilmedi."
+    def _init_schema(self) -> None:
         with self._lock:
-            self._db.execute("INSERT OR IGNORE INTO facts(text) VALUES (?)", (text,))
+            self._db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS facts(
+                    id INTEGER PRIMARY KEY,
+                    text TEXT NOT NULL UNIQUE,
+                    category TEXT NOT NULL DEFAULT 'genel',
+                    slot_key TEXT NOT NULL DEFAULT '',
+                    created TEXT DEFAULT CURRENT_TIMESTAMP,
+                    updated TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS sessions(
+                    id INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    created TEXT DEFAULT CURRENT_TIMESTAMP,
+                    updated TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS log(
+                    id INTEGER PRIMARY KEY,
+                    role TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    session_id INTEGER NOT NULL DEFAULT 1,
+                    created TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
+            fact_cols = {r[1] for r in self._db.execute("PRAGMA table_info(facts)")}
+            if "category" not in fact_cols:
+                self._db.execute("ALTER TABLE facts ADD COLUMN category TEXT NOT NULL DEFAULT 'genel'")
+            if "slot_key" not in fact_cols:
+                self._db.execute("ALTER TABLE facts ADD COLUMN slot_key TEXT NOT NULL DEFAULT ''")
+            if "updated" not in fact_cols:
+                self._db.execute("ALTER TABLE facts ADD COLUMN updated TEXT NOT NULL DEFAULT ''")
+                self._db.execute("UPDATE facts SET updated = COALESCE(created, CURRENT_TIMESTAMP) WHERE updated = ''")
+
+            log_cols = {r[1] for r in self._db.execute("PRAGMA table_info(log)")}
+            if "session_id" not in log_cols:
+                self._db.execute("ALTER TABLE log ADD COLUMN session_id INTEGER NOT NULL DEFAULT 1")
+            self._db.execute("CREATE INDEX IF NOT EXISTS idx_log_session ON log(session_id, id)")
+
+            if not self._db.execute("SELECT 1 FROM sessions LIMIT 1").fetchone():
+                self._db.execute("INSERT INTO sessions(id, title) VALUES (1, 'Ana Konuşma')")
+            row = self._db.execute("SELECT id FROM sessions ORDER BY updated DESC, id DESC LIMIT 1").fetchone()
+            self.current_session_id = int(row[0]) if row else 1
+
+            try:
+                self._db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(text, category)")
+                self._has_fts = True
+                cnt_facts = self._db.execute("SELECT COUNT(*) FROM facts").fetchone()[0]
+                cnt_fts = self._db.execute("SELECT COUNT(*) FROM facts_fts").fetchone()[0]
+                if cnt_facts != cnt_fts:
+                    self._db.execute("DELETE FROM facts_fts")
+                    self._db.execute("INSERT INTO facts_fts(rowid, text, category) SELECT id, text, category FROM facts")
+            except sqlite3.OperationalError:
+                self._has_fts = False
+
             self._db.commit()
-        return f"Hatırlayacağım: {text}"
+
+    def _sync_fts_row(self, fact_id: int, text: str, category: str) -> None:
+        if not self._has_fts:
+            return
+        self._db.execute("DELETE FROM facts_fts WHERE rowid = ?", (fact_id,))
+        self._db.execute("INSERT INTO facts_fts(rowid, text, category) VALUES (?, ?, ?)", (fact_id, text, category))
+
+    def remember(self, text: str, category: str = "", key: str = "") -> str:
+        clean = " ".join(str(text or "").split()).strip()
+        if not clean:
+            return "Boş bilgi kaydedilmedi."
+        cat, slot = infer_category_and_slot(clean, category=category, key=key)
+        with self._lock:
+            exact = self._db.execute(
+                "SELECT id FROM facts WHERE LOWER(text) = LOWER(?) LIMIT 1",
+                (clean,),
+            ).fetchone()
+            if exact:
+                fid = int(exact[0])
+                self._db.execute(
+                    "UPDATE facts SET category = ?, slot_key = COALESCE(NULLIF(?, ''), slot_key), updated = CURRENT_TIMESTAMP WHERE id = ?",
+                    (cat, slot, fid),
+                )
+                self._sync_fts_row(fid, clean, cat)
+                self._db.commit()
+                return f"Kaydedildi (#{fid}): {clean}"
+
+            if slot:
+                existing = self._db.execute(
+                    "SELECT id FROM facts WHERE slot_key = ? ORDER BY id DESC LIMIT 1",
+                    (slot,),
+                ).fetchone()
+                if existing:
+                    fid = int(existing[0])
+                    self._db.execute(
+                        "UPDATE facts SET text = ?, category = ?, updated = CURRENT_TIMESTAMP WHERE id = ?",
+                        (clean, cat, fid),
+                    )
+                    self._sync_fts_row(fid, clean, cat)
+                    self._db.commit()
+                    return f"Kaydedildi (#{fid}, güncellendi): {clean}"
+
+            cur = self._db.execute(
+                "INSERT INTO facts(text, category, slot_key, updated) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+                (clean, cat, slot),
+            )
+            fid = int(cur.lastrowid)
+            self._sync_fts_row(fid, clean, cat)
+            self._db.commit()
+        return f"Hatırlayacağım (#{fid}): {clean}"
+
+    def ingest_user_turn(self, user_text: str) -> list[str]:
+        """Kullanıcı cümlesinden net kişisel bilgileri otomatik olarak hafızaya işler."""
+        saved: list[str] = []
+        for fact_text, cat, slot in extract_auto_facts(user_text):
+            saved.append(self.remember(fact_text, category=cat, key=slot))
+        return saved
 
     def forget(self, fact_id: int) -> str:
+        fid = int(fact_id)
         with self._lock:
-            cur = self._db.execute("DELETE FROM facts WHERE id = ?", (int(fact_id),))
+            cur = self._db.execute("DELETE FROM facts WHERE id = ?", (fid,))
+            if self._has_fts and cur.rowcount:
+                self._db.execute("DELETE FROM facts_fts WHERE rowid = ?", (fid,))
             self._db.commit()
         return "Unutuldu." if cur.rowcount else "Bu numarada bilgi yok."
 
@@ -44,26 +222,209 @@ class Memory:
         with self._lock:
             return list(self._db.execute("SELECT id, text FROM facts ORDER BY id DESC LIMIT ?", (MAX_FACTS_IN_PROMPT,)))
 
-    def search(self, query: str) -> list[tuple[int, str]]:
-        like = f"%{query.strip()}%"
+    def facts_detailed(self, category: str = "", query: str = "") -> list[dict[str, Any]]:
+        cat = str(category or "").strip().lower()
+        q = str(query or "").strip()
+        if q:
+            matched = self.search(q)
+            ids = [i for i, _ in matched]
+            if not ids:
+                return []
+            placeholders = ",".join("?" for _ in ids)
+            sql = f"SELECT id, text, category, slot_key, created, updated FROM facts WHERE id IN ({placeholders})"
+            params: list[Any] = list(ids)
+            if cat and cat != "all":
+                sql += " AND category = ?"
+                params.append(cat)
+            sql += " ORDER BY id DESC"
+        else:
+            sql = "SELECT id, text, category, slot_key, created, updated FROM facts"
+            params = []
+            if cat and cat != "all":
+                sql += " WHERE category = ?"
+                params.append(cat)
+            sql += " ORDER BY id DESC LIMIT ?"
+            params.append(MAX_FACTS_IN_PROMPT)
         with self._lock:
-            return list(self._db.execute("SELECT id, text FROM facts WHERE text LIKE ? ORDER BY id DESC LIMIT 30", (like,)))
+            rows = list(self._db.execute(sql, params))
+        return [
+            {"id": r[0], "text": r[1], "category": r[2], "key": r[3], "created": r[4], "updated": r[5]}
+            for r in rows
+        ]
 
-    def log(self, role: str, text: str) -> None:
+    def search(self, query: str) -> list[tuple[int, str]]:
+        raw = str(query or "").strip()
+        if not raw:
+            return self.facts()[:30]
+        tokens = re.findall(r"[0-9A-Za-zÇĞİÖŞÜçğıöşü_]+", raw)
         with self._lock:
-            self._db.execute("INSERT INTO log(role, text) VALUES (?, ?)", (role, text))
+            if self._has_fts and tokens:
+                fts_expr = " AND ".join(f'"{t}"*' for t in tokens[:6])
+                try:
+                    rows = list(self._db.execute(
+                        "SELECT f.id, f.text FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid "
+                        "WHERE facts_fts MATCH ? ORDER BY rank LIMIT 30",
+                        (fts_expr,),
+                    ))
+                    if rows:
+                        return rows
+                except sqlite3.OperationalError:
+                    pass
+            like = f"%{raw}%"
+            return list(self._db.execute(
+                "SELECT id, text FROM facts WHERE text LIKE ? OR category LIKE ? ORDER BY id DESC LIMIT 30",
+                (like, like),
+            ))
+
+    # --- Çoklu Konuşma Oturumları (Sessions) -------------------------------
+
+    def list_sessions(self, query: str = "") -> list[dict[str, Any]]:
+        q = str(query or "").strip()
+        with self._lock:
+            if q:
+                like = f"%{q}%"
+                rows = list(self._db.execute(
+                    """
+                    SELECT DISTINCT s.id, s.title, s.created, s.updated,
+                           (SELECT COUNT(*) FROM log l WHERE l.session_id = s.id)
+                    FROM sessions s
+                    LEFT JOIN log l2 ON l2.session_id = s.id
+                    WHERE s.title LIKE ? OR l2.text LIKE ?
+                    ORDER BY s.updated DESC, s.id DESC
+                    """,
+                    (like, like),
+                ))
+            else:
+                rows = list(self._db.execute(
+                    """
+                    SELECT s.id, s.title, s.created, s.updated,
+                           (SELECT COUNT(*) FROM log l WHERE l.session_id = s.id)
+                    FROM sessions s
+                    ORDER BY s.updated DESC, s.id DESC
+                    """
+                ))
+        return [
+            {
+                "id": int(r[0]),
+                "title": r[1],
+                "created": r[2],
+                "updated": r[3],
+                "count": int(r[4] or 0),
+                "active": int(r[0]) == self.current_session_id,
+            }
+            for r in rows
+        ]
+
+    def create_session(self, title: str = "") -> dict[str, Any]:
+        clean = " ".join(str(title or "").split()).strip() or "Yeni Konuşma"
+        with self._lock:
+            cur = self._db.execute("INSERT INTO sessions(title) VALUES (?)", (clean[:60],))
+            sid = int(cur.lastrowid)
+            self._db.commit()
+            self.current_session_id = sid
+        return {"id": sid, "title": clean[:60], "count": 0, "active": True}
+
+    def switch_session(self, session_id: int) -> dict[str, Any]:
+        sid = int(session_id)
+        with self._lock:
+            row = self._db.execute("SELECT id, title FROM sessions WHERE id = ?", (sid,)).fetchone()
+            if row is None:
+                row = self._db.execute("SELECT id, title FROM sessions ORDER BY updated DESC, id DESC LIMIT 1").fetchone()
+            if row is None:
+                cur = self._db.execute("INSERT INTO sessions(id, title) VALUES (1, 'Ana Konuşma')")
+                self._db.commit()
+                sid, title = int(cur.lastrowid or 1), "Ana Konuşma"
+            else:
+                sid, title = int(row[0]), str(row[1])
+            self.current_session_id = sid
+        return {"id": sid, "title": title, "messages": self.session_messages(sid, 40)}
+
+    def rename_session(self, session_id: int, title: str) -> bool:
+        clean = " ".join(str(title or "").split()).strip()
+        if not clean:
+            return False
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE sessions SET title = ?, updated = CURRENT_TIMESTAMP WHERE id = ?",
+                (clean[:60], int(session_id)),
+            )
+            self._db.commit()
+        return cur.rowcount > 0
+
+    def delete_session(self, session_id: int) -> dict[str, Any]:
+        sid = int(session_id)
+        with self._lock:
+            self._db.execute("DELETE FROM log WHERE session_id = ?", (sid,))
+            self._db.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+            row = self._db.execute("SELECT id, title FROM sessions ORDER BY updated DESC, id DESC LIMIT 1").fetchone()
+            if row is None:
+                self._db.execute("INSERT INTO sessions(id, title) VALUES (1, 'Ana Konuşma')")
+                self.current_session_id = 1
+            elif self.current_session_id == sid:
+                self.current_session_id = int(row[0])
+            self._db.commit()
+        return {"active_id": self.current_session_id, "sessions": self.list_sessions()}
+
+    def log(self, role: str, text: str, session_id: int | None = None) -> None:
+        sid = int(self.current_session_id if session_id is None else session_id)
+        with self._lock:
+            self._db.execute("INSERT INTO log(role, text, session_id) VALUES (?, ?, ?)", (role, text, sid))
+            if role == "user":
+                row = self._db.execute("SELECT title FROM sessions WHERE id = ?", (sid,)).fetchone()
+                if row and row[0] == "Yeni Konuşma":
+                    self._db.execute(
+                        "UPDATE sessions SET title = ?, updated = CURRENT_TIMESTAMP WHERE id = ?",
+                        (_make_session_title(text), sid),
+                    )
+                else:
+                    self._db.execute("UPDATE sessions SET updated = CURRENT_TIMESTAMP WHERE id = ?", (sid,))
+            else:
+                self._db.execute("UPDATE sessions SET updated = CURRENT_TIMESTAMP WHERE id = ?", (sid,))
             self._db.commit()
 
-    def recent_log(self, limit: int = 20) -> list[tuple[str, str, str]]:
+    def recent_log(self, limit: int = 20, session_id: int | None = None) -> list[tuple[str, str, str]]:
+        sid = int(self.current_session_id if session_id is None else session_id)
         with self._lock:
-            rows = list(self._db.execute("SELECT role, text, created FROM log ORDER BY id DESC LIMIT ?", (limit,)))
+            rows = list(self._db.execute(
+                "SELECT role, text, created FROM log WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+                (sid, limit),
+            ))
         return rows[::-1]
 
+    def session_messages(self, session_id: int | None = None, limit: int = 60) -> list[dict[str, Any]]:
+        return [{"role": r, "text": t, "created": c} for r, t, c in self.recent_log(limit=limit, session_id=session_id)]
+
+    def search_messages(self, query: str, limit: int = 24) -> list[dict[str, Any]]:
+        q = str(query or "").strip()
+        if not q:
+            return []
+        like = f"%{q}%"
+        with self._lock:
+            rows = list(self._db.execute(
+                """
+                SELECT l.session_id, COALESCE(s.title, 'Konuşma'), l.role, l.text, l.created
+                FROM log l
+                LEFT JOIN sessions s ON s.id = l.session_id
+                WHERE l.text LIKE ?
+                ORDER BY l.id DESC LIMIT ?
+                """,
+                (like, max(1, min(int(limit), 100))),
+            ))
+        return [
+            {"session_id": int(r[0]), "title": r[1], "role": r[2], "text": r[3], "created": r[4]}
+            for r in rows
+        ]
+
     def prompt_block(self) -> str:
-        facts = self.facts()
-        if not facts:
+        items = self.facts_detailed()
+        if not items:
             return "Henüz kullanıcı hakkında kayıtlı bilgi yok."
-        return "\n".join(f"- [{i}] {t}" for i, t in reversed(facts))
+        lines = []
+        for item in reversed(items):
+            cat = item.get("category") or "genel"
+            tag = f"#{item['id']}" if cat == "genel" else f"#{item['id']} · {cat}"
+            lines.append(f"- [{tag}] {item['text']}")
+        return "\n".join(lines)
 
     def close(self) -> None:
         with self._lock:
@@ -71,9 +432,17 @@ class Memory:
 
     def register(self, reg: Registry) -> None:
         str_ = {"type": "string"}
-        reg.add(Tool("remember", "Kullanıcı hakkında kalıcı bir bilgi/tercih kaydeder (isim, sık kullanılan klasör, alışkanlık). "
-                     "Kullanıcı kendinden bahsettiğinde veya bir tercih belirttiğinde kendiliğinden kullan.",
-                     schema({"text": str_}), self.remember, mutating=True))
+        reg.add(Tool(
+            "remember",
+            "Kullanıcı hakkında kalıcı bilgi/tercih kaydeder.",
+            schema({
+                "text": str_,
+                "category": {"type": "string", "enum": list(MEMORY_CATEGORIES)},
+                "key": str_,
+            }, ["text"]),
+            self.remember,
+            mutating=True,
+        ))
         reg.add(Tool("forget", "Numarası verilen kayıtlı bilgiyi siler.", schema({"fact_id": {"type": "integer"}}),
                      self.forget, risks=frozenset({"delete"}), mutating=True))
         reg.add(Tool("recall", "Kayıtlı bilgilerde arama yapar.", schema({"query": str_}),

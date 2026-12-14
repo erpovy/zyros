@@ -577,12 +577,22 @@ class LocalBrain(Brain):
             return f"Yerel model sunucusu hata verdi (HTTP {exc.response.status_code})."
         return "Yerel modelle bağlantı kurulamadı."
 
-    def respond(self, text: str, emit: EventSink) -> str:
+    def respond(self, text: str, emit: EventSink, images: list[str] | None = None) -> str:
         self.clear_cancel()
         if len(self.messages) > MAX_HISTORY_MESSAGES:
             self.messages = compact_messages(self.messages, MAX_HISTORY_MESSAGES, KEEP_RECENT_MESSAGES)
         turn_start = len(self.messages)
-        self.messages.append({"role": "user", "content": stamp(text)})
+        if images:
+            content: Any = [
+                {"type": "text", "text": stamp(text)},
+                *[
+                    {"type": "image_url", "image_url": {"url": f"data:{image_media_type(b64)};base64,{b64}"}}
+                    for b64 in images
+                ],
+            ]
+            self.messages.append({"role": "user", "content": content})
+        else:
+            self.messages.append({"role": "user", "content": stamp(text)})
         guard = ToolLoopGuard()
         can_stream = (
             httpx.post is _ORIG_HTTPX_POST

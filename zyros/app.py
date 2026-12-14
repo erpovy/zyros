@@ -123,6 +123,8 @@ def _is_mutating_call(tool: Tool, args: dict[str, Any]) -> bool:
         return (act or "analyze") in ("save_snippet", "delete_snippet")
     if tool.name == "skill_qr_kod":
         return (act or "create") == "ascii" and False or (act or "create") != "ascii"
+    if tool.name in ("manage_watchers", "manage_mcp"):
+        return (act or "list") != "list"
     return bool(tool.mutating or tool.uses_input or tool.risks)
 
 
@@ -180,6 +182,8 @@ class Zyros:
         self.tts_muted = False
         self.pause_on_media = bool(prefs.load().get("pause_on_media", True))
         self.smart_vad = bool(prefs.load().get("smart_vad", True))
+        self.barge_in = bool(prefs.load().get("barge_in", False))
+        self.select_hotkey_enabled = bool(prefs.load().get("select_hotkey_enabled", True))
         self.media_monitor: MediaMonitor | None = None
         self.mode = saved_mode()
         self.skills: SkillManager | None = None
@@ -188,11 +192,18 @@ class Zyros:
         self._plan_pending = False
         self._plan_approved = False
         self._hotkey = None
+        self._select_hotkey = None
+        self._last_selection: dict[str, Any] = {}
+        self.show_hud_cb: Callable[[], None] | None = None
         self.ducker = AudioDucker()
         self._ducked_state = False
         self.input_lock = InputLock(self._on_lock_change)
         self.registry.on_input = self.input_lock.acquire
         self.registry.policy_check = self._policy_check
+        from zyros.mcp_client import McpManager
+        from zyros.watchers import WatcherManager
+        self.watchers = WatcherManager(settings.data_dir, on_trigger=self._on_watcher_trigger)
+        self.mcp = McpManager(settings.data_dir, self.registry)
 
     # --- başlatma --------------------------------------------------------
 
@@ -207,7 +218,10 @@ class Zyros:
         self.state("booting", "Sistemler başlatılıyor")
         system_tools.register(self.registry)
         self._register_vision()
+        self._register_selection_tool()
         self.memory.register(self.registry)
+        self.watchers.register(self.registry)
+        self.mcp.register(self.registry)
         skills = SkillManager(settings.skills_dir, self.registry, self.confirm, builtin_root=BUILTIN_SKILLS_DIR)
         self.skills = skills
         skills.register_tools()
@@ -258,6 +272,7 @@ class Zyros:
                     on_event=self._on_listener_event,
                     is_awake=self._is_awake_for_voice,
                     smart_vad=self.smart_vad,
+                    is_tts_speaking=lambda: bool(self.speaker and self.speaker.speaking.is_set()),
                 )
                 return lst, ""
             except Exception as exc:
@@ -332,8 +347,16 @@ class Zyros:
         threading.Thread(target=self._idle_ticker, name="ticker", daemon=True).start()
         threading.Thread(target=self._telemetry_loop, name="telemetry", daemon=True).start()
         threading.Thread(target=self._reminder_loop, name="reminders", daemon=True).start()
+        threading.Thread(target=self._watcher_loop, name="watchers", daemon=True).start()
+        threading.Thread(target=self.mcp.reload_all, name="mcp-init", daemon=True).start()
         self._boot_step(98, "arayüz hazırlanıyor", "Geçmiş ve telemetri bağlanıyor")
-        self.ui("setup", {"voice": self.voice_enabled, "hotkey": settings.hotkey, "mode": self.mode, "version": __version__})
+        self.ui("setup", {
+            "voice": self.voice_enabled,
+            "hotkey": settings.hotkey,
+            "select_hotkey": settings.select_hotkey,
+            "mode": self.mode,
+            "version": __version__,
+        })
         self.ui("mode", {"mode": self.mode})
         self.ui("tts_state", {"muted": self.tts_muted})
         self.ui("history", {"messages": self.recent_messages(24)})
@@ -386,7 +409,7 @@ class Zyros:
         if self.mic_paused:
             return True
         spk = getattr(self, "speaker", None)
-        if spk and spk.speaking.is_set():
+        if spk and spk.speaking.is_set() and not getattr(self, "barge_in", False):
             return True
         if self._is_media_paused_now() and not self._is_awake_for_voice():
             return True
@@ -408,6 +431,7 @@ class Zyros:
                 on_event=self._on_listener_event,
                 is_awake=self._is_awake_for_voice,
                 smart_vad=self.smart_vad,
+                is_tts_speaking=lambda: bool(self.speaker and self.speaker.speaking.is_set()),
             )
             if model_dir is not None and model_dir.resolve() != lst.recognizer.model_dir.resolve():
                 lst.reload_model(model_dir)
@@ -446,8 +470,65 @@ class Zyros:
         try:
             import keyboard
             self._hotkey = keyboard.add_hotkey(settings.hotkey, self.wake)
+            if getattr(self, "select_hotkey_enabled", True):
+                self._select_hotkey = keyboard.add_hotkey(settings.select_hotkey, self.on_select_hotkey)
         except Exception:
             log.exception("Kısayol tuşu bağlanamadı")
+
+    def on_select_hotkey(self) -> None:
+        """Seç ve Sor global kısayolu: aktif penceredeki seçili metni yakalayıp HUD'a iletir."""
+        from zyros import selection
+        res = selection.capture_selection()
+        if not res.get("ok"):
+            self.ui("log", {"text": "Seçili metin algılanamadı (önce metni seçip kısayola basın)."})
+            return
+        self._last_selection = res
+        if callable(getattr(self, "show_hud_cb", None)):
+            try:
+                self.show_hud_cb()
+            except Exception:
+                pass
+        self.ui("selection_captured", {
+            "text": res["text"],
+            "window": res.get("window", ""),
+            "hwnd": res.get("hwnd", 0),
+        })
+
+    def replace_last_selection(self, new_text: str) -> str:
+        from zyros import selection
+        hwnd = int((getattr(self, "_last_selection", None) or {}).get("hwnd") or 0)
+        return selection.replace_selection_in_window(hwnd, new_text)
+
+    def _register_selection_tool(self) -> None:
+        from zyros.tools.registry import Tool, schema
+        self.registry.add(Tool(
+            "replace_selection",
+            "Son yakalanan (Seç ve Sor) metnin yerine hedef pencereye yeni metni yapıştırır.",
+            schema({"text": {"type": "string"}}, ["text"]),
+            self.replace_last_selection,
+            uses_input=True,
+            mutating=True,
+        ))
+
+    def _on_watcher_trigger(self, title: str, msg: str) -> None:
+        self.ui("log", {"text": f"🔔 {title}: {msg}"})
+        self.ui("watcher_triggered", {"title": title, "message": msg})
+        self._spawn_immediate_toast(f"{title}: {msg}")
+        spk = getattr(self, "speaker", None)
+        if spk and not getattr(self, "tts_muted", False) and not spk.speaking.is_set() and not self.busy.locked():
+            try:
+                self.state("speaking")
+                spk.say(msg, on_level=lambda v: self.ui("voice", {"level": v}))
+            finally:
+                if not self.busy.locked():
+                    self.state("idle")
+
+    def _watcher_loop(self) -> None:
+        while not self._stopped.wait(10.0):
+            try:
+                self.watchers.check_once()
+            except Exception:
+                log.debug("Gözcü döngüsü hatası", exc_info=True)
 
     # --- durum ve konuşma ---------------------------------------------------
 
@@ -649,16 +730,122 @@ class Zyros:
                 ducker.restore(force=True)
         self.ui("tts_state", {"muted": self.tts_muted})
 
-    def memory_list(self) -> list[dict[str, Any]]:
-        return [{"id": i, "text": t} for i, t in self.memory.facts()]
+    def memory_list(self, category: str = "", query: str = "") -> list[dict[str, Any]]:
+        if hasattr(self.memory, "facts_detailed"):
+            return self.memory.facts_detailed(category=category, query=query)
+        return [{"id": i, "text": t, "category": "genel"} for i, t in self.memory.facts()]
 
-    def memory_add(self, text: str) -> list[dict[str, Any]]:
-        self.memory.remember(text)
+    def memory_add(self, text: str, category: str = "", key: str = "") -> list[dict[str, Any]]:
+        self.memory.remember(text, category=category, key=key)
         return self.memory_list()
 
     def memory_delete(self, fact_id: int) -> list[dict[str, Any]]:
         self.memory.forget(int(fact_id))
         return self.memory_list()
+
+    def sessions_list(self, query: str = "") -> list[dict[str, Any]]:
+        return self.memory.list_sessions(query=query)
+
+    def session_new(self, title: str = "") -> dict[str, Any]:
+        return self._change_session(lambda: self.memory.create_session(title=title))
+
+    def session_switch(self, session_id: int) -> dict[str, Any]:
+        return self._change_session(lambda: self.memory.switch_session(int(session_id)))
+
+    def session_rename(self, session_id: int, title: str) -> list[dict[str, Any]]:
+        self.memory.rename_session(int(session_id), title)
+        sessions = self.sessions_list()
+        self.ui("sessions", {"sessions": sessions, "active_id": self.memory.current_session_id})
+        return sessions
+
+    def session_delete(self, session_id: int) -> dict[str, Any]:
+        return self._change_session(lambda: self.memory.delete_session(int(session_id)))
+
+    def _change_session(self, change: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        with self._queue_lock:
+            if not self.busy.acquire(blocking=False):
+                return {"error": "Görev sürerken sohbet oturumu değiştirilemez."}
+            try:
+                active_before = self.memory.current_session_id
+                result = change()
+                active_id = self.memory.current_session_id
+                # Son oturum silinirse veritabanı aynı kimlikle boş bir oturum açabilir.
+                replace = active_id != active_before or not self.memory.recent_log(1)
+                if replace:
+                    if self.brain:
+                        self.brain.reset()
+                        self.brain.seed_history(self.memory.recent_log(12))
+                    self.ui("history", {"messages": self.recent_messages(40), "replace": True})
+                self.ui("sessions", {"sessions": self.sessions_list(), "active_id": active_id})
+                return result
+            finally:
+                self.busy.release()
+
+    def messages_search(self, query: str) -> list[dict[str, Any]]:
+        return self.memory.search_messages(query)
+
+    def watchers_list(self) -> list[dict[str, Any]]:
+        return self.watchers.list_rules()
+
+    def watcher_add(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        data = dict(payload or {})
+        kind = str(data.pop("kind", "") or "")
+        self.watchers.add_rule(kind, **data)
+        return self.watchers.list_rules()
+
+    def watcher_delete(self, rule_id: str) -> list[dict[str, Any]]:
+        self.watchers.remove_rule(rule_id)
+        return self.watchers.list_rules()
+
+    def watcher_toggle(self, rule_id: str) -> list[dict[str, Any]]:
+        self.watchers.toggle_rule(rule_id)
+        return self.watchers.list_rules()
+
+    def mcp_list(self) -> list[dict[str, Any]]:
+        return self.mcp.list_servers()
+
+    def mcp_add(self, payload: dict[str, Any]) -> dict[str, Any]:
+        data = dict(payload or {})
+        st = self.mcp.add_server(
+            name=str(data.get("name") or ""),
+            transport=str(data.get("transport") or "stdio"),
+            command=str(data.get("command") or ""),
+            args=list(data.get("args") or []),
+            url=str(data.get("url") or ""),
+            env=data.get("env"),
+        )
+        return {"status": st, "servers": self.mcp.list_servers()}
+
+    def mcp_delete(self, name: str) -> list[dict[str, Any]]:
+        self.mcp.remove_server(name)
+        return self.mcp.list_servers()
+
+    def mcp_toggle(self, name: str) -> list[dict[str, Any]]:
+        self.mcp.toggle_server(name)
+        return self.mcp.list_servers()
+
+    def mcp_reload(self) -> list[dict[str, Any]]:
+        self.mcp.reload_all()
+        return self.mcp.list_servers()
+
+    def test_microphone(self, duration: float = 2.5, device_name: str = "", playback: bool = True) -> dict[str, Any]:
+        from zyros.voice.listener import current_mic_device, run_mic_diagnostic
+        lst = getattr(self, "listener", None)
+        rec = getattr(lst, "recognizer", None) if lst else None
+        was_running = bool(lst and lst._running.is_set())
+        if was_running:
+            lst.stop()
+            time.sleep(0.2)
+        try:
+            return run_mic_diagnostic(
+                device_name=device_name or current_mic_device(),
+                duration=duration,
+                recognizer=rec,
+                playback=playback,
+            )
+        finally:
+            if was_running and lst is not None:
+                lst.start()
 
     def skills_list(self) -> list[dict[str, Any]]:
         return self.skills.list_skills() if self.skills else []
@@ -713,6 +900,21 @@ class Zyros:
                 self.ui("dictation", {"phase": "idle"})
             return
         woke, rest = split_wake(text, settings.wake_words)
+        spk = getattr(self, "speaker", None)
+        if spk and spk.speaking.is_set() and getattr(self, "barge_in", False):
+            norm = normalize(text)
+            if norm in STOP_WORDS or woke:
+                self.ui("heard", {"text": text})
+                self.cancel_task(clear_queue=False)
+                if norm in STOP_WORDS or (woke and normalize(rest) in STOP_WORDS):
+                    return
+                if not rest:
+                    self.wake()
+                    return
+                self.awake_until = 0.0
+                self.submit(rest)
+                return
+            return
         awake = time.monotonic() < self.awake_until
         log.info("ASR duydu (woke=%s, awake=%s): %s", woke, awake, text)
         if not woke and not awake:
@@ -737,6 +939,13 @@ class Zyros:
         norm = normalize(command)
         return any(p in norm for p in RESET_PHRASES) and len(norm.split()) <= 3
 
+    @staticmethod
+    def _queue_item_text(item: Any) -> str:
+        return item[0] if isinstance(item, tuple) else str(item)
+
+    def _queue_snapshot(self) -> list[str]:
+        return [self._queue_item_text(it) for it in self._queue]
+
     def cancel_queued(self, index: int = -1) -> list[str]:
         lock = getattr(self, "_queue_lock", None)
         if lock is None:
@@ -748,7 +957,7 @@ class Zyros:
                 items = list(self._queue)
                 del items[index]
                 self._queue = collections.deque(items, maxlen=MAX_QUEUE)
-            snapshot = list(self._queue)
+            snapshot = self._queue_snapshot()
         self.ui("queue", {"items": snapshot})
         return snapshot
 
@@ -774,15 +983,18 @@ class Zyros:
             self.ui("log", {"text": "Aktif görev iptal edildi."})
         return was_active
 
-    def submit(self, command: str) -> None:
+    def submit(self, command: str, attachments: list[dict[str, Any]] | None = None) -> None:
         """Sesli veya yazılı komutu arka planda çalıştırır; görev sürerken gelirse sıraya alır."""
         command = command.strip()
-        if not command or not self.brain:
+        if (not command and not attachments) or not self.brain:
             return
+        if not command and attachments:
+            command = "Eklenen dosya/görselleri incele ve açıkla."
         norm = normalize(command)
         if norm in STOP_WORDS:
             self.cancel_task(clear_queue=False)
             return
+        payload: Any = (command, attachments) if attachments else command
         with self._queue_lock:
             if self.busy.acquire(blocking=False):
                 self.awake_until = 0.0
@@ -792,12 +1004,12 @@ class Zyros:
                 started = False
                 if self.is_reset(command):
                     self._queue.clear()
-                    self._queue.append(command)
+                    self._queue.append(payload)
                 elif len(self._queue) < MAX_QUEUE:
-                    self._queue.append(command)
-                snapshot = list(self._queue)
+                    self._queue.append(payload)
+                snapshot = self._queue_snapshot()
         if started:
-            threading.Thread(target=self._run, args=(command,), name="task", daemon=True).start()
+            threading.Thread(target=self._run, args=(command, attachments), name="task", daemon=True).start()
         else:
             self.ui("queue", {"items": snapshot})
 
@@ -832,8 +1044,9 @@ class Zyros:
             return "[MOD: CANLI UYGULA — Gereksiz soru sormadan görev adımlarını doğrudan uygula.]\n" + command
         return command
 
-    def _run(self, command: str) -> None:
+    def _run(self, command: str, attachments: list[dict[str, Any]] | None = None) -> None:
         current: str | None = command
+        current_att: list[dict[str, Any]] | None = attachments
         stopped = getattr(self, "_stopped", None)
         try:
             while current is not None and not (stopped and stopped.is_set()):
@@ -844,18 +1057,24 @@ class Zyros:
                         self.brain.reset()
                     self.say("Yeni bir sayfa açtım.")
                 else:
-                    self._execute_one(current)
+                    self._execute_one(current, attachments=current_att)
                 lock = getattr(self, "_queue_lock", None)
                 if lock is None:
                     current = None
+                    current_att = None
                     self.busy.release()
                     break
                 with lock:
                     if self._queue and not (stopped and stopped.is_set()):
-                        current = self._queue.popleft()
-                        snapshot = list(self._queue)
+                        nxt = self._queue.popleft()
+                        if isinstance(nxt, tuple):
+                            current, current_att = nxt
+                        else:
+                            current, current_att = nxt, None
+                        snapshot = self._queue_snapshot()
                     else:
                         current = None
+                        current_att = None
                         snapshot = []
                         self.busy.release()
                 self.ui("queue", {"items": snapshot})
@@ -869,7 +1088,7 @@ class Zyros:
                 self.busy.release()
             raise
 
-    def _execute_one(self, command: str) -> None:
+    def _execute_one(self, command: str, attachments: list[dict[str, Any]] | None = None) -> None:
         speech_stream = None
         cancel_ev = getattr(self, "_task_cancel", None)
         if cancel_ev is not None:
@@ -880,8 +1099,13 @@ class Zyros:
         else:
             self._plan_approved = False
         try:
-            self.memory.log("user", command)
-            self.ui("user", {"text": command})
+            from zyros.attachments import brain_supports_vision, prepare_attachments
+            prep = prepare_attachments(attachments, brain_supports_vision(self.brain)) if attachments else None
+            display_cmd = command if not (prep and prep.summary_labels) else f"{command}\n[Ekler: {', '.join(prep.summary_labels)}]"
+            if hasattr(self.memory, "ingest_user_turn") and self.memory.ingest_user_turn(command):
+                self.ui("memory_updated", {"items": self.memory_list()})
+            self.memory.log("user", display_cmd)
+            self.ui("user", {"text": display_cmd})
             self.state("thinking", "Düşünüyorum")
             self.input_lock.reset()
             want_stream_tts = bool(self.speaker and not getattr(self, "tts_muted", False))
@@ -917,12 +1141,20 @@ class Zyros:
 
             t0 = time.monotonic()
             fast_reply = None
-            if getattr(self, "mode", "approval") != "plan" and not isinstance(self.brain, UnconfiguredBrain):
+            has_att = bool(prep and (prep.text_block or prep.images_b64))
+            if not has_att and getattr(self, "mode", "approval") != "plan" and not isinstance(self.brain, UnconfiguredBrain):
                 fast_reply = try_fastpath(command, self.registry, task_emit, self.confirm)
             if fast_reply is not None:
                 reply = fast_reply
             else:
-                reply = self.brain.respond(self._apply_mode(command), task_emit)
+                prompt_text = command
+                if prep and prep.text_block:
+                    prompt_text = f"{command}\n\n{prep.text_block}"
+                applied = self._apply_mode(prompt_text)
+                if prep and prep.images_b64:
+                    reply = self.brain.respond(applied, task_emit, images=prep.images_b64)
+                else:
+                    reply = self.brain.respond(applied, task_emit)
             self.ui("latency", {"ms": round((time.monotonic() - t0) * 1000)})
             self.input_lock.release()
 
@@ -1208,6 +1440,7 @@ class Zyros:
             "device": lst.recognizer.device if lst else "cpu",
             "pause_on_media": bool(getattr(self, "pause_on_media", True)),
             "smart_vad": bool(getattr(self, "smart_vad", True)),
+            "barge_in": bool(getattr(self, "barge_in", False)),
             "vad_active": bool(lst and getattr(lst, "vad_active", False)),
             "media_playing": bool(mon and mon.is_playing()),
             "active_mic": str(getattr(lst, "active_mic", "") if lst else ""),
@@ -1220,6 +1453,7 @@ class Zyros:
         mic_device: str = "",
         pause_on_media: bool | None = None,
         smart_vad: bool | None = None,
+        barge_in: bool | None = None,
     ) -> str:
         from zyros.voice.listener import current_mic_device
         from zyros.voice.speech import current_asr_model
@@ -1236,9 +1470,11 @@ class Zyros:
         mic_changed = mic_norm != old_mic
         cur_pause = bool(getattr(self, "pause_on_media", True))
         cur_vad = bool(getattr(self, "smart_vad", True))
+        cur_barge = bool(getattr(self, "barge_in", False))
         pause_changed = pause_on_media is not None and bool(pause_on_media) != cur_pause
         vad_changed = smart_vad is not None and bool(smart_vad) != cur_vad
-        if not model_changed and not mic_changed and not pause_changed and not vad_changed:
+        barge_changed = barge_in is not None and bool(barge_in) != cur_barge
+        if not model_changed and not mic_changed and not pause_changed and not vad_changed and not barge_changed:
             return ""
         save_kw: dict[str, Any] = {}
         if model_changed and mp:
@@ -1249,6 +1485,8 @@ class Zyros:
             save_kw["pause_on_media"] = bool(pause_on_media)
         if vad_changed:
             save_kw["smart_vad"] = bool(smart_vad)
+        if barge_changed:
+            save_kw["barge_in"] = bool(barge_in)
         prefs.save(**save_kw)
         notes: list[str] = []
         if model_changed and mp and lst:
@@ -1273,6 +1511,9 @@ class Zyros:
             if lst:
                 lst.set_smart_vad(self.smart_vad)
             notes.append("Silero VAD: " + ("Açık" if self.smart_vad else "Kapalı"))
+        if barge_changed:
+            self.barge_in = bool(barge_in)
+            notes.append("Kulaklık/Araya girme: " + ("Açık" if self.barge_in else "Kapalı"))
         return " · ".join(notes)
 
     def system_prefs(self) -> dict[str, bool]:
@@ -1282,14 +1523,30 @@ class Zyros:
             "autostart": tray.is_autostart_enabled(),
         }
 
-    def set_system_prefs(self, minimize_to_tray: bool, autostart: bool) -> str:
+    def set_system_prefs(self, minimize_to_tray: bool, autostart: bool, select_hotkey_enabled: bool | None = None) -> str:
         from zyros import tray
-        prefs.save(minimize_to_tray=bool(minimize_to_tray))
+        save_kw: dict[str, Any] = {"minimize_to_tray": bool(minimize_to_tray)}
+        if select_hotkey_enabled is not None:
+            self.select_hotkey_enabled = bool(select_hotkey_enabled)
+            save_kw["select_hotkey_enabled"] = self.select_hotkey_enabled
+            try:
+                import keyboard
+                hk = getattr(self, "_select_hotkey", None)
+                if hk is not None and not self.select_hotkey_enabled:
+                    keyboard.remove_hotkey(hk)
+                    self._select_hotkey = None
+                elif hk is None and self.select_hotkey_enabled:
+                    self._select_hotkey = keyboard.add_hotkey(settings.select_hotkey, self.on_select_hotkey)
+            except Exception:
+                pass
+        prefs.save(**save_kw)
         auto_ok = tray.set_autostart(bool(autostart))
         parts = [
             "Tepsiye küçültme: " + ("Açık" if minimize_to_tray else "Kapalı"),
             "Otomatik başlatma: " + ("Açık" if auto_ok else "Kapalı"),
         ]
+        if select_hotkey_enabled is not None:
+            parts.append("Seç ve Sor kısayolu: " + ("Açık" if self.select_hotkey_enabled else "Kapalı"))
         return " · ".join(parts)
 
     def brain_info(self) -> dict[str, Any]:
@@ -1305,7 +1562,11 @@ class Zyros:
                 "local_model": str(current_model()), "models": find_models(),
                 "llama_server": str(srv), "llama_server_ready": srv.is_file(),
                 "tts": self.tts_info(), "asr": self.asr_info(),
-                "system": self.system_prefs(),
+                "system": {
+                    **self.system_prefs(),
+                    "select_hotkey_enabled": bool(getattr(self, "select_hotkey_enabled", True)),
+                    "select_hotkey": settings.select_hotkey,
+                },
                 "version": __version__}
 
     def dependency_status(self) -> list[dict[str, Any]]:
@@ -1545,14 +1806,18 @@ class Zyros:
                 close_spk()
             else:
                 spk.stop()
-        hotkey = getattr(self, "_hotkey", None)
-        if hotkey is not None:
-            try:
-                import keyboard
-                keyboard.remove_hotkey(hotkey)
-            except Exception:
-                pass
-            self._hotkey = None
+        for attr in ("_hotkey", "_select_hotkey"):
+            hotkey = getattr(self, attr, None)
+            if hotkey is not None:
+                try:
+                    import keyboard
+                    keyboard.remove_hotkey(hotkey)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        mcp = getattr(self, "mcp", None)
+        if mcp is not None:
+            mcp.close_all()
         self._close(getattr(self, "brain", None))
         mem = getattr(self, "memory", None)
         if mem is not None:

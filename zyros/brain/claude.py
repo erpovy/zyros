@@ -123,13 +123,23 @@ class ClaudeBrain(Brain):
         finally:
             self._active_stream = None
 
-    def respond(self, text: str, emit: EventSink) -> str:
+    def respond(self, text: str, emit: EventSink, images: list[str] | None = None) -> str:
         self.clear_cancel()
         # Yalnızca konuşma sınırında özetlenip sıkıştırılır: geçmiş tur içinde değiştirilmez.
         if len(self.messages) > MAX_HISTORY_MESSAGES:
             self.messages = compact_messages(self.messages, MAX_HISTORY_MESSAGES, KEEP_RECENT_MESSAGES)
         turn_start = len(self.messages)
-        self.messages.append({"role": "user", "content": stamp(text)})
+        if images:
+            content: Any = [
+                *[
+                    {"type": "image", "source": {"type": "base64", "media_type": image_media_type(b64), "data": b64}}
+                    for b64 in images
+                ],
+                {"type": "text", "text": stamp(text)},
+            ]
+            self.messages.append({"role": "user", "content": content})
+        else:
+            self.messages.append({"role": "user", "content": stamp(text)})
         guard = ToolLoopGuard()
         can_stream = (
             "_call" not in self.__dict__

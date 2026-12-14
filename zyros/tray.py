@@ -149,12 +149,14 @@ class TrayController:
         on_wake: Callable[[], None],
         on_toggle_mic: Callable[[], None],
         on_quit: Callable[[], None],
+        on_toggle_compact: Callable[[], None] | None = None,
     ) -> None:
         self.title = title
         self.on_show = on_show
         self.on_wake = on_wake
         self.on_toggle_mic = on_toggle_mic
         self.on_quit = on_quit
+        self.on_toggle_compact = on_toggle_compact
         self._ready = threading.Event()
         self._active = False
         self._thread: threading.Thread | None = None
@@ -193,6 +195,7 @@ class TrayController:
 
         menu = wf.ContextMenuStrip()
         show_item = menu.Items.Add("Zyros'u Göster")
+        compact_item = menu.Items.Add("Mini Mod (Kayan Asistan)") if self.on_toggle_compact else None
         wake_item = menu.Items.Add("Uyandır (Dinle)")
         mic_item = menu.Items.Add("Mikrofonu Aç/Kapat")
         menu.Items.Add("-")
@@ -202,6 +205,8 @@ class TrayController:
             threading.Thread(target=cb, daemon=True).start()
 
         show_item.Click += lambda _s, _e: _dispatch(self.on_show)
+        if compact_item is not None and self.on_toggle_compact is not None:
+            compact_item.Click += lambda _s, _e: _dispatch(self.on_toggle_compact)
         wake_item.Click += lambda _s, _e: _dispatch(self.on_wake)
         mic_item.Click += lambda _s, _e: _dispatch(self.on_toggle_mic)
         quit_item.Click += lambda _s, _e: _dispatch(self.on_quit)

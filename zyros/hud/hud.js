@@ -90,6 +90,9 @@
     skill_gunluk_brifing_rutin: "Brifing & rutin",
     skill_kod_proje_araci: "Kod & proje analizi",
     skill_qr_kod: "QR kod üret",
+    manage_watchers: "Arka plan gözcüleri",
+    manage_mcp: "MCP sunucuları",
+    replace_selection: "Seçili metni değiştir",
   };
   const SLASH_COMMANDS = [
     { cmd: "/yeni", desc: "Konuşma geçmişini sıfırla", action: () => submitCommand("yeni konuşma") },
@@ -98,6 +101,8 @@
     { cmd: "/sistem", desc: "CPU, RAM, disk ve pil durumu", action: () => submitCommand("Sistem durumunu kısaca özetle") },
     { cmd: "/hafıza", desc: "Kalıcı hafıza sekmesini aç", action: () => switchRightTab("memory") },
     { cmd: "/yetenekler", desc: "Öğrenilmiş yetenekler sekmesini aç", action: () => switchRightTab("skills") },
+    { cmd: "/otomasyon", desc: "Gözcüler ve MCP sekmesini aç", action: () => switchRightTab("auto") },
+    { cmd: "/mini", desc: "Mini Kayan Asistan modunu aç/kapat", action: () => api("toggle_compact_mode") },
     { cmd: "/ayarlar", desc: "Beyin ve model ayarlarını aç", action: () => openSettings() },
   ];
 
@@ -142,6 +147,8 @@
   let cmdHistory = [];
   let histIndex = -1;
   let slashIndex = 0;
+  let pendingAttachments = [];
+  let capturedSelection = null;
 
   function orbStateForTool(name) {
     if (!name) return "thinking";
@@ -416,24 +423,28 @@
     };
   }
 
-  // --- Sağ Sütun Sekmeleri (Akış / Hafıza / Yetenekler) ---------------------
+  // --- Sağ Sütun Sekmeleri (Akış / Hafıza / Yetenekler / Otomasyon) ----------
   function switchRightTab(name) {
-    for (const t of [$("tab-steps"), $("tab-memory"), $("tab-skills")]) {
+    for (const t of [$("tab-steps"), $("tab-memory"), $("tab-skills"), $("tab-auto")]) {
+      if (!t) continue;
       const active = t.dataset.tab === name;
       t.classList.toggle("active", active);
       t.setAttribute("aria-selected", String(active));
     }
-    for (const p of [$("pane-steps"), $("pane-memory"), $("pane-skills")]) {
+    for (const p of [$("pane-steps"), $("pane-memory"), $("pane-skills"), $("pane-auto")]) {
+      if (!p) continue;
       const active = p.id === "pane-" + name;
       p.classList.toggle("active", active);
       p.hidden = !active;
     }
     if (name === "memory") loadMemory();
     if (name === "skills") loadSkills();
+    if (name === "auto") loadAutomation();
   }
   $("tab-steps").onclick = () => switchRightTab("steps");
   $("tab-memory").onclick = () => switchRightTab("memory");
   $("tab-skills").onclick = () => switchRightTab("skills");
+  if ($("tab-auto")) $("tab-auto").onclick = () => switchRightTab("auto");
 
   // --- İşlem Akışı ----------------------------------------------------------
   function updateCounter() {
@@ -757,12 +768,17 @@
     };
   }
 
-  // --- Hafıza & Yetenekler --------------------------------------------------
+  // --- Hafıza, Yetenekler, Oturumlar, Otomasyon & MCP -----------------------
   function renderMemoryList(items) {
     memoryCache = items || [];
     $("mem-badge").textContent = String(memoryCache.length);
     const q = ($("mem-search").value || "").trim().toLowerCase();
-    const filtered = q ? memoryCache.filter((m) => m.text.toLowerCase().includes(q)) : memoryCache;
+    const cat = ($("mem-filter")?.value || "all").toLowerCase();
+    const filtered = memoryCache.filter((m) => {
+      const catOk = cat === "all" || (m.category || "genel").toLowerCase() === cat;
+      const qOk = !q || m.text.toLowerCase().includes(q) || (m.category || "").toLowerCase().includes(q);
+      return catOk && qOk;
+    });
     $("mem-list").replaceChildren();
     if (!filtered.length) {
       $("mem-list").append(el("li", "step-empty body-md muted", memoryCache.length ? "Eşleşen kayıt yok." : "Henüz kayıtlı bilgi yok."));
@@ -771,7 +787,12 @@
     for (const item of filtered) {
       const li = el("li", "list-card");
       const row = el("div", "list-row");
-      row.append(el("span", "list-text", item.text));
+      const wrap = el("span", "list-text");
+      if (item.category && item.category !== "genel") {
+        wrap.append(el("span", "mem-badge", item.category));
+      }
+      wrap.append(document.createTextNode(item.text));
+      row.append(wrap);
       const del = el("button", "icon-btn sm");
       del.type = "button";
       del.title = "Sil";
@@ -784,13 +805,188 @@
   }
   async function loadMemory() { renderMemoryList((await api("memory_list")) || []); }
   $("mem-search").addEventListener("input", () => renderMemoryList(memoryCache));
+  $("mem-filter")?.addEventListener("change", () => renderMemoryList(memoryCache));
   $("mem-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const val = $("mem-input").value.trim();
     if (!val) return;
+    const cat = $("mem-cat")?.value || "genel";
     $("mem-input").value = "";
-    renderMemoryList((await api("memory_add", val)) || []);
+    renderMemoryList((await api("memory_add", val, cat)) || []);
     toast("Hafızaya eklendi.");
+  });
+
+  function renderSessions(sessions, activeId) {
+    const sel = $("session-select");
+    if (!sel) return;
+    sel.replaceChildren();
+    for (const s of sessions || []) {
+      const opt = el("option", null, `${s.title} (${s.count || 0})`);
+      opt.value = String(s.id);
+      if (activeId ? s.id === activeId : s.active) opt.selected = true;
+      sel.append(opt);
+    }
+  }
+  async function loadSessions() {
+    const list = (await api("sessions_list")) || [];
+    renderSessions(list);
+  }
+  $("session-select")?.addEventListener("change", async () => {
+    const sid = Number($("session-select").value);
+    if (!sid) return;
+    const res = await api("session_switch", sid);
+    if (res?.error) {
+      toast(res.error);
+      await loadSessions();
+    }
+  });
+  $("session-new")?.addEventListener("click", async () => {
+    const res = await api("session_new", "");
+    if (res?.error) { toast(res.error); return; }
+    if (!res?.id) return;
+    toast("Yeni sohbet oturumu açıldı.");
+  });
+  $("session-del")?.addEventListener("click", async () => {
+    const sid = Number($("session-select")?.value || 0);
+    if (!sid) return;
+    const res = await api("session_delete", sid);
+    if (res?.error) { toast(res.error); return; }
+    if (!res?.sessions) return;
+    toast("Oturum silindi.");
+  });
+  $("session-search")?.addEventListener("keydown", async (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const q = $("session-search").value.trim();
+    $("log").querySelector(".session-search-results")?.remove();
+    if (!q) return;
+    const hits = (await api("messages_search", q)) || [];
+    if (!hits.length) { toast("Eşleşen mesaj bulunamadı."); return; }
+    const results = el("li", "session-search-results");
+    const details = document.createElement("details");
+    details.open = true;
+    details.append(el("summary", "sys", `"${q}" için ${hits.length} sonuç`));
+    const list = el("ol", "feed");
+    for (const h of hits) {
+      list.append(buildMessage(h.role === "user" ? "user" : "reply", `${h.title} · ${h.role === "user" ? "Sen" : "Zyros"}`, h.text, { history: true }));
+    }
+    details.append(list);
+    results.append(details);
+    $("log").prepend(results);
+  });
+
+  function renderWatchers(rules) {
+    const ul = $("watcher-list");
+    if (!ul) return;
+    ul.replaceChildren();
+    if (!rules || !rules.length) {
+      ul.append(el("li", "step-empty body-md muted", "Aktif gözcü kuralı yok."));
+      return;
+    }
+    for (const r of rules) {
+      const li = el("li", "list-card");
+      const row = el("div", "list-row");
+      let desc = r.kind;
+      if (r.kind === "system_threshold") desc = `${r.metric} >= ${r.threshold}`;
+      else if (r.kind === "price_alert") desc = `${r.symbol} ${r.direction === "below" ? "<=" : ">="} ${r.target}`;
+      else if (r.kind === "folder_watch") desc = `Klasör: ${r.folder}`;
+      else if (r.kind === "morning_briefing") desc = "Günlük Sabah Brifingi";
+      const info = el("div", "step-text");
+      info.append(el("span", "label-lg", `${r.enabled ? "●" : "○"} ${desc}`), el("span", "mono-sm muted", `#${r.id} · ${r.kind}`));
+      const btns = el("div", "row");
+      const tog = el("button", "text-btn", r.enabled ? "Duraklat" : "Aç");
+      tog.type = "button";
+      tog.onclick = async () => renderWatchers(await api("watcher_toggle", r.id));
+      const del = el("button", "icon-btn sm");
+      del.type = "button";
+      del.append(icon("i-trash", "ic-sm"));
+      del.onclick = async () => renderWatchers(await api("watcher_delete", r.id));
+      btns.append(tog, del);
+      row.append(info, btns);
+      li.append(row);
+      ul.append(li);
+    }
+  }
+  function renderMcpList(servers) {
+    const ul = $("mcp-list");
+    if (!ul) return;
+    ul.replaceChildren();
+    if (!servers || !servers.length) {
+      ul.append(el("li", "step-empty body-md muted", "Kayıtlı MCP sunucusu yok."));
+      return;
+    }
+    for (const s of servers) {
+      const li = el("li", "list-card");
+      const row = el("div", "list-row");
+      const info = el("div", "step-text");
+      const stTxt = s.connected ? `Bağlı · ${s.tools} araç` : (s.error ? `Hata: ${short(s.error, 40)}` : "Kapalı");
+      info.append(el("span", "label-lg", `${s.name} (${s.transport})`), el("span", "mono-sm muted", `${stTxt} · ${short(s.target, 36)}`));
+      const btns = el("div", "row");
+      const tog = el("button", "text-btn", s.enabled ? "Kapat" : "Aç");
+      tog.type = "button";
+      tog.onclick = async () => renderMcpList(await api("mcp_toggle", s.name));
+      const del = el("button", "icon-btn sm");
+      del.type = "button";
+      del.append(icon("i-trash", "ic-sm"));
+      del.onclick = async () => renderMcpList(await api("mcp_delete", s.name));
+      btns.append(tog, del);
+      row.append(info, btns);
+      li.append(row);
+      ul.append(li);
+    }
+  }
+  async function loadAutomation() {
+    const [w, m] = await Promise.all([api("watchers_list"), api("mcp_list")]);
+    renderWatchers(w || []);
+    renderMcpList(m || []);
+  }
+  $("watcher-refresh")?.addEventListener("click", loadAutomation);
+  $("watcher-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const kind = $("watcher-kind").value;
+    const param = $("watcher-param").value.trim();
+    const targetRaw = $("watcher-target").value.trim();
+    const payload = { kind };
+    if (kind === "system_threshold") {
+      payload.metric = param || "cpu";
+      payload.threshold = Number(targetRaw || 90);
+    } else if (kind === "price_alert") {
+      payload.symbol = param || "USD";
+      payload.target = Number(targetRaw || 40);
+      payload.direction = "above";
+    } else if (kind === "folder_watch") {
+      payload.folder = param;
+      payload.auto_sort = false;
+    }
+    try {
+      renderWatchers((await api("watcher_add", payload)) || []);
+      $("watcher-param").value = "";
+      $("watcher-target").value = "";
+      toast("Gözcü eklendi.");
+    } catch { toast("Gözcü eklenemedi."); }
+  });
+  $("mcp-reload")?.addEventListener("click", async () => {
+    renderMcpList((await api("mcp_reload")) || []);
+    toast("MCP sunucuları yenilendi.");
+  });
+  $("mcp-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = $("mcp-name").value.trim();
+    const transport = $("mcp-transport").value;
+    const target = $("mcp-target").value.trim();
+    if (!name || !target) return;
+    const payload = { name, transport };
+    if (transport === "http") payload.url = target;
+    else {
+      const parts = target.split(/\s+/);
+      payload.command = parts[0];
+      payload.args = parts.slice(1);
+    }
+    const res = await api("mcp_add", payload);
+    renderMcpList(res?.servers || []);
+    $("mcp-name").value = "";
+    $("mcp-target").value = "";
+    toast(res?.status?.connected ? `MCP bağlandı (${res.status.tools} araç).` : "MCP kaydedildi.");
   });
 
   function renderSkillsList(items, disabledItems = []) {
@@ -1052,6 +1248,17 @@
       $("tts-toggle").disabled = !voiceEnabled;
       renderMic();
       renderTts();
+      loadSessions();
+      loadMemory();
+    },
+    sessions: (d) => renderSessions(d.sessions || [], d.active_id),
+    memory_updated: (d) => renderMemoryList(d.items || []),
+    selection_captured: (d) => showSelectionBar(d),
+    compact_mode: (d) => {
+      const on = !!d.compact;
+      document.body.dataset.compact = on ? "1" : "0";
+      $("compact-toggle")?.classList.toggle("active", on);
+      $("compact-toggle")?.setAttribute("aria-pressed", String(on));
     },
     open_setup: (d) => openSetupModal(d.deps),
     setup_progress: (d) => updateSetupProgress(d),
@@ -1065,7 +1272,13 @@
       $("latency-badge").textContent = `Son yanıt: ${txt}`;
       $("latency-badge").hidden = false;
     },
-    history: (d) => renderHistory(d.messages || []),
+    history: (d) => {
+      if (d.replace) {
+        $("log").replaceChildren();
+        clearSteps();
+      }
+      renderHistory(d.messages || []);
+    },
     user: (d) => {
       clearSteps();
       currentTurnTools = [];
@@ -1220,17 +1433,105 @@
     ta.style.height = Math.min(ta.scrollHeight, 130) + "px";
   }
 
+  // --- Ekler (Sürükle-Bırak / Ctrl+V / Dosya Seç) & Seçili Metin -----------
+  function renderAttachments() {
+    const bar = $("attach-bar");
+    if (!bar) return;
+    bar.replaceChildren();
+    bar.hidden = !pendingAttachments.length;
+    pendingAttachments.forEach((att, idx) => {
+      const chip = el("div", "attach-chip");
+      chip.append(el("span", null, att.name || "Ek"));
+      const rm = el("button", "queue-rm", "×");
+      rm.type = "button";
+      rm.onclick = () => {
+        pendingAttachments.splice(idx, 1);
+        renderAttachments();
+      };
+      chip.append(rm);
+      bar.append(chip);
+    });
+  }
+  function addPendingFile(file) {
+    if (!file || pendingAttachments.length >= 6) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      pendingAttachments.push({ name: file.name || "ek", mime: file.type || "", data_b64: String(reader.result || "") });
+      renderAttachments();
+    };
+    reader.readAsDataURL(file);
+  }
+  $("attach-btn")?.addEventListener("click", async () => {
+    const picked = (await api("pick_attachments")) || [];
+    for (const item of picked) {
+      if (pendingAttachments.length < 6) pendingAttachments.push(item);
+    }
+    renderAttachments();
+  });
+  const stageEl = document.querySelector(".stage");
+  stageEl?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    stageEl.classList.add("drag-over");
+  });
+  stageEl?.addEventListener("dragleave", () => stageEl.classList.remove("drag-over"));
+  stageEl?.addEventListener("drop", (e) => {
+    e.preventDefault();
+    stageEl.classList.remove("drag-over");
+    for (const f of e.dataTransfer?.files || []) addPendingFile(f);
+  });
+  $("text").addEventListener("paste", (e) => {
+    for (const item of e.clipboardData?.items || []) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) addPendingFile(f);
+      }
+    }
+  });
+
+  function showSelectionBar(d) {
+    if (!d || !d.text || !$("selection-bar")) return;
+    capturedSelection = d;
+    $("selection-win").textContent = `Seçili Metin (${d.window || "Aktif Pencere"})`;
+    $("selection-preview").textContent = d.text;
+    $("selection-bar").hidden = false;
+  }
+  $("selection-close")?.addEventListener("click", () => {
+    capturedSelection = null;
+    if ($("selection-bar")) $("selection-bar").hidden = true;
+  });
+  for (const btn of document.querySelectorAll(".sel-act[data-act]")) {
+    btn.onclick = () => {
+      if (!capturedSelection?.text) return;
+      const sel = capturedSelection.text;
+      const act = btn.dataset.act;
+      const prompts = {
+        translate: `Şu seçili metni doğal Türkçeye çevir:\n\n${sel}`,
+        summarize: `Şu seçili metni maddeler halinde kısaca özetle:\n\n${sel}`,
+        rewrite: `Şu seçili metni dilbilgisi ve akıcılık açısından düzeltip yalnızca düzeltilmiş metni ver, ardından replace_selection aracıyla yerine yapıştır:\n\n${sel}`,
+        explain: `Şu seçili metni anlaşılır şekilde açıkla:\n\n${sel}`,
+      };
+      $("selection-bar").hidden = true;
+      submitCommand(prompts[act] || sel);
+    };
+  }
+
   function submitCommand(raw) {
     const text = String(raw || "").trim();
-    if (!text) return;
+    if (!text && !pendingAttachments.length) return;
     if (text.startsWith("/")) {
       const hit = SLASH_COMMANDS.find((c) => c.cmd === text.toLowerCase());
       if (hit) { hit.action(); return; }
     }
-    cmdHistory.unshift(text);
-    if (cmdHistory.length > 50) cmdHistory.pop();
-    histIndex = -1;
-    api("send_text", text);
+    if (text) {
+      cmdHistory.unshift(text);
+      if (cmdHistory.length > 50) cmdHistory.pop();
+      histIndex = -1;
+    }
+    const atts = pendingAttachments.slice();
+    pendingAttachments = [];
+    renderAttachments();
+    if (atts.length) api("send_text", text || "Eklenen dosya/görselleri incele.", atts);
+    else api("send_text", text);
   }
 
   function renderSlashMenu(filter) {
@@ -1351,6 +1652,8 @@
     $("pin-toggle").setAttribute("aria-pressed", String(pinned));
     toast(pinned ? "Pencere üstte sabitlendi." : "Sabitleme kaldırıldı.");
   };
+  $("compact-toggle")?.addEventListener("click", () => api("toggle_compact_mode"));
+  $("expand-toggle")?.addEventListener("click", () => api("set_compact_mode", false));
   $("brain-badge").onclick = openSettings;
   $("brain-card-btn").onclick = openSettings;
 
@@ -1501,6 +1804,8 @@
     }
     $("pref-pause-media").checked = info.pause_on_media !== false;
     $("pref-smart-vad").checked = info.smart_vad !== false;
+    if ($("pref-barge-in")) $("pref-barge-in").checked = !!info.barge_in;
+    if ($("mic-test-box")) $("mic-test-box").hidden = true;
     const devNote = info.device === "cuda" ? "GPU (CUDA)" : "CPU int8";
     const vadNote = info.smart_vad === false ? "Silero VAD: Kapalı" : (info.vad_active ? "Silero VAD: Etkin" : "Silero VAD: Hazır");
     $("asr-hint").textContent = `Etkin cihaz: ${devNote} · ${vadNote}. NVIDIA Broadcast gürültü azaltması çok yüksekse kısa heceleri kesebilir; doğrudan mikrofonu deneyebilirsin.`;
@@ -1534,6 +1839,7 @@
     renderAsrOptions(info.asr);
     $("pref-tray").checked = !!info.system?.minimize_to_tray;
     $("pref-autostart").checked = !!info.system?.autostart;
+    if ($("pref-select-hotkey")) $("pref-select-hotkey").checked = info.system?.select_hotkey_enabled !== false;
     if (info.version && $("app-version")) $("app-version").textContent = `Zyros v${info.version}`;
     $("gemini-key").value = "";
     $("settings-status").textContent = (info.configured === false && info.error) ? info.error : "";
@@ -1827,6 +2133,28 @@
   }
   $("local-dl-cancel").onclick = () => api("cancel_asset_download");
   $("asr-dl-cancel").onclick = () => api("cancel_asset_download");
+  $("mic-test-btn")?.addEventListener("click", async () => {
+    const btn = $("mic-test-btn");
+    const box = $("mic-test-box");
+    btn.disabled = true;
+    box.hidden = false;
+    box.textContent = "3 saniye kayıt alınıyor, şimdi konuşun…";
+    try {
+      const res = await api("test_microphone", 2.8, $("mic-device").value || "", true);
+      const parts = [
+        `Cihaz: ${res?.device || "—"} (${res?.driver || "-"} · ${res?.samplerate || 0} Hz)`,
+        `Seviye: ${res?.db ?? -96} dBFS · Tepe: ${res?.peak ?? 0}`,
+        res?.transcript ? `Algılanan: "${res.transcript}"` : "",
+        res?.advice || "",
+      ].filter(Boolean);
+      box.textContent = parts.join(" | ");
+    } catch {
+      box.textContent = "Mikrofon testi tamamlanamadı.";
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   $("settings-form").addEventListener("change", syncFields);
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1843,8 +2171,14 @@
         $("mic-device").value || "",
         $("pref-pause-media").checked,
         $("pref-smart-vad").checked,
+        $("pref-barge-in") ? $("pref-barge-in").checked : null,
       );
-      const sysRes = await api("set_system_prefs", $("pref-tray").checked, $("pref-autostart").checked);
+      const sysRes = await api(
+        "set_system_prefs",
+        $("pref-tray").checked,
+        $("pref-autostart").checked,
+        $("pref-select-hotkey") ? $("pref-select-hotkey").checked : null,
+      );
       if (!choice) {
         $("settings-status").textContent = [ttsRes, asrRes, sysRes].filter(Boolean).join(" · ") || "Lütfen bir beyin seç.";
         return;
