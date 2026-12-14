@@ -170,7 +170,8 @@ def find_mmproj(model: Path) -> Path | None:
         if folder.is_dir() and folder not in search_dirs:
             search_dirs.append(folder)
     for folder in search_dirs:
-        for candidate in sorted(folder.rglob("mmproj*.gguf")):
+        _, mm_list = _iter_gguf(folder)
+        for candidate in sorted(mm_list):
             low = candidate.stem.lower()
             if key and (key in low or (base_key and base_key in low)):
                 return candidate
@@ -268,8 +269,8 @@ def _gpu_vram_gb() -> float | None:
         return None
 
 
-def choose_kv_and_ctx(model: Path, vram_gb: float | None) -> tuple[str, int]:
-    """Model boyutu VRAM sınırına yakınsa KV önbelleğini q4_0'a sıkıştırıp bellek açar."""
+def choose_kv_and_ctx(model: Path, vram_gb: float | None, mmproj: Path | None = None) -> tuple[str, int]:
+    """Model (+ varsa mmproj) boyutu VRAM sınırına yakınsa KV önbelleğini q4_0'a sıkıştırıp bellek açar."""
     kv = (settings.llama_kv_type or "auto").strip().lower()
     if kv != "auto":
         return kv, settings.llama_ctx
@@ -277,6 +278,11 @@ def choose_kv_and_ctx(model: Path, vram_gb: float | None) -> tuple[str, int]:
         size_gb = model.stat().st_size / (1024 ** 3)
     except OSError:
         size_gb = 0.0
+    if mmproj is not None:
+        try:
+            size_gb += (mmproj.stat().st_size / (1024 ** 3)) + 0.4
+        except OSError:
+            pass
     if vram_gb and size_gb >= vram_gb * 0.65:
         return "q4_0", min(settings.llama_ctx, 12288)
     return "q8_0", settings.llama_ctx
@@ -296,7 +302,7 @@ def start_server(model: Path, mmproj: Path | None = None, api_key: str = "") -> 
     exe = current_llama_server()
     if not exe.exists() or not model.is_file():
         raise RuntimeError(f"Yerel model bulunamadı: {exe} / {model}")
-    kv_type, ctx = choose_kv_and_ctx(model, _gpu_vram_gb())
+    kv_type, ctx = choose_kv_and_ctx(model, _gpu_vram_gb(), mmproj=mmproj)
     threads = _physical_threads()
     # -ngl verilmez: --fit katmanları GPU belleğine sığacak kadar yerleştirir (büyük modeller de açılır).
     cmd = [str(exe), "-m", str(model), "--host", "127.0.0.1", "--port", port,

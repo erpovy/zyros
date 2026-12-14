@@ -3095,3 +3095,71 @@ def test_frozen_mode_paths_and_skill_runner_dispatch(tmp_path, monkeypatch):
     ok, out = skills.run_skill_file(tmp_path / "skill.py", {"a": 1})
     assert ok is True and out == "tamam"
     assert seen_cmds[0][:3] == [str(tmp_path / "Zyros.exe"), "--run-skill", str(tmp_path / "skill.py")]
+
+
+def test_set_brain_clears_unconfigured_state_handles_live_diff_and_safe_rollback(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from zyros import app, prefs, vault
+    from zyros.brain import local
+    from zyros.brain.base import UnconfiguredBrain
+
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+    monkeypatch.setattr(vault, "get", lambda k: "")
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    monkeypatch.setattr(local, "settings", replace(local.settings, data_dir=tmp_path, llama_kv_type="auto", llama_ctx=16384))
+
+    m1 = tmp_path / "m1.gguf"
+    m2 = tmp_path / "m2.gguf"
+    mm = tmp_path / "mmproj-m1.gguf"
+    m1.write_bytes(b"GGUF")
+    m2.write_bytes(b"GGUF")
+    mm.write_bytes(b"MM")
+    prefs.save(local_model=str(m2), brain="local")
+
+    # mmproj boyutu VRAM sınır hesabına eklenmeli
+    small_model = SimpleNamespace(stat=lambda: SimpleNamespace(st_size=int(4.5 * 1024 ** 3)))
+    small_mmproj = SimpleNamespace(stat=lambda: SimpleNamespace(st_size=int(0.6 * 1024 ** 3)))
+    assert local.choose_kv_and_ctx(small_model, 8.0) == ("q8_0", 16384)
+    assert local.choose_kv_and_ctx(small_model, 8.0, mmproj=small_mmproj) == ("q4_0", 12288)
+
+    events = []
+    z = app.Zyros(lambda ev, d: events.append((ev, d)), voice=False)
+    try:
+        z.brain = UnconfiguredBrain(z.registry, z.memory.prompt_block, z.confirm, "başlatılamadı")
+        z.brain_choice = "local"
+
+        # 1) UnconfiguredBrain -> başarısız yerel kurulumda ikinci geri dönüş çökmesi olmamalı
+        build_calls = []
+
+        def fail_build(r, m, c, choice):
+            build_calls.append(choice)
+            raise RuntimeError("sunucu hatası")
+
+        monkeypatch.setattr(app, "build_brain", fail_build)
+        err = z.set_brain("local", local_model=str(m1))
+        assert "sunucu hatası" in err and build_calls == ["local"]
+
+        # 2) UnconfiguredBrain -> başarılı geçiş state('idle', 'Hazır...') ve configured=True yaymalı
+        class LiveLocal:
+            def __init__(self, path):
+                self.model_path = path
+                self.label = f"Yerel ({path.stem})"
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(app, "build_brain", lambda r, m, c, ch: LiveLocal(local.current_model()))
+        monkeypatch.setattr(local, "server_alive", lambda: True)
+        events.clear()
+        ok_msg = z.set_brain("local", local_model=str(m2))
+        assert "Yerel (m2)" in ok_msg
+        assert ("brain", {"label": "Yerel (m2)", "kind": "local", "configured": True}) in events
+        assert ("state", {"state": "idle", "text": "Hazır. Yerel (m2)"}) in events
+
+        # 3) prefs.json zaten m1 gösterse bile canlı model m2 ise veya sunucu kapalıysa _swap_brain tetiklenmeli
+        prefs.save(local_model=str(m1))
+        ok_msg2 = z.set_brain("local", local_model=str(m1))
+        assert "Yerel (m1)" in ok_msg2 and z.brain.model_path == m1
+    finally:
+        z.shutdown()

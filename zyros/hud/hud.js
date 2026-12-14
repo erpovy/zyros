@@ -997,7 +997,15 @@
       renderActionBtn();
     },
     brain: (d) => {
+      const configured = d.configured !== false && d.label !== "Yapılandırılmamış";
       const cloud = d.kind === "gemini" || d.kind === "claude";
+      if (!configured) {
+        $("brain-badge").textContent = "Model Yok";
+        $("brain-badge").className = "badge badge-warning";
+        $("brain-line").textContent = "beyin: Yapılandırılmamış — Ayarlar'dan seç";
+        $("model-brain").textContent = "Yapılandırılmamış";
+        return;
+      }
       $("brain-badge").textContent = cloud ? "Bulut • Çevrim içi" : "Yerel • Çevrimdışı";
       $("brain-badge").className = "badge " + (cloud ? "badge-cloud" : "badge-success");
       $("brain-line").textContent = cloud ? `beyin: ${d.label}` : `beyin: ${d.label} • 0 Byte Bulut Aktarımı`;
@@ -1378,7 +1386,8 @@
       if (m.vram_warning) tags.push("VRAM aşımı");
       addModelOption(m.path, `${m.name} · ${tags.join(" · ")}`);
     }
-    if (info.local_model) addModelOption(info.local_model).selected = true;
+    const selectedModel = info.active_model || info.local_model;
+    if (selectedModel) addModelOption(selectedModel).selected = true;
     const llamaBtn = $("dl-llama-btn");
     if (llamaBtn) {
       const span = llamaBtn.querySelector("span") || llamaBtn;
@@ -1496,7 +1505,7 @@
     $("pref-autostart").checked = !!info.system?.autostart;
     if (info.version && $("app-version")) $("app-version").textContent = `Zyros v${info.version}`;
     $("gemini-key").value = "";
-    $("settings-status").textContent = "";
+    $("settings-status").textContent = (info.configured === false && info.error) ? info.error : "";
     if (!ttsDownloading && $("tts-dl-wrap")) $("tts-dl-wrap").hidden = true;
     if (!assetDownloading && $("local-dl-wrap")) $("local-dl-wrap").hidden = true;
     if (!assetDownloading && $("asr-dl-wrap")) $("asr-dl-wrap").hidden = true;
@@ -1507,7 +1516,13 @@
   $("settings-open").onclick = openSettings;
   $("pick-model").onclick = async () => {
     const path = await api("pick_model");
-    if (path) addModelOption(path).selected = true;
+    if (path) {
+      const localRadio = document.querySelector('input[name="brain"][value="local"]');
+      if (localRadio) localRadio.checked = true;
+      syncFields();
+      addModelOption(path).selected = true;
+      $("settings-status").textContent = "Model seçildi — etkinleştirmek için Kaydet'e bas.";
+    }
   };
   $("create-shortcut").onclick = async () => {
     const msg = await api("create_shortcut");
@@ -1786,23 +1801,24 @@
     e.preventDefault();
     const choice = selectedBrain();
     const key = $("gemini-key").value.trim();
-    const ttsRes = await api("set_tts", $("tts-engine").value, $("tts-voice").value || "");
-    const asrRes = await api("set_asr", $("asr-model").value || "", $("mic-device").value || "");
-    const sysRes = await api("set_system_prefs", $("pref-tray").checked, $("pref-autostart").checked);
-    if (!choice) {
-      $("settings-status").textContent = [ttsRes, asrRes, sysRes].filter(Boolean).join(" · ") || "Lütfen bir beyin seç.";
-      return;
-    }
     const model = choice === "local" ? $("local-model").value : "";
     $("settings-save").disabled = true;
     $("settings-status").textContent = choice === "local" ? "Ayarlar kaydediliyor (yerel model yüklenebilir)…" : "Kaydediliyor…";
     try {
+      const ttsRes = await api("set_tts", $("tts-engine").value, $("tts-voice").value || "");
+      const asrRes = await api("set_asr", $("asr-model").value || "", $("mic-device").value || "");
+      const sysRes = await api("set_system_prefs", $("pref-tray").checked, $("pref-autostart").checked);
+      if (!choice) {
+        $("settings-status").textContent = [ttsRes, asrRes, sysRes].filter(Boolean).join(" · ") || "Lütfen bir beyin seç.";
+        return;
+      }
       const brainRes = (await api("set_brain", choice, key, model)) || "Arayüz bağlantısı yok.";
       $("settings-status").textContent = [brainRes, ttsRes, asrRes, sysRes].filter(Boolean).join(" · ");
       $("gemini-key").value = "";
       const info = await api("brain_info");
       if (info) {
         keyHint(info.gemini_key);
+        renderModels(info);
         if (info.tts) renderTtsOptions(info.tts);
         if (info.asr) renderAsrOptions(info.asr);
       }

@@ -183,10 +183,12 @@ class Zyros:
             try:
                 return build_brain(self.registry, self.memory, self.confirm, chosen), chosen, ""
             except Exception as exc:
+                log.warning("Beyin başlatılamadı (%s): %s", chosen, exc)
                 if chosen != "local":
                     try:
                         return build_brain(self.registry, self.memory, self.confirm, "local"), "local", f"{exc} Yerel modele geçiyorum."
                     except Exception as local_exc:
+                        log.warning("Yerel yedek beyin de başlatılamadı: %s", local_exc)
                         return (
                             UnconfiguredBrain(self.registry, self.memory.prompt_block, self.confirm, str(local_exc)),
                             "local",
@@ -252,7 +254,11 @@ class Zyros:
                         pass
                 if getattr(self.brain, "mmproj", None) is None:
                     self.ui("log", {"text": "Bu yerel modelde görüntü projektörü (mmproj) yok; ekran okuma OCR/UIA ile çalışacak."})
-            self.ui("brain", {"label": self.brain.label, "kind": choice})
+            self.ui("brain", {
+                "label": self.brain.label,
+                "kind": choice,
+                "configured": not isinstance(self.brain, UnconfiguredBrain),
+            })
             self._boot_step(72, "beyin hazır", self.brain.label, ceil=92)
 
             if self.voice_enabled and spk_fut and lst_fut:
@@ -847,14 +853,19 @@ class Zyros:
 
     def set_brain(self, choice: str, api_key: str = "", local_model: str = "") -> str:
         """Beyni / yerel modeli çalışırken değiştirir; anahtar verilirse Kimlik Bilgisi Yöneticisi'ne kaydeder."""
-        from zyros.brain.local import current_model
+        from zyros.brain.local import current_model, server_alive
         if choice not in BRAINS:
             return "Bilinmeyen beyin seçimi."
         model = Path(local_model) if local_model else None
         if model and (model.suffix.lower() != ".gguf" or not model.is_file()):
             return "Model dosyası bulunamadı (.gguf olmalı)."
         if not self.busy.acquire(blocking=False):
-            return "Görev sürerken beyin değiştirilemez."
+            if getattr(self, "_task_cancel", None) is not None:
+                self.cancel_task(clear_queue=False)
+                if not self.busy.acquire(timeout=3.0):
+                    return "Görev sürerken beyin değiştirilemez."
+            else:
+                return "Görev sürerken beyin değiştirilemez."
         try:
             if api_key.strip():
                 from zyros.brain.gemini import KEY_NAME
@@ -862,13 +873,31 @@ class Zyros:
             old_model = current_model()
             if model:
                 prefs.save(local_model=str(model))
-            model_changed = choice == "local" and model is not None and model.resolve() != old_model.resolve()
+            live_model = getattr(self.brain, "model_path", None)
+            live_differs = bool(
+                choice == "local"
+                and model is not None
+                and live_model is not None
+                and Path(live_model).resolve() != model.resolve()
+            )
+            server_down = bool(
+                choice == "local"
+                and live_model is not None
+                and not isinstance(self.brain, UnconfiguredBrain)
+                and not server_alive()
+            )
+            model_changed = bool(
+                choice == "local"
+                and ((model is not None and model.resolve() != old_model.resolve()) or live_differs or server_down)
+            )
             if choice == self.brain_choice and not model_changed and not isinstance(self.brain, UnconfiguredBrain):  # anahtar her çağrıda okunur
                 save_brain(choice)
+                self.ui("brain", {"label": self.brain.label, "kind": choice, "configured": True})
+                self.state("idle", f"Hazır. {self.brain.label}")
                 return f"Kaydedildi. Beyin: {self.brain.label}"
             return self._swap_brain(choice, old_model, restore_model=model is not None)
         except Exception as exc:
-            log.error("Beyin değiştirilemedi: %s", type(exc).__name__)
+            log.warning("Beyin değiştirilemedi (%s): %s", type(exc).__name__, exc)
             return f"Değiştirilemedi: {exc}" if isinstance(exc, RuntimeError) else "Değiştirilemedi."
         finally:
             self.busy.release()
@@ -877,25 +906,36 @@ class Zyros:
         """Yeni beyni kurar. Yerel→yerel model değişiminde aynı port için önce eski sunucu kapatılır;
         yeni model açılamazsa eski model geri yüklenir."""
         old = self.brain
-        closed_first = choice == "local" and self.brain_choice == "local"
-        if closed_first:
+        was_live_local = (
+            choice == "local"
+            and self.brain_choice == "local"
+            and not isinstance(old, UnconfiguredBrain)
+        )
+        if was_live_local:
             self._close(old)
         try:
             new = build_brain(self.registry, self.memory, self.confirm, choice)
-        except Exception:
-            if restore_model or closed_first:
+        except Exception as exc:
+            if restore_model or was_live_local:
                 prefs.save(local_model=str(old_model))
-            if closed_first:
-                self.brain = build_brain(self.registry, self.memory, self.confirm, "local")
+            if was_live_local:
+                try:
+                    self.brain = build_brain(self.registry, self.memory, self.confirm, "local")
+                except Exception:
+                    mem_fn = getattr(getattr(self, "memory", None), "prompt_block", lambda: "")
+                    self.brain = UnconfiguredBrain(self.registry, mem_fn, self.confirm, str(exc))
+                    self.ui("brain", {"label": self.brain.label, "kind": "local", "configured": False})
+                    self.state("idle", "Model yapılandırılmadı. Ayarlar'dan Gemini veya yerel model seçin.")
             raise
-        if not closed_first:
+        if not was_live_local:
             self._close(old)
         seed = getattr(new, "seed_history", None)
-        if seed:
+        if seed and getattr(self, "memory", None) is not None:
             seed(self.memory.recent_log(12))
         self.brain, self.brain_choice = new, choice
         save_brain(choice)
-        self.ui("brain", {"label": new.label, "kind": choice})
+        self.ui("brain", {"label": new.label, "kind": choice, "configured": True})
+        self.state("idle", f"Hazır. {new.label}")
         return f"Beyin: {new.label}"
 
     @staticmethod
@@ -1051,7 +1091,12 @@ class Zyros:
         from zyros.brain.gemini import has_key
         from zyros.brain.local import current_llama_server, current_model, find_models
         srv = current_llama_server()
-        return {"choice": self.brain_choice, "gemini_key": has_key(),
+        configured = not isinstance(self.brain, UnconfiguredBrain)
+        choice = self.brain_choice or saved_brain()
+        active_model = str(getattr(self.brain, "model_path", "")) if (configured and choice == "local") else ""
+        return {"choice": choice, "configured": configured,
+                "error": str(getattr(self.brain, "reason", "") or ""),
+                "active_model": active_model, "gemini_key": has_key(),
                 "local_model": str(current_model()), "models": find_models(),
                 "llama_server": str(srv), "llama_server_ready": srv.is_file(),
                 "tts": self.tts_info(), "asr": self.asr_info(),
