@@ -1,8 +1,9 @@
-"""Mikrofonu sürekli dinler, konuşma parçalarını ayırır (enerji tabanlı VAD) ve metne çevirir."""
+"""Mikrofonu sürekli dinler, konuşma parçalarını ayırır (Silero/enerji VAD) ve metne çevirir."""
 from __future__ import annotations
 
 import collections
 import logging
+import os
 import queue
 import threading
 import time
@@ -30,7 +31,39 @@ _LPF_CACHE: dict[int, np.ndarray] = {}
 _SKIP_DEV_PREFIXES = (
     "microsoft ses", "birincil ses", "microsoft sound mapper", "primary sound capture",
 )
+_DEPRIORITIZE_DEV_TOKENS = (
+    "stereo mix", "stereomiks", "stereo kar", "steam streaming",
+    "vb-audio", "cable output", "voicemeeter", "oculus virtual", "virtual desktop",
+)
 _HOST_PRIORITY = ("windows directsound", "mme", "windows wasapi")
+
+
+def is_mic_privacy_blocked() -> bool:
+    """Windows mikrofon gizlilik izni (CapabilityAccessManager) kapalıysa True döndürür."""
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+    except ImportError:
+        return False
+    subkeys = (
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
+    )
+    for sub in subkeys:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub, 0, winreg.KEY_READ) as key:
+                val, _ = winreg.QueryValueEx(key, "Value")
+                if str(val or "").strip().lower() == "deny":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _is_virtual_loopback(name: str) -> bool:
+    low = name.lower()
+    return any(tok in low for tok in _DEPRIORITIZE_DEV_TOKENS)
 
 
 def _lpf_kernel(src_rate: int) -> np.ndarray:
@@ -59,6 +92,31 @@ def resample_to_16k(frame: np.ndarray, src_rate: int, target_len: int = FRAME) -
         x = np.convolve(x, _lpf_kernel(src_rate), mode="same").astype(np.float32)
     pos = np.linspace(0.0, x.size - 1, target_len)
     return np.interp(pos, np.arange(x.size), x).astype(np.float32)
+
+
+def resample_chunk_to_16k(frame: np.ndarray, src_rate: int) -> np.ndarray:
+    """Değişken uzunluklu ham mikrofon bloğunu doğru oranda 16 kHz'e örnekler."""
+    x = np.asarray(frame, dtype=np.float32).reshape(-1)
+    if x.size == 0:
+        return np.zeros(0, dtype=np.float32)
+    if src_rate == RATE:
+        return x
+    target_len = max(1, int(round(x.size * RATE / max(src_rate, 1))))
+    return resample_to_16k(x, src_rate, target_len)
+
+
+def _mixdown_mono(indata: np.ndarray) -> np.ndarray:
+    """Çok kanallı girişi aktif kanalları kaybetmeden monoya birleştirir."""
+    arr = np.asarray(indata, dtype=np.float32)
+    if arr.ndim == 1:
+        return arr.copy()
+    if arr.shape[1] == 1:
+        return arr[:, 0].copy()
+    peaks = np.max(np.abs(arr), axis=0)
+    active = peaks > 1e-7
+    if np.any(active) and not np.all(active):
+        return arr[:, active].mean(axis=1).astype(np.float32)
+    return arr.mean(axis=1).astype(np.float32)
 
 
 def current_mic_device() -> str:
@@ -97,11 +155,11 @@ def list_input_devices() -> list[dict[str, Any]]:
         prev = best.get(low)
         if prev is None or prio < prev[0]:
             best[low] = (prio, entry)
-    return [pair[1] for pair in best.values()]
+    return sorted([pair[1] for pair in best.values()], key=lambda e: (_is_virtual_loopback(e["name"]), e["index"]))
 
 
 def resolve_mic_candidates(device_name: str = "") -> list[tuple[int | None, int, str]]:
-    """Seçili mikrofon, diğer sürücüler ve sistem varsayılanı için sıralı yedek listesi döndürür."""
+    """Seçili mikrofon, varsayılan mikrofonun tüm sürücüleri ve diğer girişler için sıralı yedek listesi."""
     try:
         import sounddevice as sd
         devices = sd.query_devices()
@@ -126,8 +184,11 @@ def resolve_mic_candidates(device_name: str = "") -> list[tuple[int | None, int,
         seen_indices.add(idx)
         candidates.append((idx, max(8000, int(sr or RATE)), label))
 
-    target = device_name.strip().lower()
-    if target:
+    def _collect_matches(query: str) -> list[tuple[int, int, int, str]]:
+        q = query.strip().lower()
+        if not q:
+            return []
+        q_prefix = q[:24] if len(q) > 24 else q
         exact: list[tuple[int, int, int, str]] = []
         partial: list[tuple[int, int, int, str]] = []
         for idx, dev in enumerate(devices):
@@ -139,13 +200,18 @@ def resolve_mic_candidates(device_name: str = "") -> list[tuple[int | None, int,
                 continue
             prio, short = _api_tag(dev)
             sr = int(round(float(dev.get("default_samplerate") or RATE)))
-            if low == target:
+            if low == q:
                 exact.append((prio, idx, sr, f"{name} ({short})"))
-            elif target in low:
+            elif q in low or (len(q_prefix) >= 18 and low.startswith(q_prefix)):
                 partial.append((prio, idx, sr, f"{name} ({short})"))
-        for _, idx, sr, label in sorted(exact) + sorted(partial):
+        return sorted(exact) + sorted(partial)
+
+    target = device_name.strip().lower()
+    if target:
+        for _, idx, sr, label in _collect_matches(target):
             _add(idx, sr, label)
 
+    def_name = ""
     try:
         info = sd.query_devices(kind="input")
         def_sr = int(round(float(info.get("default_samplerate") or RATE)))
@@ -154,8 +220,17 @@ def resolve_mic_candidates(device_name: str = "") -> list[tuple[int | None, int,
     except Exception:
         _add(None, RATE, "Sistem varsayılanı")
 
-    for d in list_input_devices():
-        _add(int(d["index"]), int(d["samplerate"] or RATE), str(d["name"]))
+    # Varsayılan cihazın diğer host API'lerini (DirectSound / MME / WASAPI) sanal cihazlardan önce ekle
+    if def_name:
+        for _, idx, sr, label in _collect_matches(def_name):
+            _add(idx, sr, label)
+
+    all_devs = list_input_devices()
+    for virtual_flag in (False, True):
+        for d in all_devs:
+            if _is_virtual_loopback(str(d["name"])) != virtual_flag:
+                continue
+            _add(int(d["index"]), int(d["samplerate"] or RATE), str(d["name"]))
 
     return candidates or [(None, RATE, "Sistem varsayılanı")]
 
@@ -164,6 +239,52 @@ def resolve_mic_device(device_name: str = "") -> tuple[int | None, int]:
     """Seçili cihaz adına göre (device_index, native_samplerate) döndürür."""
     cands = resolve_mic_candidates(device_name)
     return cands[0][0], cands[0][1]
+
+
+def _device_max_channels(sd: Any, dev_idx: int | None) -> int:
+    try:
+        info = sd.query_devices(kind="input") if dev_idx is None else sd.query_devices(dev_idx)
+        return max(1, int(info.get("max_input_channels") or 1))
+    except Exception:
+        return 2
+
+
+def _open_input_stream(sd: Any, dev_idx: int | None, native_rate: int, callback: Any) -> tuple[Any, int]:
+    """Mono, stereo (2 ch) ve otomatik blocksize (0) dahil uyumlu InputStream açar."""
+    max_ch = _device_max_channels(sd, dev_idx)
+    ch_multi = min(max_ch, 2) if max_ch > 1 else 2
+    block_native = max(1, round(native_rate * FRAME / RATE))
+
+    attempts: list[tuple[int, int, int]] = [
+        (native_rate, 1, block_native),
+        (native_rate, ch_multi, block_native),
+        (native_rate, 1, 0),
+        (native_rate, ch_multi, 0),
+    ]
+    if native_rate != RATE:
+        attempts.extend([
+            (RATE, 1, FRAME),
+            (RATE, ch_multi, 0),
+        ])
+
+    last_exc: Exception | None = None
+    seen_cfg: set[tuple[int, int, int]] = set()
+    for sr, ch, bs in attempts:
+        cfg = (sr, ch, bs)
+        if cfg in seen_cfg:
+            continue
+        seen_cfg.add(cfg)
+        try:
+            stream = sd.InputStream(
+                device=dev_idx, samplerate=sr, channels=ch,
+                dtype="float32", blocksize=bs, callback=callback,
+            )
+            return stream, sr
+        except Exception as exc:
+            last_exc = exc
+            continue
+    assert last_exc is not None
+    raise last_exc
 
 
 class SileroStreamVAD:
@@ -216,6 +337,10 @@ class SileroStreamVAD:
         arr = np.asarray(frame, dtype=np.float32).reshape(-1)
         if arr.size == 0:
             return self._last_prob
+        # Düşük kazançlı laptop mikrofonlarında Silero'nun konuşmayı yakalaması için yalnızca zayıf sinyale yumuşak AGC
+        peak = float(np.max(np.abs(arr)))
+        if 0.0015 <= peak < 0.08:
+            arr = np.clip(arr * min(8.0, 0.15 / peak), -1.0, 1.0)
         self._buf = arr if self._buf.size == 0 else np.concatenate([self._buf, arr])
         evaluated = False
         max_prob = 0.0
@@ -250,7 +375,7 @@ class Segmenter:
         self.vad_threshold = float(vad_threshold)
         self.neg_threshold = neg_threshold
         self.is_awake = is_awake
-        self.noise = 0.004
+        self.noise = 0.0025
         self.pre = collections.deque(maxlen=PRE_ROLL_FRAMES)
         self.frames: list[np.ndarray] = []
         self.loud = 0
@@ -260,8 +385,8 @@ class Segmenter:
 
     def threshold(self) -> float:
         if self.vad is not None:
-            return max(0.005, self.noise * 1.35)
-        return max(0.007, self.noise * 3.0)
+            return max(0.0018, self.noise * 1.35)
+        return max(0.0035, self.noise * 2.4)
 
     def feed(self, frame: np.ndarray) -> np.ndarray | None:
         level = float(np.sqrt(np.mean(frame * frame)))
@@ -283,7 +408,7 @@ class Segmenter:
                 self.pre.clear()
                 if len(frames) - quiet >= MIN_SPEECH_FRAMES:
                     seg = np.concatenate(frames)
-                    if float(np.max(np.abs(seg))) >= 0.015:
+                    if float(np.max(np.abs(seg))) >= 0.008:
                         return seg
             return None
 
@@ -302,7 +427,7 @@ class Segmenter:
             if self.loud >= START_FRAMES:
                 self.active, self.frames, self.quiet, self.speech_frames = True, list(self.pre), 0, self.loud
             return None
-        speaking = (level > max(0.004, self.noise * 1.15)) and (prob >= end_thresh)
+        speaking = (level > max(0.0015, self.noise * 1.15)) and (prob >= end_thresh)
         self.frames.append(frame)
         if speaking:
             self.quiet = 0
@@ -316,7 +441,7 @@ class Segmenter:
             self.pre.clear()
             if speech_frames >= MIN_SPEECH_FRAMES and (len(frames) - quiet) >= MIN_SPEECH_FRAMES:
                 seg = np.concatenate(frames)
-                if float(np.max(np.abs(seg))) >= 0.015:
+                if float(np.max(np.abs(seg))) >= 0.006:
                     return seg
         return None
 
@@ -342,6 +467,8 @@ class Listener:
         self._smart_vad = saved_smart_vad() if smart_vad is None else bool(smart_vad)
         self._vad_reload = threading.Event()
         self.vad_active = False
+        self.active_mic = ""
+        self.mic_error = ""
         self.recognizer = Recognizer()
         self._device_name = current_mic_device()
         self._reopen = threading.Event()
@@ -389,17 +516,25 @@ class Listener:
         segmenter = self._make_segmenter()
         was_muted = False
 
+        if is_mic_privacy_blocked():
+            msg = "Windows Mikrofon gizlilik izni kapalı. Ayarlar -> Gizlilik ve güvenlik -> Mikrofon bölümünden masaüstü uygulamalarına izin verin."
+            self.mic_error = msg
+            log.warning(msg)
+            self._emit({"phase": "mic_error", "message": msg})
+
         def callback(indata, _frames, _time, status) -> None:
             if status:
                 log.debug("mikrofon: %s", status)
             try:
-                self._audio.put_nowait(indata[:, 0].copy())
+                self._audio.put_nowait(_mixdown_mono(indata))
             except queue.Full:
                 pass
 
         candidates = resolve_mic_candidates(self._device_name)
         cand_idx = 0
         zero_tried: set[int | None] = set()
+        open_failures = 0
+        error_notified = False
 
         while self._running.is_set():
             if self._reopen.is_set():
@@ -407,6 +542,8 @@ class Listener:
                 candidates = resolve_mic_candidates(self._device_name)
                 cand_idx = 0
                 zero_tried.clear()
+                open_failures = 0
+                error_notified = False
             while not self._audio.empty():
                 try:
                     self._audio.get_nowait()
@@ -414,21 +551,17 @@ class Listener:
                     break
             dev_idx, native_rate, dev_label = candidates[cand_idx % len(candidates)]
             try:
-                active_rate = native_rate
-                blocksize = max(1, round(active_rate * FRAME / RATE))
-                try:
-                    stream = sd.InputStream(device=dev_idx, samplerate=active_rate, channels=1,
-                                            dtype="float32", blocksize=blocksize, callback=callback)
-                except Exception:
-                    if active_rate == RATE:
-                        raise
-                    active_rate = RATE
-                    stream = sd.InputStream(device=dev_idx, samplerate=RATE, channels=1,
-                                            dtype="float32", blocksize=FRAME, callback=callback)
+                stream, active_rate = _open_input_stream(sd, dev_idx, native_rate, callback)
+                open_failures = 0
+                error_notified = False
+                self.active_mic = dev_label
+                self.mic_error = ""
                 with stream:
                     opened_at = time.monotonic()
                     got_frame = False
+                    got_nonzero = False
                     zero_frames = 0
+                    pcm_buf = np.zeros(0, dtype=np.float32)
                     while self._running.is_set() and not self._reopen.is_set():
                         try:
                             raw_frame = self._audio.get(timeout=0.5)
@@ -452,10 +585,15 @@ class Listener:
                                 self.on_level(0.0)
                                 was_muted = True
                             segmenter.reset()
+                            pcm_buf = np.zeros(0, dtype=np.float32)
                             zero_frames = 0
                             continue
                         was_muted = False
-                        if float(np.max(np.abs(raw_frame))) == 0.0:
+                        frame_peak = float(np.max(np.abs(raw_frame))) if raw_frame.size else 0.0
+                        if frame_peak > 0.0:
+                            got_nonzero = True
+                            zero_frames = 0
+                        elif not got_nonzero:
                             zero_frames += 1
                             if zero_frames >= ZERO_FRAME_LIMIT and len(candidates) > 1 and dev_idx not in zero_tried:
                                 zero_tried.add(dev_idx)
@@ -469,37 +607,54 @@ class Listener:
                                     self._emit({"phase": "mic_fallback", "from": dev_label, "to": next_label})
                                     cand_idx = next_idx
                                     break
-                        else:
-                            zero_frames = 0
-                        frame = resample_to_16k(raw_frame, active_rate, FRAME)
-                        self.on_level(min(1.0, float(np.sqrt(np.mean(frame * frame))) * 12))
-                        was_active = segmenter.active
-                        segment = segmenter.feed(frame)
-                        if not was_active and segmenter.active:
-                            self._emit({"phase": "listening"})
-                        elif segment is not None:
-                            try:
-                                self._segments.put_nowait(segment)
-                            except queue.Full:
-                                try:
-                                    self._segments.get_nowait()
-                                except queue.Empty:
-                                    pass
+
+                        resampled = resample_chunk_to_16k(raw_frame, active_rate)
+                        if resampled.size == 0:
+                            continue
+                        pcm_buf = resampled if pcm_buf.size == 0 else np.concatenate([pcm_buf, resampled])
+                        while pcm_buf.size >= FRAME:
+                            frame = pcm_buf[:FRAME]
+                            pcm_buf = pcm_buf[FRAME:]
+                            self.on_level(min(1.0, float(np.sqrt(np.mean(frame * frame))) * 16))
+                            was_active = segmenter.active
+                            segment = segmenter.feed(frame)
+                            if not was_active and segmenter.active:
+                                self._emit({"phase": "listening"})
+                            elif segment is not None:
                                 try:
                                     self._segments.put_nowait(segment)
-                                    log.info("Eski ses parçası atlandı, en güncel konuşma sıraya alındı.")
                                 except queue.Full:
-                                    self._emit({"phase": "idle"})
-                                    log.warning("Konuşma kuyruğu dolu, parça atlandı.")
-                                    continue
-                            self._emit({"phase": "transcribing"})
-                        elif was_active and not segmenter.active:
-                            self._emit({"phase": "idle"})
-            except Exception:
+                                    try:
+                                        self._segments.get_nowait()
+                                    except queue.Empty:
+                                        pass
+                                    try:
+                                        self._segments.put_nowait(segment)
+                                        log.info("Eski ses parçası atlandı, en güncel konuşma sıraya alındı.")
+                                    except queue.Full:
+                                        self._emit({"phase": "idle"})
+                                        log.warning("Konuşma kuyruğu dolu, parça atlandı.")
+                                        continue
+                                self._emit({"phase": "transcribing"})
+                            elif was_active and not segmenter.active:
+                                self._emit({"phase": "idle"})
+            except Exception as exc:
                 log.exception("Mikrofon açılamadı (%s); yeniden denenecek.", dev_label)
-                if len(candidates) > 1:
+                open_failures += 1
+                self.mic_error = f"Mikrofon açılamadı ({dev_label}): {exc}"
+                if open_failures >= len(candidates):
+                    if not error_notified:
+                        error_notified = True
+                        self._emit({
+                            "phase": "mic_error",
+                            "message": f"Hiçbir mikrofon açılamadı ({exc}). Windows ses ayarlarını ve gizlilik izinlerini kontrol edin.",
+                        })
+                    candidates = resolve_mic_candidates(self._device_name)
+                    open_failures = 0
+                    time.sleep(3)
+                elif len(candidates) > 1:
                     cand_idx = (cand_idx + 1) % len(candidates)
-                    time.sleep(0.5)
+                    time.sleep(0.4)
                 else:
                     time.sleep(3)
 

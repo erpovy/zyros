@@ -3384,3 +3384,130 @@ def test_zyros_media_auto_pause_wake_override_and_quiet_standby(tmp_path, monkey
         assert any(ev == "mic_state" and d["media_paused"] is False for ev, d in events)
     finally:
         z.shutdown()
+
+
+def test_cross_machine_mic_stereo_fallback_low_gain_and_cuda_recovery(tmp_path, monkeypatch):
+    import sys
+    import types
+    from dataclasses import replace
+    from zyros import app, prefs
+    from zyros.voice import listener, speech
+
+    # 1. Stereo (channels=2) & blocksize=0 fallback + aktif kanal mono birleştirme + 48kHz -> 16kHz FIFO
+    opened_cfgs = []
+
+    class StereoOnlyStream:
+        def __init__(self, device=None, samplerate=48000, channels=1, dtype="float32", blocksize=0, callback=None):
+            opened_cfgs.append((device, samplerate, channels, blocksize))
+            if channels == 1 or blocksize != 0:
+                raise OSError("Invalid number of channels / blocksize")
+            self.callback = callback
+
+        def __enter__(self):
+            # Sağ kanal sessiz, sol kanal 48kHz @ 1440 örnek (= 30ms @ 16kHz) -> 480 örnek üretmeli
+            stereo = np.zeros((1440, 2), dtype=np.float32)
+            stereo[:, 0] = 0.04
+            self.callback(stereo, 1440, None, None)
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    fake_apis = [
+        {"name": "Windows DirectSound"},
+        {"name": "Windows WASAPI"},
+    ]
+    fake_devices = [
+        {"name": "Stereo Mix (Realtek)", "hostapi": 0, "max_input_channels": 2, "default_samplerate": 48000.0},
+        {"name": "Mikrofon Dizisi (Intel SST)", "hostapi": 0, "max_input_channels": 2, "default_samplerate": 48000.0},
+        {"name": "Mikrofon Dizisi (Intel SST)", "hostapi": 1, "max_input_channels": 2, "default_samplerate": 48000.0},
+    ]
+
+    def fake_qdev(*a, **kw):
+        if kw.get("kind") == "input":
+            return fake_devices[1]
+        if a and isinstance(a[0], int):
+            return fake_devices[a[0]]
+        return fake_devices
+
+    fake_sd = types.SimpleNamespace(
+        query_devices=fake_qdev,
+        query_hostapis=lambda: fake_apis,
+        InputStream=StereoOnlyStream,
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", fake_sd)
+
+    # Varsayılan mikrofonun DirectSound ve WASAPI sürücüleri Stereo Mix'ten önce gelmeli
+    cands = listener.resolve_mic_candidates("")
+    assert cands[0][0] is None
+    assert [c[0] for c in cands[1:3]] == [1, 2]
+    assert cands[-1][0] == 0  # Stereo Mix en sonda
+
+    got_frames = []
+    stream, act_sr = listener._open_input_stream(fake_sd, 2, 48000, lambda ind, *_: got_frames.append(listener._mixdown_mono(ind)))
+    with stream:
+        pass
+    assert act_sr == 48000
+    assert (2, 48000, 2, 0) in opened_cfgs
+    res = listener.resample_chunk_to_16k(got_frames[0], act_sr)
+    assert res.shape == (listener.FRAME,) and float(np.mean(res)) > 0.03
+
+    # 2. Düşük kazançlı laptop mikrofonu (peak ~0.012, rms ~0.0085) Segmenter + prepare_audio kapısından geçmeli
+    seg = listener.Segmenter(vad=None)
+    low_voice = (np.sin(np.linspace(0, 8 * np.pi, listener.FRAME, dtype=np.float32)) * 0.012).astype(np.float32)
+    silence = np.zeros(listener.FRAME, dtype=np.float32)
+    emitted = [seg.feed(f) for f in [silence] * 10 + [low_voice] * 25 + [silence] * 35]
+    segs = [s for s in emitted if s is not None]
+    assert len(segs) == 1
+    assert speech.prepare_audio(segs[0]).size > 0
+
+    # 3. Recognizer.transcribe CUDA çalışma zamanı hatasında otomatik CPU'ya düşüp devam etmeli
+    class BrokenCudaModel:
+        def transcribe(self, *a, **kw):
+            raise RuntimeError("Library cublas64_12.dll is not found")
+
+    class GoodCpuModel:
+        def transcribe(self, *a, **kw):
+            return [type("Seg", (), {"text": "Zyros merhaba", "no_speech_prob": 0.05, "avg_logprob": -0.2, "compression_ratio": 1.1})()], None
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=lambda *a, **kw: GoodCpuModel()))
+    rec = object.__new__(speech.Recognizer)
+    rec._lock = __import__("threading").Lock()
+    rec.model_dir = tmp_path
+    rec.device = "cuda"
+    rec.model = BrokenCudaModel()
+    assert rec.transcribe(np.sin(np.linspace(0, 12 * np.pi, 3200, dtype=np.float32)) * 0.1) == "Zyros merhaba"
+    assert rec.device == "cpu"
+
+    # 4. set_asr listener yokken yeni Listener + MediaMonitor başlatmalı ve mic_error HUD'a loglanmalı
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills"))
+    asr_dir = tmp_path / "asr"
+    asr_dir.mkdir()
+    (asr_dir / "model.bin").write_bytes(b"ok")
+    events = []
+    z = app.Zyros(lambda ev, d: events.append((ev, d)), voice=False)
+    try:
+        z.voice_enabled = True
+        started = []
+        monkeypatch.setattr(listener, "Listener", lambda *a, **kw: types.SimpleNamespace(
+            recognizer=types.SimpleNamespace(label="Whisper small", device="cpu", model_dir=asr_dir),
+            start=lambda: started.append(1),
+            stop=lambda: None,
+            reload_model=lambda p: "Whisper small",
+            set_device=lambda d: None,
+            set_smart_vad=lambda v: None,
+            active_mic="Mikrofon",
+            mic_error="",
+            vad_active=True,
+        ))
+        monkeypatch.setattr(app, "MediaMonitor", lambda on_change=None: types.SimpleNamespace(
+            start=lambda: started.append(2), stop=lambda: None, is_playing=lambda: False
+        ))
+        out = z.set_asr(model_dir=str(asr_dir))
+        assert "Whisper small" in out and started == [1, 2]
+        assert z.asr_info()["active_mic"] == "Mikrofon"
+        z._on_listener_event({"phase": "mic_error", "message": "Mikrofon izni kapalı"})
+        assert ("log", {"text": "Mikrofon izni kapalı"}) in events
+    finally:
+        z.shutdown()

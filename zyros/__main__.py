@@ -364,6 +364,11 @@ def _exec_python_stdin() -> None:
 
 
 def main() -> None:
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     if len(sys.argv) >= 4 and sys.argv[1] == "--run-skill":
         from zyros import skill_runner
         sys.argv = [sys.argv[0], sys.argv[2], sys.argv[3]]

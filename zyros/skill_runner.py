@@ -11,6 +11,11 @@ MARKER = "__ZYROS_RESULT__"
 
 
 def main() -> None:
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     path, raw_args = sys.argv[1], sys.argv[2]
     try:
         spec = importlib.util.spec_from_file_location("zyros_skill", path)
@@ -20,7 +25,7 @@ def main() -> None:
         payload = {"ok": True, "result": result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)}
     except BaseException:  # yetenek hatası çağırana metin olarak döner
         payload = {"ok": False, "error": traceback.format_exc(limit=6)}
-    sys.stdout.write("\n" + MARKER + json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stdout.write("\n" + MARKER + json.dumps(payload, ensure_ascii=True) + "\n")
 
 
 if __name__ == "__main__":

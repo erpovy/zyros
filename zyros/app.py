@@ -398,13 +398,47 @@ class Zyros:
     def _on_media_state(self, _playing: bool) -> None:
         self._emit_mic_state()
 
+    def _start_voice_listener(self, model_dir: Path | None = None) -> tuple[bool, str]:
+        from zyros.voice.listener import Listener, is_mic_privacy_blocked
+        try:
+            lst = Listener(
+                self.on_heard,
+                lambda v: self.ui("mic", {"level": v}),
+                self._is_listener_muted,
+                on_event=self._on_listener_event,
+                is_awake=self._is_awake_for_voice,
+                smart_vad=self.smart_vad,
+            )
+            if model_dir is not None and model_dir.resolve() != lst.recognizer.model_dir.resolve():
+                lst.reload_model(model_dir)
+            self.listener = lst
+            lst.start()
+            self.ui("asr_label", {"label": lst.recognizer.label})
+            if getattr(self, "media_monitor", None) is None:
+                mon = MediaMonitor(on_change=self._on_media_state)
+                self.media_monitor = mon
+                mon.start()
+            if is_mic_privacy_blocked():
+                self.ui("log", {
+                    "text": "Windows Mikrofon gizlilik izni kapalı. Ayarlar -> Gizlilik ve güvenlik -> Mikrofon bölümünden izin verin."
+                })
+            return True, lst.recognizer.label
+        except Exception as exc:
+            log.warning("Konuşma tanıma yüklenemedi: %s", exc)
+            return False, str(exc)
+
     def _on_listener_event(self, payload: dict[str, Any]) -> None:
-        if payload.get("phase") == "mic_fallback":
+        phase = payload.get("phase")
+        if phase == "mic_fallback":
             self.ui("log", {
                 "text": f"Mikrofon '{payload.get('from', '')}' ses vermedi; '{payload.get('to', '')}' cihazına geçildi."
             })
             return
-        if payload.get("phase") in ("listening", "transcribing") and not self._is_awake_for_voice():
+        if phase == "mic_error":
+            msg = str(payload.get("message") or "Mikrofon açılamadı.")
+            self.ui("log", {"text": msg})
+            return
+        if phase in ("listening", "transcribing") and not self._is_awake_for_voice():
             return
         self.ui("dictation", payload)
 
@@ -1176,6 +1210,8 @@ class Zyros:
             "smart_vad": bool(getattr(self, "smart_vad", True)),
             "vad_active": bool(lst and getattr(lst, "vad_active", False)),
             "media_playing": bool(mon and mon.is_playing()),
+            "active_mic": str(getattr(lst, "active_mic", "") if lst else ""),
+            "mic_error": str(getattr(lst, "mic_error", "") if lst else ""),
         }
 
     def set_asr(
@@ -1219,6 +1255,9 @@ class Zyros:
             label = lst.reload_model(mp)
             self.ui("asr_label", {"label": label})
             notes.append(f"ASR: {label}")
+        elif model_changed and mp and getattr(self, "voice_enabled", True):
+            ok_lst, label_or_err = self._start_voice_listener(mp)
+            notes.append(f"ASR: {label_or_err}" if ok_lst else f"ASR seçildi ({mp.name}), başlatılamadı: {label_or_err}")
         elif model_changed and mp:
             notes.append(f"ASR seçildi: {mp.name}")
         if mic_changed:
@@ -1445,21 +1484,12 @@ class Zyros:
                 note = self.set_asr(model_dir=str(model_dir)) or f"ASR hazır: {lst.recognizer.label}"
             elif getattr(self, "voice_enabled", True):
                 prefs.save(asr_model=str(model_dir))
-                try:
-                    lst = Listener(
-                        self.on_heard,
-                        lambda v: self.ui("mic", {"level": v}),
-                        self._is_listener_muted,
-                        on_event=self._on_listener_event,
-                        is_awake=self._is_awake_for_voice,
-                        smart_vad=self.smart_vad,
-                    )
-                    self.listener = lst
-                    lst.start()
-                    self.ui("asr_label", {"label": lst.recognizer.label})
-                    note = f"Ses tanıma etkin: {lst.recognizer.label}"
-                except Exception as exc:
-                    note = f"ASR indirildi ({model_dir.name}), başlatılamadı: {exc}"
+                ok_lst, label_or_err = self._start_voice_listener(model_dir)
+                note = (
+                    f"Ses tanıma etkin: {label_or_err}"
+                    if ok_lst
+                    else f"ASR indirildi ({model_dir.name}), başlatılamadı: {label_or_err}"
+                )
             else:
                 prefs.save(asr_model=str(model_dir))
                 note = f"ASR indirildi: {model_dir.name}"

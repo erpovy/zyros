@@ -390,6 +390,19 @@ def current_asr_model(asr_dir: Path | None = None) -> Path:
     return asr_dir or settings.asr_dir
 
 
+def _has_cuda_runtime() -> bool:
+    """Windows'ta CTranslate2 CUDA çalıştırma DLL'lerinin (cublas64_12) erişilebilirliğini kontrol eder."""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        for dll in ("cublas64_12.dll", "cublasLt64_12.dll"):
+            ctypes.WinDLL(dll)
+        return True
+    except OSError:
+        return False
+
+
 def choose_asr_device() -> tuple[str, str]:
     pref = settings.asr_device.strip().lower()
     if pref == "cpu":
@@ -399,7 +412,7 @@ def choose_asr_device() -> tuple[str, str]:
     try:
         import ctranslate2
         from zyros import telemetry
-        if ctranslate2.get_cuda_device_count() > 0:
+        if ctranslate2.get_cuda_device_count() > 0 and _has_cuda_runtime():
             info = telemetry.gpu()
             if info and (info["total_gb"] - info["used_gb"]) >= 2.5:
                 return ("cuda", "int8_float16")
@@ -416,11 +429,11 @@ def prepare_audio(samples: np.ndarray) -> np.ndarray:
     x = x - float(np.mean(x))
     peak = float(np.max(np.abs(x)))
     rms = float(np.sqrt(np.mean(x * x)))
-    if peak < 0.012 or rms < 0.004:
+    if peak < 0.005 or rms < 0.0015:
         return np.zeros(0, dtype=np.float32)
     if peak > 1e-4:
         if peak < 0.85:
-            x = np.clip(x * min(8.0, 0.85 / peak), -1.0, 1.0)
+            x = np.clip(x * min(20.0, 0.85 / peak), -1.0, 1.0)
         elif peak > 0.98:
             x = np.clip(x * (0.85 / peak), -1.0, 1.0)
     pad = np.zeros(int(RATE * 0.15), dtype=np.float32)
@@ -497,12 +510,13 @@ class Recognizer:
         audio = prepare_audio(samples)
         if audio.size == 0:
             return ""
-        if self.device == "cpu":
-            lbl = self.label.lower()
-            beam = 1 if ("large" in lbl or "turbo" in lbl) else 2
-        else:
-            beam = 5
-        with self._lock:
+
+        def _run_transcribe() -> tuple[list[str], list[str]]:
+            if self.device == "cpu":
+                lbl = self.label.lower()
+                beam = 1 if ("large" in lbl or "turbo" in lbl) else 2
+            else:
+                beam = 5
             segments, _ = self.model.transcribe(
                 audio, language="tr", beam_size=beam,
                 vad_filter=True,
@@ -520,6 +534,23 @@ class Recognizer:
                 raw_parts.append(txt)
                 if not _is_hallucination(seg, txt):
                     parts.append(txt)
+            return raw_parts, parts
+
+        with self._lock:
+            try:
+                raw_parts, parts = _run_transcribe()
+            except Exception as exc:
+                if self.device == "cpu":
+                    raise
+                log.warning("ASR CUDA çalıştırma hatası (%s); CPU int8'e geçiliyor.", exc)
+                from faster_whisper import WhisperModel
+                threads = min(8, os.cpu_count() or 4)
+                self.device = "cpu"
+                self.model = WhisperModel(
+                    str(self.model_dir), device="cpu", compute_type="int8",
+                    cpu_threads=threads, local_files_only=True,
+                )
+                raw_parts, parts = _run_transcribe()
         raw_full = " ".join(raw_parts).strip()
         full = " ".join(parts).strip()
         if not full or _is_hallucination_text(raw_full) or _is_hallucination_text(full):

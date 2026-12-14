@@ -38,6 +38,8 @@ hiddenimports = [
     "PIL.ImageFont",
     "PIL.ImageGrab",
     "pypdf",
+    "qrcode",
+    "yaml",
     "anthropic",
     "httpx",
 ]
