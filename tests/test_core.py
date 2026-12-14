@@ -2616,3 +2616,174 @@ def test_one_click_llama_model_and_asr_downloads(tmp_path, monkeypatch):
     assert 'data-voice="fahrettin"' in html
     assert "asset_download:" in hud_js
     assert "download_llama_server" in hud_js and "download_local_model" in hud_js and "download_asr_model" in hud_js
+
+
+def test_whisper_vad_split_hallucinations_wake_nfc_and_silence_gate(monkeypatch):
+    from pathlib import Path
+    from zyros.voice import speech, wake
+
+    assert wake.normalize("I\u0307STANBUL") == "istanbul"
+    woke, rest = wake.split_wake("Zyrosu Linkin Park şarkısı aç", ("zyros",))
+    assert woke is True and rest == "Linkin Park şarkısı aç"
+
+    assert speech.prepare_audio(np.full(1600, 0.002, dtype=np.float32)).size == 0
+
+    calls = []
+
+    class FakeModel:
+        def transcribe(self, audio, **kw):
+            calls.append(kw)
+            segs = [
+                type("Seg", (), {"text": "İzlediğiniz için", "no_speech_prob": 0.05, "avg_logprob": -0.2, "compression_ratio": 1.1})(),
+                type("Seg", (), {"text": "teşekkür ederim.", "no_speech_prob": 0.05, "avg_logprob": -0.2, "compression_ratio": 1.1})(),
+            ]
+            return segs, None
+
+    rec = object.__new__(speech.Recognizer)
+    rec._lock = __import__("threading").Lock()
+    rec.model_dir = Path("large-v3-turbo")
+    rec.device = "cpu"
+    rec.model = FakeModel()
+
+    valid_audio = np.sin(np.linspace(0, 12 * np.pi, 3200, dtype=np.float32)) * 0.2
+    assert rec.transcribe(valid_audio) == ""
+    assert calls and calls[0]["vad_filter"] is True and calls[0]["beam_size"] == 1
+
+
+def test_listener_evicts_oldest_segment_when_queue_full(monkeypatch):
+    import sys
+    import types
+    from zyros.voice import listener
+
+    monkeypatch.setattr(listener, "Recognizer", lambda: object())
+    lst = listener.Listener(lambda t: None, lambda v: None, lambda: False)
+    assert lst._segments.maxsize == 4
+
+    for i in range(4):
+        lst._segments.put_nowait(np.full(480, float(i + 1), dtype=np.float32))
+
+    class FakeSeg:
+        active = False
+        calls = 0
+
+        def feed(self, frame):
+            self.calls += 1
+            if self.calls == 1:
+                return np.full(480, 99.0, dtype=np.float32)
+            lst.stop()
+            return None
+
+        def reset(self):
+            pass
+
+    monkeypatch.setattr(listener, "Segmenter", FakeSeg)
+
+    class FakeStream:
+        def __init__(self, **kw):
+            self.cb = kw["callback"]
+
+        def __enter__(self):
+            self.cb(np.full((480, 1), 0.1, dtype=np.float32), 480, None, None)
+            self.cb(np.full((480, 1), 0.2, dtype=np.float32), 480, None, None)
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    fake_sd = types.SimpleNamespace(
+        query_devices=lambda *a, **kw: {"name": "Mic", "default_samplerate": 16000} if kw.get("kind") == "input" else [{"name": "Mic", "hostapi": 0, "max_input_channels": 1, "default_samplerate": 16000}],
+        query_hostapis=lambda: [{"name": "Windows DirectSound"}],
+        InputStream=FakeStream,
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", fake_sd)
+
+    lst._running.set()
+    lst._capture()
+
+    queued = []
+    while not lst._segments.empty():
+        queued.append(float(lst._segments.get_nowait()[0]))
+    assert queued == [2.0, 3.0, 4.0, 99.0]
+
+
+def test_download_local_and_asr_trigger_reload_instead_of_skipping(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from zyros import app, downloads, prefs, vault
+    from zyros.brain import local
+
+    monkeypatch.setattr(vault, "get", lambda k: "")
+
+    monkeypatch.setattr(app, "settings", replace(app.settings, data_dir=tmp_path, skills_dir=tmp_path / "skills", llama_server=tmp_path / "llama-server.exe"))
+    monkeypatch.setattr(local, "settings", replace(local.settings, data_dir=tmp_path, llama_server=tmp_path / "llama-server.exe"))
+    monkeypatch.setattr(prefs, "PATH", tmp_path / "prefs.json")
+
+    srv = tmp_path / "llama-server.exe"
+    srv.write_bytes(b"MZ")
+    old_gguf = tmp_path / "old.gguf"
+    old_gguf.write_bytes(b"GGUF")
+    new_gguf = tmp_path / "gemma-4-E4B-it-Q4_K_M.gguf"
+    new_gguf.write_bytes(b"GGUF")
+    prefs.save(local_model=str(old_gguf))
+
+    monkeypatch.setattr(downloads, "download_local_model", lambda model_id, on_progress=None, cancel_event=None: new_gguf)
+
+    z = app.Zyros(lambda ev, d: None, voice=False)
+    try:
+        swapped = []
+        monkeypatch.setattr(z, "_swap_brain", lambda choice, old_model, restore_model=False: swapped.append((choice, old_model, restore_model)) or "Beyin: Yeni")
+        res = z.download_local_model("gemma4_e4b")
+        assert res["ok"] is True and swapped == [("local", old_gguf, True)]
+
+        old_asr = tmp_path / "asr-small"
+        new_asr = tmp_path / "asr-turbo"
+        old_asr.mkdir()
+        new_asr.mkdir()
+        (old_asr / "model.bin").write_bytes(b"1")
+        (new_asr / "model.bin").write_bytes(b"2")
+        prefs.save(asr_model=str(old_asr))
+
+        reloaded = []
+        fake_rec = type("Rec", (), {"model_dir": old_asr, "label": "Whisper small", "device": "cpu"})()
+        z.listener = type("Lst", (), {
+            "recognizer": fake_rec,
+            "reload_model": lambda self, p: reloaded.append(p) or "Whisper large-v3-turbo",
+            "set_device": lambda self, d: None,
+            "stop": lambda self: None,
+        })()
+        monkeypatch.setattr(downloads, "download_asr_model", lambda model_id, on_progress=None, cancel_event=None: new_asr)
+        res_asr = z.download_asr_model("whisper_turbo")
+        assert res_asr["ok"] is True and reloaded == [new_asr]
+    finally:
+        z.shutdown()
+
+
+def test_zonos_status_and_uninstalled_cooldown(tmp_path, monkeypatch):
+    from dataclasses import replace
+    import httpx
+    import time
+    from zyros.voice import speech
+
+    monkeypatch.setattr(
+        speech,
+        "settings",
+        replace(
+            speech.settings,
+            zonos_server=tmp_path / "missing-srv.exe",
+            zonos_cli=tmp_path / "missing-cli.exe",
+            zonos_model=tmp_path / "missing.gguf",
+        ),
+    )
+    monkeypatch.setattr(speech, "zonos_server_alive", lambda: False)
+    st = speech.zonos_status()
+    assert st["ready"] is False and "setup_zonos3.ps1" in st["detail"]
+
+    spk = object.__new__(speech.Speaker)
+    spk.engine = "zonos3"
+    spk._zonos_warned = False
+    spk._zonos_retry_after = 0.0
+    spk._synthesize_piper = lambda text: (np.array([1], dtype="<i2"), 16000)
+
+    monkeypatch.setattr(speech.httpx, "post", lambda url, json, timeout: (_ for _ in ()).throw(httpx.ConnectError("down", request=httpx.Request("POST", url))))
+    before = time.monotonic()
+    spk.synthesize("test")
+    assert spk._zonos_retry_after - before >= speech.ZONOS_UNINSTALLED_COOLDOWN - 5.0

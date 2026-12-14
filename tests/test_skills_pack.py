@@ -399,3 +399,36 @@ def test_new_6_builtin_skills_offline(tmp_path, monkeypatch):
     monkeypatch.setattr(net.httpx, "get", lambda *a, **kw: httpx.Response(200, request=httpx.Request("GET", a[0]), text="198.51.100.2"))
     assert "198.51.100.2" in net.run("summary") and "12 ms" in net.run("summary")
     assert "açık" in net.run("port", host="1.1.1.1", port=443)
+
+
+def test_spotify_play_matches_process_name_when_song_playing(monkeypatch):
+    import types
+    spot = _load_module("spotify_play")
+
+    fake_win = types.SimpleNamespace(
+        title="Linkin Park - Numb",
+        width=1200,
+        height=800,
+        left=100,
+        top=100,
+        _hWnd=4242,
+        isMinimized=False,
+        activate=lambda: None,
+    )
+    tiny_win = types.SimpleNamespace(title="Spotify", width=40, height=40, left=0, top=0, _hWnd=111)
+    monkeypatch.setattr(spot.pygetwindow, "getAllWindows", lambda: [tiny_win, fake_win])
+    monkeypatch.setattr(spot, "_pid_of", lambda hwnd: 9001 if hwnd == 4242 else 0)
+    monkeypatch.setattr(spot.psutil, "Process", lambda pid: types.SimpleNamespace(name=lambda: "Spotify.exe"))
+    assert spot._find_spotify() is fake_win
+
+    started = []
+    clicked = []
+    monkeypatch.setattr(spot.os, "startfile", lambda uri: started.append(uri))
+    monkeypatch.setattr(spot.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(spot, "_find_play_button_uia", lambda hwnd, rect, query="": (650, 350))
+    monkeypatch.setattr(spot.pyautogui, "click", lambda x, y: clicked.append((x, y)))
+
+    out = spot.run("Linkin Park Numb")
+    assert "oynatma başlatıldı" in out
+    assert started == ["spotify:search:Linkin%20Park%20Numb"]
+    assert clicked == [(650, 350)]

@@ -2,12 +2,23 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import os
 import time
 from urllib.parse import quote
 
+import psutil
 import pyautogui
 import pygetwindow
+
+
+def _pid_of(hwnd: int) -> int:
+    try:
+        pid = wintypes.DWORD()
+        ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(pid.value)
+    except Exception:
+        return 0
 
 
 def _activate_window(win) -> None:
@@ -29,16 +40,39 @@ def _activate_window(win) -> None:
 
 
 def _find_spotify():
+    title_match = None
     for w in pygetwindow.getAllWindows():
         title = (w.title or "").strip()
-        if "spotify" in title.lower():
-            return w
-    return None
+        if not title:
+            continue
+        width = getattr(w, "width", 0) or 0
+        height = getattr(w, "height", 0) or 0
+        if width < 200 or height < 200:
+            continue
+        hwnd = getattr(w, "_hWnd", 0)
+        if hwnd:
+            pid = _pid_of(hwnd)
+            if pid:
+                try:
+                    if psutil.Process(pid).name().lower() == "spotify.exe":
+                        return w
+                except Exception:
+                    pass
+        if title_match is None and "spotify" in title.lower():
+            title_match = w
+    return title_match
 
 
-def _find_play_button_uia(hwnd: int, win_bottom: int) -> tuple[int, int] | None:
+def _find_play_button_uia(hwnd: int, rect: tuple[int, int, int, int], query: str = "") -> tuple[int, int] | None:
     import comtypes
     import comtypes.client
+
+    win_left, win_top, win_width, win_height = rect
+    win_bottom = win_top + win_height
+    min_x = win_left + int(win_width * 0.18)
+    min_y = win_top + 90
+    max_y = win_bottom - 125
+    q_words = [w for w in query.lower().split() if len(w) > 2]
 
     comtypes.CoInitialize()
     try:
@@ -47,9 +81,8 @@ def _find_play_button_uia(hwnd: int, win_bottom: int) -> tuple[int, int] | None:
         root = uia.ElementFromHandle(hwnd)
         cond = uia.CreatePropertyCondition(30003, 50000)  # ControlType == Button
         found = root.FindAll(4, cond)  # TreeScope_Descendants
-        candidates: list[tuple[int, int, int, str]] = []
-        max_y = win_bottom - 125  # Alt oynatıcı çubuğunu atla
-        for i in range(min(found.Length, 150)):
+        candidates: list[tuple[int, int, int]] = []
+        for i in range(min(found.Length, 180)):
             el = found.GetElement(i)
             name = (el.CurrentName or "").strip()
             low = name.lower()
@@ -58,15 +91,17 @@ def _find_play_button_uia(hwnd: int, win_bottom: int) -> tuple[int, int] | None:
             if any(k in low for k in ("pause", "duraklat", "önceki", "sonraki", "previous", "next")):
                 continue
             r = el.CurrentBoundingRectangle
-            if r.right <= r.left or r.bottom <= r.top or r.bottom > max_y:
+            if r.right <= r.left or r.bottom <= r.top:
+                continue
+            if r.left < min_x or r.top < min_y or r.bottom > max_y:
                 continue
             cx, cy = (r.left + r.right) // 2, (r.top + r.bottom) // 2
-            # En iyi sonuç kartındaki veya ilk şarkı satırındaki oynat düğmesini üstten seç
-            candidates.append((cy, cx, r.right - r.left, name))
+            q_hit = 0 if any(w in low for w in q_words) else 1
+            candidates.append((q_hit, cy, cx))
         if not candidates:
             return None
         candidates.sort()
-        cy, cx, _, _ = candidates[0]
+        _, cy, cx = candidates[0]
         return cx, cy
     except Exception:
         return None
@@ -79,9 +114,12 @@ def run(query: str) -> str:
     if not q:
         return "HATA: Şarkı veya sanatçı adı boş olamaz."
 
-    os.startfile(f"spotify:search:{quote(q)}")
+    uri = f"spotify:search:{quote(q)}"
+    already_running = _find_spotify() is not None
+    os.startfile(uri)
+
     win = None
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + (5.0 if already_running else 10.0)
     while time.monotonic() < deadline:
         win = _find_spotify()
         if win:
@@ -92,20 +130,31 @@ def run(query: str) -> str:
         return f"Spotify'da '{q}' araması açıldı ama Spotify penceresi bulunamadı."
 
     _activate_window(win)
-    time.sleep(2.0)
+    if not already_running:
+        time.sleep(1.5)
+        os.startfile(uri)
+    time.sleep(1.0)
 
     hwnd = getattr(win, "_hWnd", 0)
-    win_bottom = getattr(win, "top", 0) + getattr(win, "height", 800)
-    pt = _find_play_button_uia(hwnd, win_bottom) if hwnd else None
-    if pt:
-        pyautogui.click(pt[0], pt[1])
-        return f"Spotify'da '{q}' arandı ve oynatma başlatıldı."
-
-    # UIA düğmesi bulunamazsa "En iyi sonuç" kartının ortasına tıkla / ilk parçaya çift tıkla
     left = getattr(win, "left", 0)
     top = getattr(win, "top", 0)
     width = getattr(win, "width", 1200)
     height = getattr(win, "height", 800)
+    rect = (left, top, width, height)
+
+    pt = None
+    if hwnd:
+        for attempt in range(4):
+            pt = _find_play_button_uia(hwnd, rect, q)
+            if pt:
+                break
+            if attempt < 3:
+                time.sleep(0.6)
+
+    if pt:
+        pyautogui.click(pt[0], pt[1])
+        return f"Spotify'da '{q}' arandı ve oynatma başlatıldı."
+
     tx = left + int(width * 0.62)
     ty = top + int(height * 0.34)
     pyautogui.doubleClick(tx, ty)

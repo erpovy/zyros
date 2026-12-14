@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import difflib
 import re
+import unicodedata
 
 _TR_MAP = str.maketrans("çğıöşüâîû", "cgiosuaiu")
 _WAKE_PREFIXES = {
@@ -14,6 +15,7 @@ NO = {"hayir", "hayır", "iptal", "vazgec", "vazgeç", "dur", "yapma", "istemiyo
 
 
 def normalize(text: str) -> str:
+    text = unicodedata.normalize("NFC", text)
     text = text.replace("İ", "i").replace("I", "ı").lower().translate(_TR_MAP)
     return re.sub(r"[^a-z0-9 ]+", " ", text).strip()
 

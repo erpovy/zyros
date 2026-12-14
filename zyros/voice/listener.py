@@ -189,7 +189,9 @@ class Segmenter:
             self.frames, self.active, self.loud, self.quiet = [], False, 0, 0
             self.pre.clear()
             if len(frames) - quiet >= MIN_SPEECH_FRAMES:
-                return np.concatenate(frames)
+                seg = np.concatenate(frames)
+                if float(np.max(np.abs(seg))) >= 0.015:
+                    return seg
         return None
 
     def reset(self) -> None:
@@ -209,7 +211,7 @@ class Listener:
         self._device_name = current_mic_device()
         self._reopen = threading.Event()
         self._audio: queue.Queue[np.ndarray] = queue.Queue(maxsize=400)
-        self._segments: queue.Queue[np.ndarray] = queue.Queue(maxsize=8)
+        self._segments: queue.Queue[np.ndarray] = queue.Queue(maxsize=4)
         self._running = threading.Event()
 
     def set_device(self, device_name: str) -> None:
@@ -323,10 +325,19 @@ class Listener:
                         elif segment is not None:
                             try:
                                 self._segments.put_nowait(segment)
-                                self._emit({"phase": "transcribing"})
                             except queue.Full:
-                                self._emit({"phase": "idle"})
-                                log.warning("Konuşma kuyruğu dolu, parça atlandı.")
+                                try:
+                                    self._segments.get_nowait()
+                                except queue.Empty:
+                                    pass
+                                try:
+                                    self._segments.put_nowait(segment)
+                                    log.info("Eski ses parçası atlandı, en güncel konuşma sıraya alındı.")
+                                except queue.Full:
+                                    self._emit({"phase": "idle"})
+                                    log.warning("Konuşma kuyruğu dolu, parça atlandı.")
+                                    continue
+                            self._emit({"phase": "transcribing"})
                         elif was_active and not segmenter.active:
                             self._emit({"phase": "idle"})
             except Exception:

@@ -28,6 +28,7 @@ RATE = 16000
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TTS_ENGINES = ("piper", "zonos3")
 ZONOS_RETRY_COOLDOWN = 30.0
+ZONOS_UNINSTALLED_COOLDOWN = 300.0
 PIPER_VOICE_CATALOG: dict[str, dict[str, str]] = {
     "fahrettin": {
         "id": "fahrettin",
@@ -223,6 +224,26 @@ def zonos_available() -> bool:
     )
 
 
+def zonos_status() -> dict[str, Any]:
+    """ZONOS3-Mini kurulum ve erişilebilirlik durumunu özetler."""
+    alive = zonos_server_alive()
+    binary = settings.zonos_server.is_file() or settings.zonos_cli.is_file()
+    model = settings.zonos_model.is_file()
+    ready = alive or (binary and model)
+    detail = (
+        "ZONOS3-Mini hazır."
+        if ready
+        else "ZONOS3-Mini kurulu değil (kurulum: scripts/setup_zonos3.ps1 -InstallTools); otomatik Piper kullanılıyor."
+    )
+    return {
+        "ready": ready,
+        "server_alive": alive,
+        "binary_installed": binary,
+        "model_installed": model,
+        "detail": detail,
+    }
+
+
 def start_zonos_server(timeout: float = 20.0) -> subprocess.Popen | None:
     """Kuruluysa yerel ZONOS3-Mini HTTP sunucusunu arka planda başlatır."""
     if not (settings.zonos_server.is_file() and settings.zonos_model.is_file()):
@@ -284,6 +305,19 @@ _HALLUCINATION_EXACT = {
     "abone olmayi unutmayin", "abone olmayi ve begenmeyi unutmayin",
     "bir sonraki videoda gorusmek uzere", "devam edecek", "muzik",
 }
+_HALLUCINATION_SUBSTRINGS = (
+    "izlediginiz icin",
+    "abone olmayi",
+    "kanala abone",
+    "begenmeyi unutmayin",
+    "bildirimleri acmayi",
+    "bir sonraki videoda",
+    "videoyu begendiyseniz",
+    "yorum yapmayi unutmayin",
+    "altyazi m k",
+    "turkce altyazi",
+    "altyazi cevirisi",
+)
 _ASR_ORDER = ("large-v3-turbo", "large", "medium", "small", "base", "tiny")
 
 
@@ -375,12 +409,15 @@ def choose_asr_device() -> tuple[str, str]:
 
 
 def prepare_audio(samples: np.ndarray) -> np.ndarray:
-    """DC kaymasını temizler, ses düzeyini dengeler ve son hece için kısa sessizlik ekler."""
+    """DC kaymasını temizler, sessiz uğultuyu eler, ses düzeyini dengeler ve son hece için sessizlik ekler."""
     x = np.asarray(samples, dtype=np.float32).reshape(-1)
     if x.size == 0:
         return x
     x = x - float(np.mean(x))
     peak = float(np.max(np.abs(x)))
+    rms = float(np.sqrt(np.mean(x * x)))
+    if peak < 0.012 or rms < 0.004:
+        return np.zeros(0, dtype=np.float32)
     if peak > 1e-4:
         if peak < 0.85:
             x = np.clip(x * min(8.0, 0.85 / peak), -1.0, 1.0)
@@ -388,6 +425,16 @@ def prepare_audio(samples: np.ndarray) -> np.ndarray:
             x = np.clip(x * (0.85 / peak), -1.0, 1.0)
     pad = np.zeros(int(RATE * 0.15), dtype=np.float32)
     return np.concatenate([x, pad])
+
+
+def _is_hallucination_text(text: str) -> bool:
+    from zyros.voice.wake import normalize
+    norm = normalize(text)
+    if not norm:
+        return True
+    if norm in _HALLUCINATION_EXACT:
+        return True
+    return any(p in norm for p in _HALLUCINATION_SUBSTRINGS)
 
 
 def _is_hallucination(seg: Any, text: str) -> bool:
@@ -404,7 +451,7 @@ def _is_hallucination(seg: Any, text: str) -> bool:
         return True
     if comp > 2.4:
         return True
-    if norm in _HALLUCINATION_EXACT:
+    if _is_hallucination_text(text):
         return True
     if norm in ("tesekkur ederim", "tesekkurler") and no_speech > 0.35:
         return True
@@ -450,19 +497,34 @@ class Recognizer:
         audio = prepare_audio(samples)
         if audio.size == 0:
             return ""
+        if self.device == "cpu":
+            lbl = self.label.lower()
+            beam = 1 if ("large" in lbl or "turbo" in lbl) else 2
+        else:
+            beam = 5
         with self._lock:
             segments, _ = self.model.transcribe(
-                audio, language="tr", beam_size=5, vad_filter=False,
+                audio, language="tr", beam_size=beam,
+                vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 400, "speech_pad_ms": 250, "threshold": 0.45},
                 condition_on_previous_text=False, temperature=0.0,
                 no_speech_threshold=0.6, log_prob_threshold=-1.0,
                 compression_ratio_threshold=2.4, initial_prompt=TURKISH_ASR_PROMPT,
             )
+            raw_parts: list[str] = []
             parts: list[str] = []
             for seg in segments:
                 txt = seg.text.strip()
-                if txt and not _is_hallucination(seg, txt):
+                if not txt:
+                    continue
+                raw_parts.append(txt)
+                if not _is_hallucination(seg, txt):
                     parts.append(txt)
-        return " ".join(parts).strip()
+        raw_full = " ".join(raw_parts).strip()
+        full = " ".join(parts).strip()
+        if not full or _is_hallucination_text(raw_full) or _is_hallucination_text(full):
+            return ""
+        return full
 
 
 def sentences(text: str) -> list[str]:
@@ -646,7 +708,9 @@ class Speaker:
             return
         self._zonos_proc = start_zonos_server()
         if self._zonos_proc is None and not zonos_server_alive():
-            self._zonos_retry_after = time.monotonic() + ZONOS_RETRY_COOLDOWN
+            has_local = settings.zonos_server.is_file() or settings.zonos_cli.is_file()
+            cooldown = ZONOS_RETRY_COOLDOWN if has_local else ZONOS_UNINSTALLED_COOLDOWN
+            self._zonos_retry_after = time.monotonic() + cooldown
 
     @property
     def label(self) -> str:
@@ -694,7 +758,7 @@ class Speaker:
         if ref and Path(ref).is_file():
             payload["speaker_audio_base64"] = base64.b64encode(Path(ref).read_bytes()).decode("ascii")
         url = f"{settings.zonos_url.rstrip('/')}/v2/generate"
-        resp = httpx.post(url, json=payload, timeout=90)
+        resp = httpx.post(url, json=payload, timeout=httpx.Timeout(connect=1.0, read=90.0, write=15.0, pool=5.0))
         resp.raise_for_status()
         return _wav_bytes_to_pcm(resp.content)
 
@@ -728,7 +792,9 @@ class Speaker:
                             return self._synthesize_zonos_cli(text)
                         except Exception as cli_exc:
                             exc = cli_exc
-                    self._zonos_retry_after = time.monotonic() + ZONOS_RETRY_COOLDOWN
+                    has_local = settings.zonos_server.is_file() or settings.zonos_cli.is_file()
+                    cooldown = ZONOS_RETRY_COOLDOWN if has_local else ZONOS_UNINSTALLED_COOLDOWN
+                    self._zonos_retry_after = time.monotonic() + cooldown
                     if not getattr(self, "_zonos_warned", False):
                         self._zonos_warned = True
                         log.warning("ZONOS3-Mini erişilemedi (%s); Piper sesine geçiliyor.", exc)

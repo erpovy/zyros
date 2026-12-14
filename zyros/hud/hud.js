@@ -1394,9 +1394,9 @@
     const info = tts || lastTtsInfo || {};
     const eng = $("tts-engine").value;
     if (eng === "zonos3") {
-      $("tts-hint").textContent = info.zonos_ready
+      $("tts-hint").textContent = info.zonos_status?.detail || (info.zonos_ready
         ? "ZONOS3-Mini hazır. Erişilemezse otomatik Piper yedeklemesi devreye girer."
-        : "ZONOS3-Mini henüz kurulmamış görünüyor (scripts/setup_zonos3.ps1). Sunucu kapalıyken otomatik Piper kullanılır.";
+        : "ZONOS3-Mini henüz kurulmamış görünüyor (scripts/setup_zonos3.ps1). Sunucu kapalıyken otomatik Piper kullanılır.");
     } else {
       $("tts-hint").textContent = "Piper yerel CPU'da anlık çalışır (~100 ms gecikme).";
     }

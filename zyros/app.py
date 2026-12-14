@@ -849,13 +849,20 @@ class Zyros:
             close()
 
     def tts_info(self) -> dict[str, Any]:
-        from zyros.voice.speech import current_piper_voice, current_tts_engine, find_piper_voices, zonos_available
+        from zyros.voice.speech import (
+            current_piper_voice,
+            current_tts_engine,
+            find_piper_voices,
+            zonos_available,
+            zonos_status,
+        )
         spk = getattr(self, "speaker", None)
         return {
             "engine": current_tts_engine(),
             "voice": str(current_piper_voice()),
             "voices": find_piper_voices(),
             "zonos_ready": zonos_available(),
+            "zonos_status": zonos_status(),
             "label": spk.label if spk else "Kapalı",
         }
 
@@ -941,7 +948,9 @@ class Zyros:
             return "Ses tanıma modeli bulunamadı (model.bin eksik)."
         old_model = current_asr_model()
         old_mic = current_mic_device()
-        model_changed = bool(mp and mp.resolve() != old_model.resolve())
+        lst = getattr(self, "listener", None)
+        live_changed = bool(lst and mp and mp.resolve() != lst.recognizer.model_dir.resolve())
+        model_changed = bool(mp and (mp.resolve() != old_model.resolve() or live_changed))
         mic_norm = mic_device.strip()
         mic_changed = mic_norm != old_mic
         if not model_changed and not mic_changed:
@@ -953,7 +962,6 @@ class Zyros:
             save_kw["mic_device"] = mic_norm
         prefs.save(**save_kw)
         notes: list[str] = []
-        lst = getattr(self, "listener", None)
         if model_changed and mp and lst:
             label = lst.reload_model(mp)
             self.ui("asr_label", {"label": label})
@@ -1029,7 +1037,7 @@ class Zyros:
                 lock.release()
 
     def download_llama_server(self) -> dict[str, Any]:
-        from zyros.brain.local import current_model
+        from zyros.brain.local import _stop_zyros_server, current_model
         from zyros.downloads import download_llama_server as _dl_llama
 
         def work(report, cancel_ev):
@@ -1038,8 +1046,11 @@ class Zyros:
                 and self.brain is not None
                 and not isinstance(self.brain, UnconfiguredBrain)
             )
-            if was_local and not self.busy.locked():
-                self._close(self.brain)
+            if not self.busy.locked():
+                if was_local:
+                    self._close(self.brain)
+                port = settings.llama_url.rsplit(":", 1)[-1].strip("/")
+                _stop_zyros_server(port)
             exe_path = _dl_llama(on_progress=report, cancel_event=cancel_ev)
             note = f"llama-server kuruldu ({exe_path.parent.name})."
             mdl = current_model()
@@ -1056,13 +1067,14 @@ class Zyros:
 
         def work(report, cancel_ev):
             gguf_path = _dl_model(model_id, on_progress=report, cancel_event=cancel_ev)
-            prefs.save(local_model=str(gguf_path))
             srv = current_llama_server()
             if srv.is_file() and not self.busy.locked():
                 note = self.set_brain("local", local_model=str(gguf_path))
             elif srv.is_file():
+                prefs.save(local_model=str(gguf_path))
                 note = f"{gguf_path.name} indirildi ve seçildi."
             else:
+                prefs.save(local_model=str(gguf_path))
                 note = f"{gguf_path.name} indirildi. Çalıştırmak için 'llama-server Otomatik Kur' düğmesine bas."
             self.ui("asset_download", {"scope": "local", "id": model_id, "state": "done", "percent": 100, "text": note})
             return {"ok": True, "message": note, "path": str(gguf_path), "info": self.brain_info()}
@@ -1075,11 +1087,11 @@ class Zyros:
 
         def work(report, cancel_ev):
             model_dir = _dl_asr(model_id, on_progress=report, cancel_event=cancel_ev)
-            prefs.save(asr_model=str(model_dir))
             lst = getattr(self, "listener", None)
             if lst is not None:
                 note = self.set_asr(model_dir=str(model_dir)) or f"ASR hazır: {lst.recognizer.label}"
             elif getattr(self, "voice_enabled", True):
+                prefs.save(asr_model=str(model_dir))
                 try:
                     lst = Listener(
                         self.on_heard,
@@ -1094,6 +1106,7 @@ class Zyros:
                 except Exception as exc:
                     note = f"ASR indirildi ({model_dir.name}), başlatılamadı: {exc}"
             else:
+                prefs.save(asr_model=str(model_dir))
                 note = f"ASR indirildi: {model_dir.name}"
             self.ui("asset_download", {"scope": "asr", "id": model_id, "state": "done", "percent": 100, "text": note})
             return {"ok": True, "message": note, "path": str(model_dir), "info": self.brain_info()}
