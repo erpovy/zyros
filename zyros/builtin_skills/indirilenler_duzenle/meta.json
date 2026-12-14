@@ -1,24 +1,38 @@
 {
-  "description": "İndirilenler (veya verilen) klasördeki dosyaları uzantılarına göre PDF, Belgeler, Gorseller, Kod, EKitap, Arsivler, Kurulumlar alt klasörlerine düzenler; gerekirse son işlemi geri alır.",
+  "description": "Klasörü türe veya tarihe göre düzenler, önizleme/analiz raporu verir ve son düzenlemeleri geri alır.",
   "parameters": {
     "type": "object",
     "properties": {
       "folder": {
         "type": "string",
-        "description": "Düzenlenecek klasör yolu (boş bırakılırsa İndirilenler)"
+        "description": "Klasör yolu (boşsa İndirilenler)"
+      },
+      "action": {
+        "type": "string",
+        "enum": ["organize", "report", "undo"],
+        "description": "organize: düzenle, report: taşımadan analiz et, undo: geri al"
+      },
+      "group_by": {
+        "type": "string",
+        "enum": ["type", "date", "type_date"],
+        "description": "Gruplama biçimi: type, date (YYYY-MM) veya type_date"
+      },
+      "min_age_days": {
+        "type": "number",
+        "description": "En az kaç günlük dosyaların taşınacağı (varsayılan 0)"
       },
       "dry_run": {
         "type": "boolean",
-        "description": "true verilirse dosya taşımadan yalnızca önizleme özeti döndürür"
+        "description": "true ise taşımadan önizleme döndürür"
       },
       "undo": {
         "type": "boolean",
-        "description": "true verilirse son düzenleme işlemini geri alır"
+        "description": "true ise son düzenlemeyi geri alır"
       }
     },
     "required": []
   },
   "risks": [],
   "mutating": true,
-  "version": 2
+  "version": 3
 }

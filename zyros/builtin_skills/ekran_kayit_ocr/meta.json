@@ -1,0 +1,53 @@
+{
+  "description": "Pencere/bölge/monitör yakalar, görselden veya panodan çevrimdışı OCR okur, işaretler ve piksel rengi alır.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["capture_window", "capture_region", "capture_monitor", "ocr_image", "ocr_clipboard", "annotate", "pixel_color"],
+        "description": "Ekran yakalama veya çevrimdışı OCR eylemi"
+      },
+      "title": {
+        "type": "string",
+        "description": "capture_window için pencere başlığı"
+      },
+      "path": {
+        "type": "string",
+        "description": "ocr_image veya annotate için kaynak görsel yolu"
+      },
+      "destination": {
+        "type": "string",
+        "description": "Çıktı dosya yolu (isteğe bağlı)"
+      },
+      "x": {
+        "type": "integer",
+        "description": "X koordinatı"
+      },
+      "y": {
+        "type": "integer",
+        "description": "Y koordinatı"
+      },
+      "width": {
+        "type": "integer",
+        "description": "Genişlik (px)"
+      },
+      "height": {
+        "type": "integer",
+        "description": "Yükseklik (px)"
+      },
+      "monitor": {
+        "type": "integer",
+        "description": "Monitör sırası (1'den başlar)"
+      },
+      "label": {
+        "type": "string",
+        "description": "annotate için kutu etiketi"
+      }
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

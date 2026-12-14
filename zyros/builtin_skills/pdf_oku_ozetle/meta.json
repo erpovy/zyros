@@ -1,28 +1,41 @@
 {
-  "description": "PDF, DOCX, XLSX, PPTX veya metin dosyalarının içeriğini temiz metin olarak okur ve özetlemeye hazır hale getirir.",
+  "description": "PDF, DOCX, XLSX, PPTX, EPUB, ODT, RTF ve metin belgelerini okur, arar ve belge bilgisini çıkarır.",
   "parameters": {
     "type": "object",
     "properties": {
       "path": {
         "type": "string",
-        "description": "Okunacak PDF, DOCX, XLSX, PPTX veya metin dosyasının yolu"
+        "description": "Okunacak belge yolu"
+      },
+      "action": {
+        "type": "string",
+        "enum": ["read", "info", "search"],
+        "description": "read: metin çıkar, info: meta/istatistik, search: içinde ara"
+      },
+      "query": {
+        "type": "string",
+        "description": "action='search' için aranacak metin"
+      },
+      "sheet": {
+        "type": "string",
+        "description": "XLSX için sayfa adı veya sırası"
       },
       "max_chars": {
         "type": "integer",
-        "description": "Döndürülecek azami karakter sayısı (varsayılan 8000)"
+        "description": "Azami karakter sayısı (varsayılan 8000)"
       },
       "page_start": {
         "type": "integer",
-        "description": "PDF için başlangıç sayfa numarası (1'den başlar, isteğe bağlı)"
+        "description": "PDF başlangıç sayfası (1'den başlar)"
       },
       "page_end": {
         "type": "integer",
-        "description": "PDF için bitiş sayfa numarası (dahil, isteğe bağlı)"
+        "description": "PDF bitiş sayfası"
       }
     },
     "required": ["path"]
   },
   "risks": [],
   "mutating": false,
-  "version": 2
+  "version": 3
 }

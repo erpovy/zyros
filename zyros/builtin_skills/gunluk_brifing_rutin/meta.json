@@ -1,0 +1,53 @@
+{
+  "description": "Günlük brifing (not/takvim/hatırlatıcı/sistem/hava/kur) ve tek komutlu çalışma/odak/gece rutinleri çalıştırır.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["briefing", "mode", "save_routine", "run_routine", "list_routines", "delete_routine"],
+        "description": "Brifing alma veya masaüstü rutini yönetme"
+      },
+      "mode_name": {
+        "type": "string",
+        "description": "calisma, odak, gece, sunum, oyun"
+      },
+      "city": {
+        "type": "string",
+        "description": "briefing içinde hava durumu eklenecek şehir"
+      },
+      "include_fx": {
+        "type": "boolean",
+        "description": "true ise briefing'e USD/EUR kuru ekler"
+      },
+      "name": {
+        "type": "string",
+        "description": "Özel rutin adı"
+      },
+      "theme": {
+        "type": "string",
+        "description": "dark veya light"
+      },
+      "brightness": {
+        "type": "integer",
+        "description": "Rutin ekran parlaklığı (0-100)"
+      },
+      "volume": {
+        "type": "integer",
+        "description": "Rutin ses düzeyi (0-100)"
+      },
+      "apps": {
+        "type": "string",
+        "description": "Rutinde açılacak virgüllü URL veya uygulama yolları"
+      },
+      "pomodoro_min": {
+        "type": "integer",
+        "description": "Rutinde başlatılacak Pomodoro dakikası"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

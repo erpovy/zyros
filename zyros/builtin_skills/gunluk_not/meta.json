@@ -1,12 +1,12 @@
 {
-  "description": "Tarih damgalı günlük not ekler, yapılacaklar listesi tutar, açık görevleri listeler, notlarda arama yapar veya satır siler.",
+  "description": "Tarih damgalı günlük not, etiketli görev, özet, devir, arama ve Markdown dışa aktarım yönetir.",
   "parameters": {
     "type": "object",
     "properties": {
       "action": {
         "type": "string",
-        "enum": ["add", "read", "todo", "done", "pending", "search", "delete", "list_days"],
-        "description": "Yapılacak işlem"
+        "enum": ["add", "read", "todo", "done", "undone", "pending", "search", "delete", "list_days", "carry_over", "summary", "tags", "export"],
+        "description": "Yapılacak not/görev işlemi"
       },
       "text": {
         "type": "string",
@@ -14,12 +14,24 @@
       },
       "date": {
         "type": "string",
-        "description": "YYYY-MM-DD biçiminde tarih (boş bırakılırsa bugün)"
+        "description": "YYYY-MM-DD veya 'bugün', 'dün', 'yarın', '-1'"
+      },
+      "priority": {
+        "type": "string",
+        "description": "yuksek, orta veya dusuk"
+      },
+      "tag": {
+        "type": "string",
+        "description": "Etiket adı (ör. 'iş', '#proje')"
+      },
+      "days": {
+        "type": "integer",
+        "description": "summary/export için geriye dönük gün sayısı (varsayılan 7)"
       }
     },
     "required": ["action"]
   },
   "risks": [],
   "mutating": true,
-  "version": 2
+  "version": 3
 }

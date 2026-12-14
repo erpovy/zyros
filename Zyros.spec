@@ -32,6 +32,12 @@ hiddenimports = [
     "PIL",
     "PIL.Image",
     "PIL.ImageDraw",
+    "PIL.ImageOps",
+    "PIL.ImageFilter",
+    "PIL.ImageEnhance",
+    "PIL.ImageFont",
+    "PIL.ImageGrab",
+    "pypdf",
     "anthropic",
     "httpx",
 ]

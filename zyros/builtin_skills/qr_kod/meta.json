@@ -1,0 +1,57 @@
+{
+  "description": "Metin, URL, Wi-Fi ağı veya kişi kartı (vCard) için PNG ve ASCII QR kod üretir.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["create", "wifi", "vcard", "ascii"],
+        "description": "create: PNG üret, wifi: Wi-Fi QR, vcard: kişi kartı QR, ascii: terminal önizleme"
+      },
+      "data": {
+        "type": "string",
+        "description": "QR kod içine yazılacak metin veya URL"
+      },
+      "ssid": {
+        "type": "string",
+        "description": "wifi için ağ adı"
+      },
+      "password": {
+        "type": "string",
+        "description": "wifi için ağ parolası"
+      },
+      "security": {
+        "type": "string",
+        "description": "WPA, WEP veya nopass"
+      },
+      "name": {
+        "type": "string",
+        "description": "vcard için kişi adı"
+      },
+      "phone": {
+        "type": "string",
+        "description": "vcard için telefon numarası"
+      },
+      "email": {
+        "type": "string",
+        "description": "vcard için e-posta adresi"
+      },
+      "destination": {
+        "type": "string",
+        "description": "Kaydedilecek PNG dosya yolu (isteğe bağlı)"
+      },
+      "open_file": {
+        "type": "boolean",
+        "description": "true ise oluşturulan QR görselini açar"
+      },
+      "box_size": {
+        "type": "integer",
+        "description": "QR modül piksel boyutu (4-20, varsayılan 10)"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

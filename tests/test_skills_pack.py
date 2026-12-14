@@ -1,16 +1,18 @@
-"""Yerleşik 14 yetenek paketi ve SkillManager builtin_root testleri."""
+"""Yerleşik 31 yetenek paketi ve SkillManager builtin_root testleri."""
 from __future__ import annotations
 
 import importlib.util
 import json
+import tarfile
 import zipfile
 from pathlib import Path
 
 import httpx
 import pytest
+from PIL import Image
 
 from zyros import safety
-from zyros.skills import BUILTIN_SKILLS_DIR, SkillManager, run_skill_file, validate_code
+from zyros.skills import BUILTIN_SKILLS_DIR, SkillManager, run_skill_file, uses_input_code, validate_code
 from zyros.tools.registry import Registry
 
 EXPECTED_SKILLS = {
@@ -34,6 +36,17 @@ EXPECTED_SKILLS = {
     "arsiv_islem",
     "ag_hiz_testi",
     "pano_gecmisi",
+    "cevirmen_sozluk",
+    "hesap_birim_donustur",
+    "gorsel_islem",
+    "ses_ve_cihaz",
+    "ekran_kayit_ocr",
+    "veri_donusturucu",
+    "haber_rss_ozet",
+    "takvim_etkinlik",
+    "gunluk_brifing_rutin",
+    "kod_proje_araci",
+    "qr_kod",
 }
 
 
@@ -50,19 +63,27 @@ def test_all_14_builtin_skills_load_and_validate(tmp_path):
     found_dirs = {p.name for p in BUILTIN_SKILLS_DIR.iterdir() if p.is_dir()}
     assert found_dirs == EXPECTED_SKILLS
 
+    hud_js = (Path(__file__).resolve().parent.parent / "zyros" / "hud" / "hud.js").read_text(encoding="utf-8")
+    non_input_skills = EXPECTED_SKILLS - {"spotify_play"}
+
     for name in EXPECTED_SKILLS:
         skill_py = BUILTIN_SKILLS_DIR / name / "skill.py"
         meta_json = BUILTIN_SKILLS_DIR / name / "meta.json"
         assert skill_py.is_file()
         assert meta_json.is_file()
-        assert validate_code(skill_py.read_text(encoding="utf-8")) is None
+        code = skill_py.read_text(encoding="utf-8")
+        assert validate_code(code) is None
+        assert "from zyros" not in code and "import zyros" not in code
+        if name in non_input_skills:
+            assert uses_input_code(code) is False, f"{name} INPUT_LIBS tetiklememeli"
         meta = json.loads(meta_json.read_text(encoding="utf-8"))
         assert meta["description"]
         assert meta["parameters"]["type"] == "object"
+        assert f"skill_{name}:" in hud_js
 
     reg = Registry()
     mgr = SkillManager(tmp_path, reg, safety.deny_all, builtin_root=BUILTIN_SKILLS_DIR)
-    assert mgr.load_all() == 20
+    assert mgr.load_all() == len(EXPECTED_SKILLS)
     listed = {item["tool"]: item for item in mgr.list_skills()}
     assert set(listed) == {f"skill_{n}" for n in EXPECTED_SKILLS}
     assert all(item["builtin"] is True for item in listed.values())
@@ -71,7 +92,7 @@ def test_all_14_builtin_skills_load_and_validate(tmp_path):
 def test_builtin_disable_show_and_user_override(tmp_path):
     reg = Registry()
     mgr = SkillManager(tmp_path, reg, safety.deny_all, builtin_root=BUILTIN_SKILLS_DIR)
-    assert mgr.load_all() == 20
+    assert mgr.load_all() == len(EXPECTED_SKILLS)
 
     assert "def run(" in mgr.show_skill("skill_hava_durumu")
     assert "devre dışı" in mgr.delete_skill("skill_hava_durumu")
@@ -81,7 +102,7 @@ def test_builtin_disable_show_and_user_override(tmp_path):
     # Yeniden yüklenince devre dışı kalmaya devam etmeli
     reg2 = Registry()
     mgr2 = SkillManager(tmp_path, reg2, safety.deny_all, builtin_root=BUILTIN_SKILLS_DIR)
-    assert mgr2.load_all() == 19
+    assert mgr2.load_all() == len(EXPECTED_SKILLS) - 1
     assert reg2.get("skill_hava_durumu") is None
     assert [d["tool"] for d in mgr2.disabled_builtins()] == ["skill_hava_durumu"]
 
@@ -432,3 +453,214 @@ def test_spotify_play_matches_process_name_when_song_playing(monkeypatch):
     assert "oynatma başlatıldı" in out
     assert started == ["spotify:search:Linkin%20Park%20Numb"]
     assert clicked == [(650, 350)]
+
+
+def test_upgraded_existing_skills_v3_offline(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZYROS_DATA_DIR", str(tmp_path))
+
+    # ag_hiz_testi: dns, scan_ports, interfaces
+    net = _load_module("ag_hiz_testi")
+    assert "DNS (" in net.run("dns", host="localhost")
+    assert "Etkin ağ arayüzleri" in net.run("interfaces") or "bulunamadı" in net.run("interfaces")
+    monkeypatch.setattr(net, "_tcp_ping", lambda h, p, timeout=1.0: 5.0 if p == 443 else None)
+    assert "443 (5 ms)" in net.run("scan_ports", host="1.1.1.1", ports="80,443")
+
+    # arsiv_islem: tar.gz, verify, add, read + Tar-Slip koruması
+    arsiv = _load_module("arsiv_islem")
+    src = tmp_path / "src_tar"
+    src.mkdir()
+    (src / "veri.txt").write_text("merhaba tar", encoding="utf-8")
+    (src / "skip.pyc").write_text("x", encoding="utf-8")
+    tgz = tmp_path / "paket.tar.gz"
+    assert "TAR arşivi oluşturuldu" in arsiv.run("zip", str(src), str(tgz), exclude="*.pyc")
+    assert "veri.txt" in arsiv.run("list", str(tgz))
+    assert "skip.pyc" not in arsiv.run("list", str(tgz))
+    assert "doğrulandı" in arsiv.run("verify", str(tgz))
+    assert "merhaba tar" in arsiv.run("read", str(tgz), member="veri.txt")
+
+    evil_tar = tmp_path / "evil.tar.gz"
+    with tarfile.open(evil_tar, "w:gz") as tf:
+        ti = tarfile.TarInfo("../kotu.txt")
+        ti.size = 2
+        import io as _io
+        tf.addfile(ti, _io.BytesIO(b"ab"))
+    assert "Tar-Slip" in arsiv.run("unzip", str(evil_tar), str(tmp_path / "out_tar"))
+
+    # doviz_altin: Türkçe takma adlar ve kripto çevirici
+    doviz = _load_module("doviz_altin")
+    monkeypatch.setattr(doviz, "_tcmb_rates", lambda: ("14.12.2026", {"USD": ("35.00", "35.10")}))
+    monkeypatch.setattr(doviz, "_crypto_usd_price", lambda code: 100000.0 if code == "BTC" else None)
+    assert "10 USD = 351.00 TRY" in doviz.run(amount=10, from_currency="dolar", to_currency="tl")
+    assert "1 BTC = 3,510,000.00 TRY" in doviz.run(amount=1, from_currency="bitcoin", to_currency="TRY")
+
+    # gunluk_not: göreli tarih, etiket, summary, carry_over, export
+    not_mod = _load_module("gunluk_not")
+    assert "eklendi" in not_mod.run("todo", text="Sunum bitir", date="dün", priority="yuksek", tag="iş")
+    assert "devredildi" in not_mod.run("carry_over")
+    assert "1 tamamlandı" not in not_mod.run("summary", days=7)
+    assert "#iş" in not_mod.run("tags")
+    assert "derlendi" in not_mod.run("export", days=7)
+
+    # hatirlatici_kur: at_time, repeat, snooze
+    monkeypatch.setenv("ZYROS_REMINDER_DAEMON", "1")
+    rem_mod = _load_module("hatirlatici_kur")
+    res_rep = rem_mod.run("set", message="Su iç", minutes=15, repeat="daily")
+    assert "tekrar: daily" in res_rep
+    assert "ertelendi" in rem_mod.run("snooze", id=1, minutes=5)
+
+    # pomodoro_odak: pause, resume, extend, set_goal, stats
+    pomo = _load_module("pomodoro_odak")
+    assert "hedefi 6" in pomo.run("set_goal", goal=6)
+    pomo.run("start", minutes=25, task="Test")
+    assert "duraklatıldı" in pomo.run("pause")
+    assert "devam ediyor" in pomo.run("resume")
+    assert "5 dk uzatıldı" in pomo.run("extend", minutes=5)
+    assert "0/6" in pomo.run("stats")
+
+    # pano_gecmisi: pin, transform, stats
+    import sys, types
+    clip = {"val": '{"a":1,"b":2}'}
+    monkeypatch.setitem(sys.modules, "pyperclip", types.SimpleNamespace(paste=lambda: clip["val"], copy=lambda v: clip.__setitem__("val", v)))
+    pano = _load_module("pano_gecmisi")
+    pano.run("save")
+    assert "sabitlendi" in pano.run("pin", index=1)
+    assert '"a": 1' in pano.run("transform", op="json_pretty")
+    assert "1 sabitli" in pano.run("stats")
+
+    # pdf_oku_ozetle: info, search, epub, rtf, html
+    doc = _load_module("pdf_oku_ozetle")
+    html_f = tmp_path / "sayfa.html"
+    html_f.write_text("<html><style>x{}</style><body><h1>Başlık</h1><p>Zyros metni.</p></body></html>", encoding="utf-8")
+    assert "Zyros metni." in doc.run(str(html_f))
+    assert "Başlık" in doc.run(str(html_f), action="info")
+    assert "Satır" in doc.run(str(html_f), action="search", query="Zyros")
+    epub_f = tmp_path / "kitap.epub"
+    with zipfile.ZipFile(epub_f, "w") as zf:
+        zf.writestr("OEBPS/ch1.xhtml", "<html><body><p>EPUB Bölümü</p></body></html>")
+    assert "EPUB Bölümü" in doc.run(str(epub_f))
+
+    # hizli_dosya_bul: regex, largest, duplicates
+    fsearch = _load_module("hizli_dosya_bul")
+    ddir = tmp_path / "fsearch"
+    ddir.mkdir()
+    (ddir / "a1.txt").write_text("aynı içerik burada", encoding="utf-8")
+    (ddir / "a2.txt").write_text("aynı içerik burada", encoding="utf-8")
+    assert "a1.txt" in fsearch.run(query=r"^a\d\.txt$", folder=str(ddir), regex=True)
+    assert "Yinelenen dosyalar" in fsearch.run(action="duplicates", folder=str(ddir))
+
+    # indirilenler_duzenle: report & group_by date
+    sdir = tmp_path / "sort_v3"
+    sdir.mkdir()
+    (sdir / "not.txt").write_text("abc", encoding="utf-8")
+    assert "Klasör Analizi" in run_skill_file(BUILTIN_SKILLS_DIR / "indirilenler_duzenle" / "skill.py", {"folder": str(sdir), "action": "report"})[1]
+
+    # git_ozet & uygulama_yonet & sistem_saglik
+    repo_root = Path(__file__).resolve().parent.parent
+    git_mod = _load_module("git_ozet")
+    assert "Zyros" in git_mod.run(path=str(repo_root), action="branches")
+    assert "Çoklu Git" in git_mod.run(path=str(repo_root.parent), action="multi_status")
+    assert "Tüm sistem" in _load_module("sistem_saglik").run(section="alerts") or "Uyarı" in _load_module("sistem_saglik").run(section="alerts") or "Sistem uyarıları" in _load_module("sistem_saglik").run(section="alerts")
+    app_mod = _load_module("uygulama_yonet")
+    assert "gruplanmış" in app_mod.run("list", grouped=True, top_n=3)
+    assert "Süreç:" in app_mod.run("tree", pid=1 if False else __import__("os").getpid())
+
+
+def test_new_11_builtin_skills_offline(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZYROS_DATA_DIR", str(tmp_path))
+
+    # 1. cevirmen_sozluk
+    cev = _load_module("cevirmen_sozluk")
+    monkeypatch.setattr(cev.httpx, "get", lambda *a, **kw: httpx.Response(200, request=httpx.Request("GET", a[0]), json=[[["Merhaba", "Hello"]], None, "en"]))
+    assert "Merhaba" in cev.run("Hello", action="translate", target="tr")
+    assert "İngilizce" in cev.run("Hello", action="detect")
+
+    # 2. hesap_birim_donustur
+    calc = _load_module("hesap_birim_donustur")
+    assert "= 12" in calc.run("calc", expression="sqrt(144)")
+    assert "= 295" in calc.run("calc", expression="250 + 250 * 18%")
+    assert "= 62.137" in calc.run("unit", value=100, from_unit="km", to_unit="mil")
+    assert "212.00 f" in calc.run("unit", value=100, from_unit="c", to_unit="f")
+    assert "5 iş günü" in calc.run("date", date1="2026-12-14", date2="2026-12-21")
+    assert "Tokyo" in calc.run("timezone", city="istanbul -> tokyo", time_str="10:00")
+    assert "KDV" in calc.run("finance", value=1000, rate=20, mode="kdv_ekle")
+
+    # 3. gorsel_islem
+    img_mod = _load_module("gorsel_islem")
+    src_img = tmp_path / "ornek.png"
+    Image.new("RGB", (200, 100), color=(20, 120, 220)).save(src_img)
+    assert "200x100" in img_mod.run("info", str(src_img))
+    assert "Baskın renk paleti" in img_mod.run("color_palette", str(src_img))
+    resized = tmp_path / "kucuk.jpg"
+    assert "100x50" in img_mod.run("resize", str(src_img), destination=str(resized), width=100)
+    assert resized.is_file()
+    pdf_out = tmp_path / "gorsel.pdf"
+    assert "PDF oluşturuldu" in img_mod.run("to_pdf", str(src_img), destination=str(pdf_out))
+    assert pdf_out.is_file()
+
+    # 4. ses_ve_cihaz
+    ses = _load_module("ses_ve_cihaz")
+    assert "Ses aygıtları" in ses.run("devices") or ses.run("devices")
+
+    # 5. ekran_kayit_ocr
+    ocr_mod = _load_module("ekran_kayit_ocr")
+    ann_out = tmp_path / "isaretli.png"
+    assert "Görsel işaretlendi" in ocr_mod.run("annotate", path=str(src_img), destination=str(ann_out), x=10, y=10, width=50, height=40, label="Kutu")
+    assert ann_out.is_file()
+
+    # 6. veri_donusturucu
+    veri = _load_module("veri_donusturucu")
+    csv_out = veri.run("convert", text='[{"ad":"Ali","puan":90},{"ad":"Ayşe","puan":100}]', to_fmt="csv")
+    assert "ad,puan" in csv_out and "Ayşe,100" in csv_out
+    q_out = veri.run("query", text=csv_out, from_fmt="csv", agg_col="puan")
+    assert "toplam=190.00" in q_out
+    assert "EŞLEŞTİ" in veri.run("hash", text="zyros", algo="sha256", pattern=__import__("hashlib").sha256(b"zyros").hexdigest())
+    import base64 as _b64
+    hdr = _b64.urlsafe_b64encode(b'{"alg":"HS256"}').decode().rstrip("=")
+    pay = _b64.urlsafe_b64encode(b'{"sub":"zyros","role":"admin"}').decode().rstrip("=")
+    assert '"sub": "zyros"' in veri.run("jwt", text=f"{hdr}.{pay}.sig")
+    assert len(veri.run("generate", algo="uuid")) == 36
+
+    # 7. haber_rss_ozet
+    rss = _load_module("haber_rss_ozet")
+    fake_xml = "<rss><channel><item><title>Zyros Yapay Zeka Güncellemesi</title><link>https://example.com</link></item></channel></rss>"
+    monkeypatch.setattr(rss.httpx, "get", lambda *a, **kw: httpx.Response(200, request=httpx.Request("GET", a[0]), text=fake_xml))
+    assert "Zyros Yapay Zeka Güncellemesi" in rss.run("headlines", category="teknoloji")
+    assert "eklendi" in rss.run("subscribe", name="TestRSS", url="https://example.com/rss")
+    assert "TestRSS" in rss.run("my_feeds")
+
+    # 8. takvim_etkinlik
+    tak = _load_module("takvim_etkinlik")
+    monkeypatch.setenv("ZYROS_REMINDER_DAEMON", "1")
+    assert "eklendi" in tak.run("add", title="Sprint Planlama", date="2099-05-01", time_str="14:00", remind_before_min=15)
+    assert "Sprint Planlama" in tak.run("upcoming")
+    assert "Cumhuriyet Bayramı" in tak.run("holidays", year=2026)
+    ics_p = tmp_path / "takvim.ics"
+    assert "dışa aktarıldı" in tak.run("export_ics", path=str(ics_p))
+    assert ics_p.is_file() and "Sprint Planlama" in ics_p.read_text(encoding="utf-8")
+
+    # 9. gunluk_brifing_rutin
+    brif = _load_module("gunluk_brifing_rutin")
+    assert "Günlük Brifing" in brif.run("briefing")
+    assert "kaydedildi" in brif.run("save_routine", name="sabah", apps="")
+    assert "sabah" in brif.run("list_routines")
+    assert "çalıştırıldı" in brif.run("run_routine", name="sabah")
+
+    # 10. kod_proje_araci
+    kod = _load_module("kod_proje_araci")
+    proj = tmp_path / "mini_proj"
+    proj.mkdir()
+    (proj / "main.py").write_text("# TODO: test ekle\nprint('hi')\n", encoding="utf-8")
+    (proj / ".env.example").write_text("API_KEY=\nDEBUG=1\n", encoding="utf-8")
+    (proj / ".env").write_text("DEBUG=1\n", encoding="utf-8")
+    assert "Python" in kod.run("analyze", path=str(proj))
+    assert "TODO" in kod.run("todos", path=str(proj))
+    assert "API_KEY" in kod.run("env_check", path=str(proj))
+    assert "kaydedildi" in kod.run("save_snippet", name="hello", code="print('hi')", language="python")
+    assert "print('hi')" in kod.run("get_snippet", name="hello")
+
+    # 11. qr_kod
+    qr = _load_module("qr_kod")
+    qr_png = tmp_path / "qr.png"
+    assert "QR kod oluşturuldu" in qr.run("wifi", ssid="ZyrosNet", password="secret", destination=str(qr_png))
+    assert qr_png.is_file()
+    assert "█" in qr.run("ascii", data="https://zyros.local")

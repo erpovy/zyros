@@ -2012,6 +2012,18 @@ def test_app_reminder_daemon_checks_due_reminders_and_speaks(tmp_path, monkeypat
         assert ("log", {"text": "⏰ Hatırlatıcı: Su iç"}) in events
         remaining = json.loads((tmp_path / "reminders.json").read_text(encoding="utf-8"))
         assert [r["id"] for r in remaining] == [2]
+        hist = json.loads((tmp_path / "reminders_history.json").read_text(encoding="utf-8"))
+        assert hist and hist[-1]["message"] == "Su iç"
+
+        # Tekrarlayan hatırlatıcı tetiklenince otomatik yeniden planlanmalı
+        (tmp_path / "reminders.json").write_text(
+            json.dumps([{"id": 3, "message": "İlaç", "due_ts": now - 5, "repeat": "every:15m"}], ensure_ascii=False),
+            encoding="utf-8",
+        )
+        due2 = z._check_due_reminders(now=now, notify_toast=False)
+        assert len(due2) == 1
+        rem2 = json.loads((tmp_path / "reminders.json").read_text(encoding="utf-8"))
+        assert len(rem2) == 1 and rem2[0]["due_ts"] > now
     finally:
         z.shutdown()
 
@@ -2424,7 +2436,8 @@ def test_local_brain_compact_tools_thinking_flag_and_hallucinations(monkeypatch)
     tools = lb._tools()
     serialized = json.dumps(tools, ensure_ascii=False)
     assert len(tools) == len(reg.all())
-    assert len(serialized) < 14000
+    assert len(serialized) < 24000
+    assert (len(serialized) / len(tools)) < 390
 
     # Parametre tipleri, enum ve required alanları korunmuş olmalı
     hatir = next(t["function"] for t in tools if t["function"]["name"] == "skill_hatirlatici_kur")

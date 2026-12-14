@@ -1,16 +1,25 @@
 {
-  "description": "Spotify masaüstü uygulamasında verilen şarkı veya sanatçıyı aratıp doğrudan oynatmayı başlatır.",
+  "description": "Spotify'da şarkı/albüm/liste açar; çalan parçayı okur, oynat/duraklat/geç/beğen/karıştır kontrol eder.",
   "parameters": {
     "type": "object",
     "properties": {
       "query": {
         "type": "string",
-        "description": "Çalınacak şarkı, sanatçı veya albüm adı (ör. 'Linkin Park In The End')"
+        "description": "Şarkı, sanatçı, albüm adı veya Spotify bağlantısı"
+      },
+      "action": {
+        "type": "string",
+        "enum": ["play", "now_playing", "pause", "resume", "next", "prev", "like", "shuffle", "repeat", "open_uri"],
+        "description": "Spotify oynatma veya kontrol eylemi"
+      },
+      "kind": {
+        "type": "string",
+        "description": "all, track, artist, album, playlist, podcast"
       }
     },
-    "required": ["query"]
+    "required": []
   },
   "risks": [],
   "mutating": true,
-  "version": 1
+  "version": 3
 }

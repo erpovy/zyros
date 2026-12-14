@@ -1,16 +1,21 @@
 {
-  "description": "Bir pencereyi sola, sağa, ortaya, tam ekrana yerleştirir, küçültür/kapatır veya pencereleri yan yana / alt-üst / dörtlü ızgara hizalar.",
+  "description": "Pencereleri çoklu ekrana hizalar, üste sabitler, şeffaflık ayarlar, listeler veya çalışma alanı kaydeder.",
   "parameters": {
     "type": "object",
     "properties": {
       "layout": {
         "type": "string",
-        "enum": ["sol", "sag", "ortala", "tam", "kucult", "kapat", "yan_yana", "ust_alt", "dortlu"],
-        "description": "Pencere düzeni veya eylemi"
+        "enum": [
+          "sol", "sag", "ortala", "tam", "kucult", "kapat",
+          "yan_yana", "ust_alt", "dortlu", "diger_ekran",
+          "ustte_tut", "seffaflik", "list",
+          "save_workspace", "restore_workspace"
+        ],
+        "description": "Pencere düzeni veya eylemi (ayrıca sol_ucde_bir, sag_ucde_iki, sol_ucde_iki, sag_ucde_bir)"
       },
       "title": {
         "type": "string",
-        "description": "Birinci pencere başlığı (ör. 'Chrome')"
+        "description": "Birinci pencere başlığı veya süreç adı"
       },
       "second_title": {
         "type": "string",
@@ -18,16 +23,28 @@
       },
       "third_title": {
         "type": "string",
-        "description": "Dörtlü ızgarada üçüncü pencere başlığı"
+        "description": "Üçüncü pencere başlığı"
       },
       "fourth_title": {
         "type": "string",
-        "description": "Dörtlü ızgarada dördüncü pencere başlığı"
+        "description": "Dördüncü pencere başlığı"
+      },
+      "monitor": {
+        "type": "integer",
+        "description": "Hedef monitör numarası (1'den başlar)"
+      },
+      "opacity": {
+        "type": "integer",
+        "description": "seffaflik için yüzde (20-100)"
+      },
+      "workspace": {
+        "type": "string",
+        "description": "save_workspace/restore_workspace için düzen adı"
       }
     },
-    "required": ["layout", "title"]
+    "required": ["layout"]
   },
   "risks": [],
   "mutating": true,
-  "version": 2
+  "version": 3
 }

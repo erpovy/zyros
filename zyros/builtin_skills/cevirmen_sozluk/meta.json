@@ -1,0 +1,29 @@
+{
+  "description": "Metin çevirisi, TDK Türkçe sözlük anlamı, İngilizce sözlük ve dil algılama yapar.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["translate", "tdk", "english_dict", "detect"],
+        "description": "translate: çevir, tdk: Türkçe sözlük, english_dict: İngilizce sözlük, detect: dil bul"
+      },
+      "text": {
+        "type": "string",
+        "description": "Çevrilecek metin veya aranacak kelime"
+      },
+      "target": {
+        "type": "string",
+        "description": "Hedef dil kodu (varsayılan 'tr'; ör. 'en', 'de', 'fr', 'es', 'ar', 'ru')"
+      },
+      "source": {
+        "type": "string",
+        "description": "Kaynak dil kodu (varsayılan 'auto')"
+      }
+    },
+    "required": ["text"]
+  },
+  "risks": [],
+  "mutating": false,
+  "version": 1
+}

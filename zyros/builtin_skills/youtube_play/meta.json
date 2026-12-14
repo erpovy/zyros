@@ -1,11 +1,16 @@
 {
-  "description": "YouTube'da arama yapıp ilk veya seçilen sıradaki videoyu tarayıcıda açar ya da sonuçları listeler.",
+  "description": "YouTube'da arama yapar, video açar, süreye atlar, video bilgisi veya altyazı/transkript çeker.",
   "parameters": {
     "type": "object",
     "properties": {
       "query": {
         "type": "string",
-        "description": "YouTube'da açılacak video veya şarkı adı"
+        "description": "Video/şarkı adı veya YouTube URL/ID"
+      },
+      "action": {
+        "type": "string",
+        "enum": ["play", "search", "info", "transcript"],
+        "description": "play: aç, search: listele, info: video özeti, transcript: altyazı metni"
       },
       "index": {
         "type": "integer",
@@ -13,12 +18,20 @@
       },
       "list_only": {
         "type": "boolean",
-        "description": "true ise tarayıcı açmadan bulunan videoları listeler"
+        "description": "true ise tarayıcı açmadan sonuçları listeler"
+      },
+      "filter": {
+        "type": "string",
+        "description": "all, video, playlist, live, short, today, week"
+      },
+      "start_seconds": {
+        "type": "string",
+        "description": "Başlangıç zamanı (ör. '90' veya '2:30')"
       }
     },
     "required": ["query"]
   },
   "risks": [],
   "mutating": true,
-  "version": 2
+  "version": 3
 }

@@ -1,0 +1,57 @@
+{
+  "description": "Kişisel takvim etkinlikleri yönetir, otomatik hatırlatıcı kurar, Türkiye tatillerini ve .ics aktarımını destekler.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["add", "today", "week", "upcoming", "search", "delete", "holidays", "countdown", "export_ics", "import_ics"],
+        "description": "Takvim ve etkinlik işlemi"
+      },
+      "title": {
+        "type": "string",
+        "description": "Etkinlik başlığı"
+      },
+      "date": {
+        "type": "string",
+        "description": "Tarih (YYYY-MM-DD, 'bugün', 'yarın')"
+      },
+      "time_str": {
+        "type": "string",
+        "description": "Başlangıç saati (HH:MM, varsayılan '09:00')"
+      },
+      "duration_min": {
+        "type": "integer",
+        "description": "Etkinlik süresi dakika (varsayılan 60)"
+      },
+      "location": {
+        "type": "string",
+        "description": "Yer veya toplantı bağlantısı"
+      },
+      "remind_before_min": {
+        "type": "integer",
+        "description": "Kaç dakika önce sesli hatırlatıcı kurulacağı (varsayılan 15, 0 = kurma)"
+      },
+      "id": {
+        "type": "integer",
+        "description": "delete için etkinlik ID"
+      },
+      "query": {
+        "type": "string",
+        "description": "search veya delete için metin"
+      },
+      "path": {
+        "type": "string",
+        "description": "export_ics/import_ics için .ics dosya yolu"
+      },
+      "year": {
+        "type": "integer",
+        "description": "holidays için yıl"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

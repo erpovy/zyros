@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import collections
 import concurrent.futures
+import datetime as dt
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -67,25 +69,60 @@ def _is_mutating_call(tool: Tool, args: dict[str, Any]) -> bool:
         return bool(args.get("text"))
     act = (str(args.get("action") or "")).strip().lower()
     if tool.name == "skill_hatirlatici_kur":
-        return (act or "set") != "list"
+        return (act or "set") not in ("list", "history")
     if tool.name == "skill_gunluk_not":
-        return act not in ("read", "list_days", "pending", "search")
+        return act not in ("read", "list_days", "pending", "search", "summary", "tags")
     if tool.name == "skill_indirilenler_duzenle":
-        return not bool(args.get("dry_run"))
+        return not bool(args.get("dry_run")) and act != "report"
     if tool.name == "skill_bluetooth_wifi":
-        return (act or "status") not in ("status", "scan")
+        return (act or "status") not in ("status", "scan", "profiles", "bt_devices")
     if tool.name == "skill_ekran_parlaklik":
-        return any(args.get(k) is not None for k in ("brightness", "delta", "theme"))
+        return any(args.get(k) is not None for k in ("brightness", "delta", "theme", "preset")) or bool(args.get("night_light"))
     if tool.name == "skill_youtube_play":
-        return not bool(args.get("list_only"))
+        return not bool(args.get("list_only")) and act not in ("search", "info", "transcript")
+    if tool.name == "skill_spotify_play":
+        return (act or "play") != "now_playing"
     if tool.name == "skill_uygulama_yonet":
-        return (act or "list") not in ("list", "find", "port")
+        return (act or "list") not in ("list", "find", "port", "ports", "tree", "installed", "services")
     if tool.name == "skill_pomodoro_odak":
-        return (act or "start") not in ("status", "stats")
+        return (act or "start") not in ("status", "stats", "history")
     if tool.name == "skill_arsiv_islem":
-        return act != "list"
+        return act not in ("list", "verify", "read")
     if tool.name == "skill_pano_gecmisi":
-        return (act or "list") not in ("list", "search")
+        if act == "transform" and str(args.get("op") or "").strip().lower() == "word_count":
+            return False
+        return (act or "list") not in ("list", "search", "stats")
+    if tool.name == "skill_guc_ve_zamanlayici":
+        if act in ("battery", "uptime"):
+            return False
+        if act == "power_plan" and not str(args.get("plan") or "").strip():
+            return False
+        return True
+    if tool.name == "skill_pencere_duzeni":
+        return str(args.get("layout") or "").strip().lower() != "list"
+    if tool.name == "skill_gorsel_islem":
+        return act not in ("info", "color_palette")
+    if tool.name == "skill_ses_ve_cihaz":
+        a = act or "apps"
+        if a in ("apps", "devices"):
+            return False
+        if a in ("master", "mic") and args.get("volume") is None and args.get("delta") is None and args.get("mute") is None:
+            return False
+        return True
+    if tool.name == "skill_ekran_kayit_ocr":
+        return act not in ("ocr_image", "ocr_clipboard", "pixel_color")
+    if tool.name == "skill_veri_donusturucu":
+        return bool(str(args.get("output_path") or "").strip())
+    if tool.name == "skill_haber_rss_ozet":
+        return (act or "headlines") in ("subscribe", "unsubscribe")
+    if tool.name == "skill_takvim_etkinlik":
+        return (act or "upcoming") not in ("today", "week", "upcoming", "search", "holidays", "countdown")
+    if tool.name == "skill_gunluk_brifing_rutin":
+        return (act or "briefing") not in ("briefing", "list_routines")
+    if tool.name == "skill_kod_proje_araci":
+        return (act or "analyze") in ("save_snippet", "delete_snippet")
+    if tool.name == "skill_qr_kod":
+        return (act or "create") == "ascii" and False or (act or "create") != "ascii"
     return bool(tool.mutating or tool.uses_input or tool.risks)
 
 
@@ -440,6 +477,67 @@ class Zyros:
         except Exception:
             log.debug("Hatırlatıcı bildirimi açılamadı", exc_info=True)
 
+    def _next_repeat_ts(self, due_ts: float, repeat: str, now_ts: float) -> float | None:
+        rep = (repeat or "").strip().lower()
+        if not rep:
+            return None
+        if rep == "hourly":
+            step = 3600.0
+            nxt = due_ts + step
+            while nxt <= now_ts:
+                nxt += step
+            return nxt
+        if rep == "daily":
+            step = 86400.0
+            nxt = due_ts + step
+            while nxt <= now_ts:
+                nxt += step
+            return nxt
+        if rep == "weekly":
+            step = 7 * 86400.0
+            nxt = due_ts + step
+            while nxt <= now_ts:
+                nxt += step
+            return nxt
+        if rep == "weekdays":
+            cur = dt.datetime.fromtimestamp(due_ts) + dt.timedelta(days=1)
+            while cur.weekday() >= 5 or cur.timestamp() <= now_ts:
+                cur += dt.timedelta(days=1)
+            return cur.timestamp()
+        m = re.match(r"^every:(\d+)([mh])$", rep)
+        if m:
+            mult = 60.0 if m.group(2) == "m" else 3600.0
+            step = max(60.0, int(m.group(1)) * mult)
+            nxt = due_ts + step
+            while nxt <= now_ts:
+                nxt += step
+            return nxt
+        return None
+
+    def _record_reminder_history(self, items: list[dict[str, Any]]) -> None:
+        if not items:
+            return
+        hp = settings.data_dir / "reminders_history.json"
+        try:
+            hist = json.loads(hp.read_text(encoding="utf-8")) if hp.is_file() else []
+            if not isinstance(hist, list):
+                hist = []
+        except (OSError, ValueError):
+            hist = []
+        stamp = dt.datetime.now().strftime("%d.%m %H:%M")
+        for it in items:
+            hist.append({
+                "message": str(it.get("message") or "Hatırlatma").strip(),
+                "status": "tetiklendi",
+                "at": stamp,
+            })
+        try:
+            tmp = hp.with_suffix(".tmp")
+            tmp.write_text(json.dumps(hist[-40:], ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, hp)
+        except OSError:
+            pass
+
     def _check_due_reminders(self, now: float | None = None, notify_toast: bool = True) -> list[dict[str, Any]]:
         path = settings.data_dir / "reminders.json"
         if not path.is_file():
@@ -463,6 +561,11 @@ class Zyros:
             if due_ts <= ts:
                 if ts - due_ts <= 86400:
                     due.append(item)
+                nxt = self._next_repeat_ts(due_ts, str(item.get("repeat") or ""), ts)
+                if nxt is not None:
+                    rescheduled = dict(item)
+                    rescheduled["due_ts"] = nxt
+                    future.append(rescheduled)
             else:
                 future.append(item)
         if due or len(future) != len(raw):
@@ -472,6 +575,8 @@ class Zyros:
                 os.replace(tmp, path)
             except OSError:
                 log.debug("Hatırlatıcı dosyası güncellenemedi", exc_info=True)
+        if due:
+            self._record_reminder_history(due)
         for item in due:
             msg = str(item.get("message") or "Hatırlatma").strip()
             self.ui("log", {"text": f"⏰ Hatırlatıcı: {msg}"})

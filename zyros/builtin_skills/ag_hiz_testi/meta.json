@@ -1,12 +1,12 @@
 {
-  "description": "Yerel/genel IP adresini gösterir, ping atar, TCP portunu yoklar ve internet indirme hızını ölçer.",
+  "description": "Ağ hızı, ping/jitter, DNS, traceroute, port tarama ve ağ arayüzü istatistiklerini ölçer.",
   "parameters": {
     "type": "object",
     "properties": {
       "action": {
         "type": "string",
-        "enum": ["summary", "ping", "speed", "port"],
-        "description": "summary: IP ve gecikme özeti, ping: ping testi, speed: indirme hızı ölç, port: TCP port kontrolü"
+        "enum": ["summary", "ping", "speed", "port", "scan_ports", "dns", "trace", "interfaces"],
+        "description": "summary, ping, speed, port, scan_ports, dns, trace veya interfaces"
       },
       "host": {
         "type": "string",
@@ -15,11 +15,19 @@
       "port": {
         "type": "integer",
         "description": "action='port' için TCP port numarası (varsayılan 443)"
+      },
+      "ports": {
+        "type": "string",
+        "description": "Virgülle ayrılmış port listesi (ör. '22,80,443,8080')"
+      },
+      "count": {
+        "type": "integer",
+        "description": "Ping paket sayısı (1-10, varsayılan 4)"
       }
     },
     "required": []
   },
   "risks": [],
   "mutating": false,
-  "version": 1
+  "version": 3
 }

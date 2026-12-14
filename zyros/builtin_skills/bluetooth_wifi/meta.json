@@ -1,26 +1,31 @@
 {
-  "description": "Wi-Fi ve Bluetooth bağlantı durumunu gösterir, yakındaki Wi-Fi ağlarını tarar/bağlar veya ilgili Windows ayar sayfasını açar.",
+  "description": "Wi-Fi ağlarını tarar, bağlar, şifre/profil gösterir, Bluetooth aygıt/pil okur veya aç-kapa yapar.",
   "parameters": {
     "type": "object",
     "properties": {
       "target": {
         "type": "string",
         "enum": ["status", "wifi", "bluetooth"],
-        "description": "Kontrol edilecek veya açılacak hedef"
+        "description": "Hedef (status, wifi, bluetooth)"
       },
       "action": {
         "type": "string",
-        "enum": ["status", "open_settings", "scan", "connect", "disconnect"],
-        "description": "status: durum oku, scan: Wi-Fi tara, connect/disconnect: bağlan/kes, open_settings: ayar penceresi aç"
+        "enum": ["status", "scan", "connect", "disconnect", "profiles", "password", "bt_devices", "toggle", "hotspot", "open_settings"],
+        "description": "Yapılacak işlem"
       },
       "ssid": {
         "type": "string",
-        "description": "action='connect' için bağlanılacak kayıtlı Wi-Fi adı"
+        "description": "Wi-Fi adı (connect veya password için)"
+      },
+      "state": {
+        "type": "string",
+        "enum": ["on", "off"],
+        "description": "toggle için aç/kapa durumu"
       }
     },
     "required": []
   },
   "risks": [],
   "mutating": true,
-  "version": 2
+  "version": 3
 }

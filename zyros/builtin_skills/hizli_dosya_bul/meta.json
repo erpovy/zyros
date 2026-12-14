@@ -1,32 +1,57 @@
 {
-  "description": "Masaüstü, Belgeler, İndirilenler veya verilen klasör içinde dosya adı, uzantı ya da metin içeriğine göre hızlı arama yapar.",
+  "description": "Dosya adı, çoklu uzantı, regex, içerik satırı, boyut/tarihe göre arar; en büyük/son/kopya dosyaları bulur.",
   "parameters": {
     "type": "object",
     "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["search", "recent", "largest", "duplicates"],
+        "description": "search: arama, recent: son değişenler, largest: en büyükler, duplicates: yinelenenler"
+      },
       "query": {
         "type": "string",
-        "description": "Dosya adında aranacak metin (tümü için boş bırakılabilir)"
+        "description": "Dosya adında aranacak metin/glob"
       },
       "folder": {
         "type": "string",
-        "description": "Aranacak kök klasör (boş bırakılırsa Masaüstü, Belgeler, İndirilenler)"
+        "description": "Kök klasör (boşsa Masaüstü, Belgeler, İndirilenler)"
       },
       "extension": {
         "type": "string",
-        "description": "Uzantı filtresi (ör. 'pdf', '.docx')"
+        "description": "Virgüllü uzantı filtresi (ör. 'pdf,docx')"
       },
       "content": {
         "type": "string",
-        "description": "Metin dosyalarının içinde aranacak kelime (isteğe bağlı)"
+        "description": "Metin dosyalarının içinde aranacak kelime"
+      },
+      "regex": {
+        "type": "boolean",
+        "description": "true ise query/content regex olarak yorumlanır"
+      },
+      "min_size_kb": {
+        "type": "number",
+        "description": "En az dosya boyutu (KB)"
+      },
+      "max_size_kb": {
+        "type": "number",
+        "description": "En fazla dosya boyutu (KB)"
+      },
+      "modified_days": {
+        "type": "number",
+        "description": "Son N gün içinde değişenler"
+      },
+      "sort_by": {
+        "type": "string",
+        "description": "relevance, newest, largest, name"
       },
       "max_results": {
         "type": "integer",
         "description": "Azami sonuç sayısı (varsayılan 20)"
       }
     },
-    "required": ["query"]
+    "required": []
   },
   "risks": [],
   "mutating": false,
-  "version": 1
+  "version": 3
 }

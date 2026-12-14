@@ -1,0 +1,37 @@
+{
+  "description": "Gündem/teknoloji/ekonomi/bilim/spor RSS haber başlıklarını özetler, arar ve abonelikleri yönetir.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["headlines", "read_feed", "search", "subscribe", "unsubscribe", "my_feeds"],
+        "description": "RSS haber okuma veya abonelik eylemi"
+      },
+      "category": {
+        "type": "string",
+        "description": "gundem, teknoloji, ekonomi, bilim, spor, dunya"
+      },
+      "url": {
+        "type": "string",
+        "description": "Özel RSS/Atom akış adresi"
+      },
+      "name": {
+        "type": "string",
+        "description": "Abonelik adı"
+      },
+      "query": {
+        "type": "string",
+        "description": "Haber başlıklarında aranacak kelime"
+      },
+      "limit": {
+        "type": "integer",
+        "description": "Gösterilecek başlık sayısı (varsayılan 8)"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

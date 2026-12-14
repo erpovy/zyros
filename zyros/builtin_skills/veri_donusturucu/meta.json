@@ -1,0 +1,65 @@
+{
+  "description": "JSON/CSV/YAML/Markdown veri dönüştürür, sorgular, hash/Base64/JWT çözer, parola/UUID üretir ve diff alır.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["convert", "query", "format", "hash", "encode", "decode", "jwt", "generate", "diff", "regex"],
+        "description": "Veri işleme veya geliştirici aracı"
+      },
+      "text": {
+        "type": "string",
+        "description": "Girdi metni, JWT, Unix epoch veya beklenen hash"
+      },
+      "path": {
+        "type": "string",
+        "description": "Birinci girdi dosyası yolu"
+      },
+      "path2": {
+        "type": "string",
+        "description": "diff için ikinci dosya veya metin"
+      },
+      "output_path": {
+        "type": "string",
+        "description": "Sonucun yazılacağı dosya yolu (isteğe bağlı)"
+      },
+      "from_fmt": {
+        "type": "string",
+        "description": "auto, json, csv, tsv, yaml"
+      },
+      "to_fmt": {
+        "type": "string",
+        "description": "json, csv, tsv, yaml, markdown"
+      },
+      "algo": {
+        "type": "string",
+        "description": "Algoritma/tür: sha256, md5, sha1, sha512, base64, url, hex, html, password, uuid, token, epoch"
+      },
+      "pattern": {
+        "type": "string",
+        "description": "regex deseni veya hash doğrulama değeri"
+      },
+      "filter_col": {
+        "type": "string",
+        "description": "query için filtrelenecek sütun adı"
+      },
+      "filter_val": {
+        "type": "string",
+        "description": "query için sütun değer filtresi"
+      },
+      "agg_col": {
+        "type": "string",
+        "description": "query için istatistik hesaplanacak sayısal sütun"
+      },
+      "length": {
+        "type": "integer",
+        "description": "generate için parola/token uzunluğu (varsayılan 16)"
+      }
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

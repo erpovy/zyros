@@ -1,28 +1,33 @@
 {
-  "description": "Güncel TCMB döviz kurlarını (USD, EUR, GBP, CHF), altın ve kripto fiyatlarını getirir veya para birimleri arasında çeviri yapar.",
+  "description": "TCMB kurları, altın/gümüş, kripto fiyatları (24s değişim) ve çapraz varlık çevirici sunar.",
   "parameters": {
     "type": "object",
     "properties": {
       "symbols": {
         "type": "string",
-        "description": "Virgülle ayrılmış döviz/kripto kodları (ör. 'USD,EUR,BTC'; boş bırakılırsa başlıca kurlar)"
+        "description": "Virgülle ayrılmış kodlar/adlar (ör. 'USD,EUR,BTC,gram')"
       },
       "amount": {
         "type": "number",
-        "description": "Çevrilecek tutar (ör. 100)"
+        "description": "Çevrilecek tutar"
       },
       "from_currency": {
         "type": "string",
-        "description": "Kaynak para birimi kodu (ör. 'USD', 'EUR', 'TRY')"
+        "description": "Kaynak birim (ör. 'USD', 'BTC', 'dolar', 'gram')"
       },
       "to_currency": {
         "type": "string",
-        "description": "Hedef para birimi kodu (varsayılan 'TRY')"
+        "description": "Hedef birim (varsayılan 'TRY')"
+      },
+      "action": {
+        "type": "string",
+        "enum": ["rates", "convert", "gold", "crypto", "all"],
+        "description": "rates: kurlar, convert: çeviri, gold: altın/gümüş, crypto: kripto, all: tümü"
       }
     },
     "required": []
   },
   "risks": [],
   "mutating": false,
-  "version": 2
+  "version": 3
 }

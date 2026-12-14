@@ -1,0 +1,69 @@
+{
+  "description": "Görsel dönüştürme, boyutlandırma, sıkıştırma, kırpma, filtre, filigran, renk paleti ve PDF üretir.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["info", "convert", "resize", "compress", "crop", "rotate", "filter", "watermark", "to_pdf", "color_palette", "batch"],
+        "description": "Yapılacak görsel işlemi"
+      },
+      "source": {
+        "type": "string",
+        "description": "Kaynak görsel dosyası veya klasörü"
+      },
+      "destination": {
+        "type": "string",
+        "description": "Çıktı dosyası/klasörü (isteğe bağlı)"
+      },
+      "format": {
+        "type": "string",
+        "description": "Hedef biçim (png, jpg, webp, ico, pdf)"
+      },
+      "width": {
+        "type": "integer",
+        "description": "Hedef genişlik (px)"
+      },
+      "height": {
+        "type": "integer",
+        "description": "Hedef yükseklik (px)"
+      },
+      "percent": {
+        "type": "number",
+        "description": "Ölçek yüzdesi (ör. 50)"
+      },
+      "quality": {
+        "type": "integer",
+        "description": "JPEG/WebP kalitesi (1-95, varsayılan 85)"
+      },
+      "max_kb": {
+        "type": "integer",
+        "description": "compress için hedef azami boyut (KB)"
+      },
+      "angle": {
+        "type": "number",
+        "description": "rotate için saat yönünde açı (ör. 90, 180, -90)"
+      },
+      "effect": {
+        "type": "string",
+        "description": "grayscale, blur, sharpen, autocontrast, flip_h, flip_v, strip_exif"
+      },
+      "text": {
+        "type": "string",
+        "description": "watermark için filigran metni"
+      },
+      "ratio": {
+        "type": "string",
+        "description": "crop için en-boy oranı ('1:1', '16:9', '9:16', '4:3')"
+      },
+      "colors": {
+        "type": "integer",
+        "description": "color_palette için baskın renk sayısı (varsayılan 5)"
+      }
+    },
+    "required": ["action", "source"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

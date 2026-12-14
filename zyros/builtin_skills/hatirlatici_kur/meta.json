@@ -1,20 +1,20 @@
 {
-  "description": "Belirtilen dakika veya saniye sonra sesli ve Windows bildirimli hatırlatıcı kurar, aktif hatırlatıcıları listeler veya iptal eder. Kullanıcı süre veya konu belirtmediyse önce sor.",
+  "description": "Süre, saat veya tekrar aralığıyla sesli/bildirimli hatırlatıcı kurar, erteler, listeler ve iptal eder.",
   "parameters": {
     "type": "object",
     "properties": {
       "action": {
         "type": "string",
-        "enum": ["set", "list", "cancel", "clear"],
-        "description": "set: yeni hatırlatıcı kur, list: aktif olanları göster, cancel: belirtileni iptal et, clear: tümünü temizle"
+        "enum": ["set", "list", "cancel", "clear", "snooze", "history"],
+        "description": "set, list, cancel, clear, snooze veya history"
       },
       "id": {
         "type": "integer",
-        "description": "İptal edilecek hatırlatıcı numarası (action='cancel' için)"
+        "description": "Hatırlatıcı numarası (cancel/snooze)"
       },
       "query": {
         "type": "string",
-        "description": "İptal edilecek hatırlatıcı mesajında aranacak metin (action='cancel' için)"
+        "description": "Mesaj içinde aranacak metin (cancel/snooze)"
       },
       "message": {
         "type": "string",
@@ -22,16 +22,28 @@
       },
       "minutes": {
         "type": "number",
-        "description": "Kaç dakika sonra hatırlatılacağı"
+        "description": "Dakika süresi"
       },
       "seconds": {
         "type": "number",
-        "description": "Ek saniye (isteğe bağlı)"
+        "description": "Ek saniye"
+      },
+      "hours": {
+        "type": "number",
+        "description": "Saat süresi"
+      },
+      "at_time": {
+        "type": "string",
+        "description": "Hedef saat ('15:30', 'yarın 09:00', 'YYYY-MM-DD HH:MM')"
+      },
+      "repeat": {
+        "type": "string",
+        "description": "Tekrar: '', 'hourly', 'daily', 'weekdays', 'weekly', 'every:30m'"
       }
     },
     "required": []
   },
   "risks": [],
   "mutating": true,
-  "version": 2
+  "version": 3
 }

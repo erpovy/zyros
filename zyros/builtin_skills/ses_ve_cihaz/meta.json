@@ -1,0 +1,41 @@
+{
+  "description": "Uygulama bazlı ses mikseri, ana ses, mikrofon düzeyi, ses aygıtları listesi ve mikrofon kaydı yönetir.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["apps", "app_volume", "app_mute", "master", "mic", "devices", "record"],
+        "description": "Yapılacak ses veya cihaz işlemi"
+      },
+      "app": {
+        "type": "string",
+        "description": "Hedef uygulama adı (ör. 'spotify', 'chrome', 'discord')"
+      },
+      "volume": {
+        "type": "integer",
+        "description": "Hedef ses yüzdesi (0-100)"
+      },
+      "delta": {
+        "type": "integer",
+        "description": "Göreli ses değişimi (+/-)"
+      },
+      "mute": {
+        "type": "boolean",
+        "description": "true: sessize al, false: sesi aç"
+      },
+      "seconds": {
+        "type": "number",
+        "description": "record için kayıt süresi (1-60 sn, varsayılan 5)"
+      },
+      "filename": {
+        "type": "string",
+        "description": "record için kayıt dosya adı (isteğe bağlı)"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

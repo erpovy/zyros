@@ -1,37 +1,41 @@
 {
-  "description": "Çalışan uygulamaları ve bellek kullanımlarını listeler, uygulama arar, TCP portunu kullanan süreci bulur veya takılan uygulamayı kapatır.",
+  "description": "Çalışan uygulamaları/süreçleri listeler, portları bulur, süreci inceler/kapatır, kurulu uygulama ve servisleri arar.",
   "parameters": {
     "type": "object",
     "properties": {
       "action": {
         "type": "string",
-        "enum": ["list", "find", "close", "port"],
-        "description": "list: en çok bellek kullananlar, find: isimle ara, close: kapat, port: portu kullanan süreci bul"
+        "enum": ["list", "find", "close", "port", "ports", "kill_port", "tree", "installed", "services"],
+        "description": "list, find, close, port, ports, kill_port, tree, installed veya services"
       },
       "name": {
         "type": "string",
-        "description": "Uygulama adı (ör. 'chrome', 'notepad')"
+        "description": "Uygulama veya servis adı"
       },
       "pid": {
         "type": "integer",
-        "description": "Kapatılacak sürecin PID numarası"
+        "description": "Hedef sürecin PID numarası"
       },
       "port": {
         "type": "integer",
-        "description": "Sorgulanacak TCP port numarası (ör. 8080)"
+        "description": "TCP port numarası (1-65535)"
       },
       "force": {
         "type": "boolean",
-        "description": "true ise zorla sonlandırır (kill)"
+        "description": "true ise zorla sonlandırır"
+      },
+      "grouped": {
+        "type": "boolean",
+        "description": "true ise listeyi uygulama adına göre gruplar"
       },
       "top_n": {
         "type": "integer",
-        "description": "Listelenecek süreç sayısı (varsayılan 10)"
+        "description": "Listelenecek öğe sayısı (varsayılan 10)"
       }
     },
     "required": []
   },
   "risks": [],
   "mutating": true,
-  "version": 1
+  "version": 3
 }

@@ -1,20 +1,41 @@
 {
-  "description": "Belirtilen (veya Zyros) proje klasörünün Git dalını, değişikliklerini ve son 5 commit'ini özetler; isterse VS Code'da açar.",
+  "description": "Git deposunun dal, diff, commit geçmişi, stash, katkı ve çoklu repo durumunu özetler.",
   "parameters": {
     "type": "object",
     "properties": {
       "path": {
         "type": "string",
-        "description": "Git proje klasörü (boş bırakılırsa Zyros)"
+        "description": "Git proje klasörü (boşsa Zyros)"
+      },
+      "action": {
+        "type": "string",
+        "enum": ["summary", "diff", "branches", "log", "stash", "contributors", "search", "multi_status"],
+        "description": "Yapılacak Git incelemesi"
       },
       "open_vscode": {
         "type": "boolean",
-        "description": "true ise projeyi VS Code içinde de açar"
+        "description": "true ise projeyi VS Code'da açar"
+      },
+      "limit": {
+        "type": "integer",
+        "description": "Gösterilecek commit/sonuç sayısı (varsayılan 5)"
+      },
+      "staged": {
+        "type": "boolean",
+        "description": "diff için yalnızca staged değişiklikler"
+      },
+      "query": {
+        "type": "string",
+        "description": "log veya search için arama metni"
+      },
+      "file": {
+        "type": "string",
+        "description": "diff veya log için dosya yolu filtresi"
       }
     },
     "required": []
   },
   "risks": [],
   "mutating": false,
-  "version": 1
+  "version": 3
 }

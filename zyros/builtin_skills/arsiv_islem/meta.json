@@ -1,25 +1,37 @@
 {
-  "description": "Dosya veya klasörleri ZIP olarak sıkıştırır, ZIP arşivinin içeriğini listeler veya güvenli biçimde klasöre çıkartır.",
+  "description": "ZIP/TAR.GZ/TAR.XZ arşivi oluşturur, doğrular, ekleme yapar, içerik okur ve güvenli çıkartır.",
   "parameters": {
     "type": "object",
     "properties": {
       "action": {
         "type": "string",
-        "enum": ["zip", "unzip", "list"],
-        "description": "zip: sıkıştır, unzip: arşiv aç, list: içeriği listele"
+        "enum": ["zip", "unzip", "list", "verify", "add", "read"],
+        "description": "zip, unzip, list, verify, add veya read"
       },
       "source": {
         "type": "string",
-        "description": "Kaynak dosya, klasör veya .zip yolu"
+        "description": "Kaynak dosya, klasör veya arşiv yolu"
       },
       "destination": {
         "type": "string",
-        "description": "Hedef .zip dosyası veya çıkartılacak klasör (isteğe bağlı)"
+        "description": "Hedef arşiv veya çıkartılacak klasör (isteğe bağlı)"
+      },
+      "exclude": {
+        "type": "string",
+        "description": "Hariç tutulacak kalıplar (ör. '__pycache__,*.pyc,.git')"
+      },
+      "member": {
+        "type": "string",
+        "description": "unzip/read için tek dosya adı veya glob kalıbı"
+      },
+      "level": {
+        "type": "integer",
+        "description": "ZIP sıkıştırma seviyesi (0-9, varsayılan 6)"
       }
     },
     "required": ["action", "source"]
   },
   "risks": [],
   "mutating": true,
-  "version": 1
+  "version": 3
 }

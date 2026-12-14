@@ -1,0 +1,65 @@
+{
+  "description": "Bilimsel hesap makinesi, birim/sıcaklık/veri dönüştürücü, tarih/iş günü, dünya saati ve KDV/kredi hesaplar.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["calc", "unit", "date", "timezone", "finance"],
+        "description": "calc: matematik, unit: birim çeviri, date: tarih, timezone: saat dilimi, finance: KDV/kredi"
+      },
+      "expression": {
+        "type": "string",
+        "description": "calc için matematik ifadesi (ör. 'sqrt(144) + 250 * 18%')"
+      },
+      "value": {
+        "type": "number",
+        "description": "unit/finance için sayısal değer"
+      },
+      "from_unit": {
+        "type": "string",
+        "description": "Kaynak birim (ör. 'km', 'c', 'gb', 'kg', 'donum')"
+      },
+      "to_unit": {
+        "type": "string",
+        "description": "Hedef birim (ör. 'mil', 'f', 'mb', 'lb', 'm2')"
+      },
+      "date1": {
+        "type": "string",
+        "description": "Başlangıç tarihi (YYYY-MM-DD veya 'bugün')"
+      },
+      "date2": {
+        "type": "string",
+        "description": "Bitiş tarihi (YYYY-MM-DD)"
+      },
+      "days": {
+        "type": "integer",
+        "description": "Tarihe eklenecek/çıkarılacak gün sayısı"
+      },
+      "city": {
+        "type": "string",
+        "description": "timezone için şehir veya 'Şehir1 -> Şehir2'"
+      },
+      "time_str": {
+        "type": "string",
+        "description": "timezone için HH:MM saati"
+      },
+      "rate": {
+        "type": "number",
+        "description": "finance için yüzde oran (ör. KDV 20 veya aylık faiz 3.5)"
+      },
+      "months": {
+        "type": "integer",
+        "description": "taksit/bileşik için ay/dönem sayısı"
+      },
+      "mode": {
+        "type": "string",
+        "description": "kdv_ekle, kdv_cikar, taksit, bilesik, yuzde"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "mutating": false,
+  "version": 1
+}

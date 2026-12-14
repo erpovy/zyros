@@ -1,16 +1,16 @@
 {
-  "description": "Pano geçmişini kaydeder, son kopyalananları listeler, arama yapar veya seçilen kaydı panoya geri yükler.",
+  "description": "Pano geçmişini (100 kayıt) tutar, sabitler, arar, metin dönüştürür (JSON/Base64/URL/satır) ve geri yükler.",
   "parameters": {
     "type": "object",
     "properties": {
       "action": {
         "type": "string",
-        "enum": ["save", "list", "search", "restore", "clear"],
-        "description": "save: mevcut panoyu veya metni kaydet, list: listele, search: ara, restore: panoya kopyala, clear: temizle"
+        "enum": ["save", "list", "search", "restore", "clear", "pin", "unpin", "delete", "transform", "stats"],
+        "description": "Pano geçmişi işlemi"
       },
       "text": {
         "type": "string",
-        "description": "save için metin (boşsa o anki panoyu okur)"
+        "description": "save veya transform için metin (boşsa aktif panodan alınır)"
       },
       "query": {
         "type": "string",
@@ -18,12 +18,20 @@
       },
       "index": {
         "type": "integer",
-        "description": "restore için 1'den başlayan kayıt sırası"
+        "description": "1'den başlayan kayıt numarası"
+      },
+      "op": {
+        "type": "string",
+        "description": "transform işlemi (upper, lower, json_pretty, base64_encode, url_encode, word_count vb.)"
+      },
+      "force": {
+        "type": "boolean",
+        "description": "clear sırasında sabitli kayıtları da silmek için true"
       }
     },
     "required": []
   },
   "risks": [],
   "mutating": true,
-  "version": 1
+  "version": 3
 }

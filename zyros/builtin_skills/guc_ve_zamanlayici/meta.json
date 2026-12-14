@@ -1,21 +1,30 @@
 {
-  "description": "Bilgisayarı kapatır, yeniden başlatır, uyku/hazırda bekletme moduna alır veya zamanlanmış kapatmayı iptal eder.",
+  "description": "Kapatma/yeniden başlatma/uyku, saatli zamanlayıcı, ekran kilidi, güç planı ve pil sağlığı yönetir.",
   "parameters": {
     "type": "object",
     "properties": {
       "action": {
         "type": "string",
-        "enum": ["shutdown", "restart", "sleep", "hibernate", "cancel"],
-        "description": "shutdown: kapat, restart: yeniden başlat, sleep: uyku, hibernate: hazırda beklet, cancel: zamanlanmış kapatmayı iptal et"
+        "enum": ["shutdown", "restart", "sleep", "hibernate", "cancel", "lock", "display_off", "power_plan", "battery", "uptime"],
+        "description": "Güç veya zamanlayıcı eylemi"
       },
       "minutes": {
         "type": "number",
-        "description": "Kaç dakika sonra kapatılacağı/yeniden başlatılacağı (varsayılan 0 = hemen)"
+        "description": "Kaç dakika sonra (varsayılan 0 = hemen)"
+      },
+      "at_time": {
+        "type": "string",
+        "description": "Hedef saat HH:MM biçiminde (ör. '23:30')"
+      },
+      "plan": {
+        "type": "string",
+        "enum": ["balanced", "high_performance", "power_saver"],
+        "description": "action='power_plan' için seçilecek güç planı"
       }
     },
     "required": ["action"]
   },
   "risks": ["delete"],
   "mutating": true,
-  "version": 1
+  "version": 3
 }

@@ -79,6 +79,17 @@
     skill_arsiv_islem: "ZIP arşiv",
     skill_ag_hiz_testi: "Ağ & hız testi",
     skill_pano_gecmisi: "Pano geçmişi",
+    skill_cevirmen_sozluk: "Çevirmen & sözlük",
+    skill_hesap_birim_donustur: "Hesap & birim",
+    skill_gorsel_islem: "Görsel işleme",
+    skill_ses_ve_cihaz: "Ses & cihazlar",
+    skill_ekran_kayit_ocr: "Ekran yakala & OCR",
+    skill_veri_donusturucu: "Veri dönüştürücü",
+    skill_haber_rss_ozet: "Haber & RSS",
+    skill_takvim_etkinlik: "Takvim & ajanda",
+    skill_gunluk_brifing_rutin: "Brifing & rutin",
+    skill_kod_proje_araci: "Kod & proje analizi",
+    skill_qr_kod: "QR kod üret",
   };
   const SLASH_COMMANDS = [
     { cmd: "/yeni", desc: "Konuşma geçmişini sıfırla", action: () => submitCommand("yeni konuşma") },
@@ -94,6 +105,7 @@
     "web_search", "fetch_page", "look_at_screen", "read_screen_text",
     "list_screen_elements", "locate_on_screen", "skill_hizli_dosya_bul",
     "skill_hava_durumu", "skill_doviz_altin", "skill_ag_hiz_testi",
+    "skill_cevirmen_sozluk", "skill_haber_rss_ozet",
   ]);
   const flux = window.ProgressiveFluxLoader && $("boot-splash")
     ? new window.ProgressiveFluxLoader($("boot-splash"))
@@ -133,25 +145,25 @@
 
   function orbStateForTool(name) {
     if (!name) return "thinking";
-    if (name === "look_at_screen" || name === "read_screen_text" || name === "list_screen_elements" || name === "locate_on_screen" || name === "screenshot" || name === "skill_ekran_parlaklik") {
+    if (name === "look_at_screen" || name === "read_screen_text" || name === "list_screen_elements" || name === "locate_on_screen" || name === "screenshot" || name === "skill_ekran_parlaklik" || name === "skill_ekran_kayit_ocr" || name === "skill_gorsel_islem") {
       return "vision";
     }
-    if (name === "skill_spotify_play" || name === "skill_youtube_play" || name === "media_key" || name === "set_volume") {
+    if (name === "skill_spotify_play" || name === "skill_youtube_play" || name === "media_key" || name === "set_volume" || name === "skill_ses_ve_cihaz") {
       return "music";
     }
     if (name === "delete_path" || name === "lock_screen" || name === "skill_guc_ve_zamanlayici" || name === "delete_skill") {
       return "shield";
     }
-    if (name === "skill_hatirlatici_kur" || name === "skill_pomodoro_odak" || name === "wait" || name === "get_datetime") {
+    if (name === "skill_hatirlatici_kur" || name === "skill_pomodoro_odak" || name === "wait" || name === "get_datetime" || name === "skill_takvim_etkinlik") {
       return "timer";
     }
-    if (name === "remember" || name === "forget" || name === "recall" || name === "conversation_history" || name === "skill_gunluk_not") {
+    if (name === "remember" || name === "forget" || name === "recall" || name === "conversation_history" || name === "skill_gunluk_not" || name === "skill_gunluk_brifing_rutin") {
       return "memory";
     }
-    if (name === "read_file" || name === "write_file" || name === "move_path" || name === "list_dir" || name === "clipboard" || name === "skill_pdf_oku_ozetle" || name === "skill_indirilenler_duzenle" || name === "skill_arsiv_islem" || name === "skill_pano_gecmisi") {
+    if (name === "read_file" || name === "write_file" || name === "move_path" || name === "list_dir" || name === "clipboard" || name === "skill_pdf_oku_ozetle" || name === "skill_indirilenler_duzenle" || name === "skill_arsiv_islem" || name === "skill_pano_gecmisi" || name === "skill_veri_donusturucu" || name === "skill_qr_kod") {
       return "files";
     }
-    if (name === "run_powershell" || name === "run_python" || name === "create_skill" || name === "install_package" || name === "skill_git_ozet" || name === "skill_uygulama_yonet" || name === "skill_sistem_saglik" || name === "system_info" || name === "skill_pencere_duzeni" || name === "open_app" || name === "focus_window" || name === "type_text" || name === "type_into" || name === "press_keys" || name === "mouse_click" || name === "click_element" || name === "scroll") {
+    if (name === "run_powershell" || name === "run_python" || name === "create_skill" || name === "install_package" || name === "skill_git_ozet" || name === "skill_uygulama_yonet" || name === "skill_sistem_saglik" || name === "system_info" || name === "skill_pencere_duzeni" || name === "skill_kod_proje_araci" || name === "skill_hesap_birim_donustur" || name === "open_app" || name === "focus_window" || name === "type_text" || name === "type_into" || name === "press_keys" || name === "mouse_click" || name === "click_element" || name === "scroll") {
       return "coding";
     }
     if (SEARCH_TOOLS.has(name) || name === "open_url" || name === "skill_bluetooth_wifi") {
@@ -488,10 +500,10 @@
     if (name === "read_file" || name === "skill_pdf_oku_ozetle") return { verb: "Oku", chip, iconId: "i-file", kind: "read" };
     if (name === "write_file" || name === "move_path" || name === "delete_path") return { verb: "Düzenle", chip, iconId: "i-file", kind: "write" };
     if (name === "run_powershell" || name === "run_python" || name === "install_package") return { verb: "Çalıştır", chip, iconId: "i-terminal", kind: "cmd" };
-    if (name === "web_search" || name === "fetch_page" || name === "list_dir" || name === "skill_hizli_dosya_bul" || name === "skill_hava_durumu" || name === "skill_doviz_altin") {
+    if (name === "web_search" || name === "fetch_page" || name === "list_dir" || name === "skill_hizli_dosya_bul" || name === "skill_hava_durumu" || name === "skill_doviz_altin" || name === "skill_cevirmen_sozluk" || name === "skill_haber_rss_ozet") {
       return { verb: "Ara", chip: chip || toolLabel(name), iconId: "i-search", kind: "search" };
     }
-    if (name === "look_at_screen" || name === "read_screen_text" || name === "list_screen_elements" || name === "locate_on_screen") {
+    if (name === "look_at_screen" || name === "read_screen_text" || name === "list_screen_elements" || name === "locate_on_screen" || name === "skill_ekran_kayit_ocr") {
       return { verb: "Ekran", chip: chip || toolLabel(name), iconId: "i-eye", kind: "vision" };
     }
     if (name?.startsWith("skill_")) return { verb: toolLabel(name).replace(/^Yetenek:\s*/, ""), chip, iconId: "i-sparkle", kind: "other" };

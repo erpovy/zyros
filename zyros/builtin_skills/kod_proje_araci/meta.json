@@ -1,0 +1,41 @@
+{
+  "description": "Proje dil/satır analizi yapar, TODO/FIXME tarar, .env ve bağımlılıkları denetler, kod parçacığı saklar.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["analyze", "todos", "env_check", "deps", "save_snippet", "get_snippet", "list_snippets", "delete_snippet"],
+        "description": "Kod analizi veya snippet kasası işlemi"
+      },
+      "path": {
+        "type": "string",
+        "description": "Proje klasörü yolu (varsayılan Zyros)"
+      },
+      "name": {
+        "type": "string",
+        "description": "Snippet adı"
+      },
+      "code": {
+        "type": "string",
+        "description": "Kaydedilecek kod parçacığı"
+      },
+      "language": {
+        "type": "string",
+        "description": "Snippet dili (ör. 'python', 'powershell', 'sql')"
+      },
+      "query": {
+        "type": "string",
+        "description": "Snippet araması veya TODO filtresi"
+      },
+      "max_results": {
+        "type": "integer",
+        "description": "Azami sonuç sayısı (varsayılan 30)"
+      }
+    },
+    "required": []
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

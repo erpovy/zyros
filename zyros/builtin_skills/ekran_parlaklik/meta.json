@@ -1,5 +1,5 @@
 {
-  "description": "Ekran parlaklığını (%0-100 veya göreli +/- delta) ve Windows koyu/açık temasını ayarlar ya da mevcut durumu okur.",
+  "description": "Ekran parlaklığını (WMI/DDC-CI), koyu/açık temayı, hazır modları ve çoklu monitör bilgisini yönetir.",
   "parameters": {
     "type": "object",
     "properties": {
@@ -9,17 +9,28 @@
       },
       "delta": {
         "type": "integer",
-        "description": "Göreli parlaklık değişimi (ör. 20 artırır, -20 azaltır)"
+        "description": "Göreli parlaklık değişimi (+/-)"
       },
       "theme": {
         "type": "string",
-        "enum": ["dark", "light"],
-        "description": "dark (koyu) veya light (açık) tema"
+        "description": "dark, light veya toggle"
+      },
+      "preset": {
+        "type": "string",
+        "description": "gece, sinema, okuma, gunes veya varsayilan"
+      },
+      "night_light": {
+        "type": "boolean",
+        "description": "true ise Windows Gece Işığı ayarlarını açar"
+      },
+      "info": {
+        "type": "boolean",
+        "description": "true ise monitör, tema ve parlaklık durumunu döndürür"
       }
     },
     "required": []
   },
   "risks": [],
   "mutating": true,
-  "version": 2
+  "version": 3
 }
