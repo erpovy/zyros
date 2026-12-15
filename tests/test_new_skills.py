@@ -213,8 +213,10 @@ def test_webdriver_loopback_read_open_fill_and_no_submit(monkeypatch):
     assert not any("submit" in route for route, _ in calls)
 
 
-def test_snapshot_versions_and_restore(tmp_path):
+def test_snapshot_versions_and_restore(tmp_path, monkeypatch):
     skill = _skill("akilli_yedek")
+    fixed = skill.datetime.now()
+    monkeypatch.setattr(skill, "datetime", SimpleNamespace(now=lambda: fixed))
     root, output = tmp_path / "notlar", tmp_path / "yedek"
     root.mkdir()
     (root / "empty").mkdir()
