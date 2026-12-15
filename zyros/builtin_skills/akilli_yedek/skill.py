@@ -93,7 +93,17 @@ def _backup(root, out, paths):
                         return f"İçerik değişmedi • {previous}"
             except BadZipFile:
                 pass  # Bozuk sürümü koru, yenisini oluştur.
-        partial.rename(target)
+        # Keep same-tick versions ordered after the original .zip.
+        sequence = 0
+        while True:
+            if not os.path.lexists(target):
+                try:
+                    partial.rename(target)
+                    break
+                except FileExistsError:
+                    pass
+            sequence += 1
+            target = out / f"zyros-{key}-{stamp}_{sequence:08d}.zip"
     return f"Yeni yedek • {target} • {len(paths)} öğe."
 
 
