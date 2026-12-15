@@ -161,6 +161,12 @@ PyInstaller ve Inno Setup 6 kuruluysa aşağıdaki komut testleri çalıştırı
 .\scripts\build_release.ps1 -Versioned
 ```
 
+### GitHub Actions ile Windows yayını
+
+**Actions → Windows packages → Run workflow** ile Windows derlemesini elle deneyebilirsin. Akış testleri çalıştırır, paketleri doğrular ve temiz bir Windows çalıştırıcısında kurulum EXE'sini dener. Üç çıktı işin **Artifacts** bölümünde görünür.
+
+Yeni sürüm için `zyros/version.py` içindeki sürümle eşleşen bir etiket gönder. Örneğin sürüm `2.0.1` ise etiket `v2.0.1` olmalı. Etiket gönderimi doğrulanmış dosyalarla bir Release taslağı oluşturur. Taslağı GitHub Releases sayfasında inceleyip yayımlayabilirsin.
+
 Proje yapısı:
 - `zyros/app.py`: orkestratör.
 - `zyros/brain/`: Claude, Gemini ve yerel model.
