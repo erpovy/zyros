@@ -1,0 +1,18 @@
+{
+  "description": "Yerel Whisper ile dosyadan döküm ve görev çıkarır. Yalnız açık izinle 1–120 sn mikrofon kaydı yapar.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["tasks","transcribe","record"]},
+      "text": {"type":"string"},
+      "path": {"type":"string"},
+      "destination": {"type":"string","description":"Yeni .wav"},
+      "seconds": {"type":"integer"},
+      "consent": {"type":"boolean","description":"Yalnız katılımcıların açık izni varsa"}
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

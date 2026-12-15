@@ -1,6 +1,7 @@
 """MCP (Model Context Protocol) JSON-RPC 2.0 istemcisi (stdio ve HTTP/SSE)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -243,6 +244,12 @@ class HttpMcpClient:
         return None
 
 
+def _bind_tool(client, name):
+    def invoke(**arguments):
+        return client.call_tool(name, arguments)
+    return invoke
+
+
 class McpManager:
     """Yapılandırılmış MCP sunucularını yönetir ve araçlarını Zyros Registry'sine kaydeder."""
 
@@ -252,6 +259,7 @@ class McpManager:
         self.registry = registry
         self._lock = threading.Lock()
         self._clients: dict[str, StdioMcpClient | HttpMcpClient] = {}
+        self._tool_names: dict[str, list[str]] = {}
         self._status: dict[str, dict[str, Any]] = {}
 
     def _read_config(self) -> dict[str, dict[str, Any]]:
@@ -341,9 +349,9 @@ class McpManager:
         return self.reload_server(clean)
 
     def _disconnect_one(self, name: str) -> None:
-        prefix = f"mcp_{_slug(name)}_"
-        self.registry.remove_prefix(prefix)
         with self._lock:
+            for key in self._tool_names.pop(name, []):
+                self.registry.remove(key)
             client = self._clients.pop(name, None)
         if client is not None:
             try:
@@ -372,8 +380,11 @@ class McpManager:
             client.connect()
             tools = client.list_tools()
             s_slug = _slug(name)
-            registered = 0
+            identity = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()
+            registered = []
             for spec in tools:
+                if not isinstance(spec, dict):
+                    continue
                 tname = str(spec.get("name") or "").strip()
                 if not tname:
                     continue
@@ -382,17 +393,23 @@ class McpManager:
                 params = spec.get("inputSchema") or {"type": "object", "properties": {}, "required": []}
                 if not isinstance(params, dict):
                     params = {"type": "object", "properties": {}, "required": []}
+                if self.registry.get(reg_name):
+                    log.warning("Çakışan MCP aracı atlandı: %s", reg_name)
+                    continue
                 self.registry.add(Tool(
                     reg_name,
                     desc,
                     params,
-                    lambda _c=client, _tn=tname, **kw: _c.call_tool(_tn, kw),
+                    _bind_tool(client, tname),
                     mutating=True,
+                    scan_args=True,
+                    permission_key=f"{reg_name}:{identity}:{tname}",
                 ))
-                registered += 1
+                registered.append(reg_name)
             with self._lock:
                 self._clients[name] = client
-            st = {"name": name, "connected": True, "tools": registered, "error": ""}
+                self._tool_names[name] = registered
+            st = {"name": name, "connected": True, "tools": len(registered), "error": ""}
             self._status[name] = st
             return st
         except Exception as exc:

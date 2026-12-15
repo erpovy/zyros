@@ -50,11 +50,6 @@ def run_text() -> None:
             if text.lower() in ("çık", "exit", "quit"):
                 break
             if text:
-                if zyros.is_reset(text):
-                    if zyros.brain:
-                        zyros.brain.reset()
-                    zyros.say("Yeni bir sayfa açtım.")
-                    continue
                 zyros.busy.acquire()  # _run kilidi kendisi bırakır; terminalde eşzamanlı çalıştırılır
                 zyros._run(text)
     except (EOFError, KeyboardInterrupt):
@@ -83,6 +78,112 @@ class HudApi:
 
     def cancel_task(self) -> bool:
         return self._zyros.cancel_task(clear_queue=False) if self._zyros else False
+
+    def task_action(self, action, task_id="", event_id=0):
+        return self._zyros.task_action(action, task_id, int(event_id))
+
+    def permissions_view(self):
+        return self._zyros.permissions.view(self._zyros.registry)
+
+    def permission_set(self, key, mode):
+        return self._zyros.permissions.set(self._zyros.registry, key, mode)
+
+    def pick_folder(self):
+        import webview
+        selected = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+        return str(selected[0]) if selected else ""
+
+    def knowledge_status(self):
+        return self._zyros.knowledge.status()
+
+    def knowledge_add(self):
+        folder = self.pick_folder()
+        return self._zyros.knowledge.add_folder(folder) if folder else {"cancelled": True}
+
+    def knowledge_remove(self, path):
+        return self._zyros.knowledge.remove_folder(path)
+
+    def knowledge_reindex(self):
+        return self._zyros.knowledge.reindex()
+
+    def knowledge_search(self, query):
+        return self._zyros.knowledge.search(query)
+
+    def automation_status(self):
+        return self._zyros.automation.status()
+
+    def automation_save(self, payload):
+        return self._zyros.automation.save(payload)
+
+    def automation_delete(self, rule_id):
+        return self._zyros.automation.delete(rule_id)
+
+    def automation_toggle(self, rule_id):
+        return self._zyros.automation.toggle(rule_id)
+
+    def automation_run(self, rule_id):
+        return self._zyros.automation.run(rule_id)
+
+    def automation_learning(self, enabled):
+        return self._zyros.automation.set_learning(bool(enabled))
+
+    def watcher_undo(self):
+        return self._zyros.watchers.undo()
+
+    def watcher_undo_count(self):
+        return self._zyros.watchers.undo_count()
+
+    def routing_action(self, action, payload=None):
+        return self._zyros.routing.action(action, payload or {})
+
+    def awareness_action(self, action, payload=None):
+        hide = action == "select" and self._window is not None
+        if hide:
+            self._window.hide()
+        try:
+            return self._zyros.awareness.action(action, payload or {})
+        finally:
+            if hide:
+                self._window.show()
+
+    def mobile_action(self, action, payload=None):
+        return self._zyros.mobile.action(action, payload or {})
+
+    def store_action(self, action, payload=None):
+        if action == "pick":
+            import webview
+            picked = self._window.create_file_dialog(webview.FileDialog.OPEN,
+                                                     file_types=("Zyros yetenek paketi (*.zip)",))
+            if not picked:
+                return {"cancelled": True}
+            action, payload = "preview", {"path": str(picked[0])}
+        return self._zyros.store.action(action, payload or {})
+
+    def rollback_info(self):
+        from zyros import updater
+        return updater.rollback_info()
+
+    def rollback_update(self):
+        from zyros import updater
+        z = self._zyros
+        if not z or not getattr(self, "_quit_cb", None):
+            return {"ok": False, "message": "Uygulama henüz hazır değil."}
+        if not z._asset_dl_lock.acquire(blocking=False):
+            return {"ok": False, "message": "Önce indirme işleminin bitmesini bekleyin."}
+        try:
+            with z._queue_lock:
+                if z._restarting:
+                    return {"ok": False, "message": "Zyros yeniden başlatılıyor."}
+                if z.busy.locked() or z._queue:
+                    return {"ok": False, "message": "Önce görevlerin bitmesini bekleyin."}
+                message = updater.rollback_update()
+                z._restarting = True
+            threading.Timer(0.6, self._quit_cb).start()
+            return {"ok": True, "message": message}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+        finally:
+            z._asset_dl_lock.release()
 
     def confirm(self, approved: bool) -> None:
         if self._zyros:

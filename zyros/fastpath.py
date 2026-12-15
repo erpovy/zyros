@@ -1,7 +1,10 @@
 """Sık kullanılan net Türkçe komutlar için sıfır gecikmeli hızlı yönlendirici (LLM atlanır)."""
 from __future__ import annotations
 
+import json
 import re
+import threading
+from collections import OrderedDict
 from typing import Any, Callable
 
 from zyros import safety
@@ -10,6 +13,35 @@ from zyros.tools.registry import Registry
 from zyros.voice.wake import normalize
 
 FastMatch = tuple[str, dict[str, Any], Callable[[str], str]]
+
+# Yalnızca sabit komutların eşleşmesini tut. Araç çıktısı, kullanıcıya özel
+# hatırlatıcı metni ve arama sorgusu saklanmaz. Her çalıştırmada onay yeniden alınır.
+_CACHE: OrderedDict[str, FastMatch] = OrderedDict()
+_CACHE_LIMIT = 128
+_CACHE_LOCK = threading.Lock()
+_hits = 0
+
+
+def cache_stats() -> dict[str, int]:
+    with _CACHE_LOCK:
+        return {"size": len(_CACHE), "hits": _hits, "limit": _CACHE_LIMIT}
+
+
+def _system_summary(out: str) -> str:
+    try:
+        data = json.loads(out)
+        return f"İşlemci kullanımı yüzde {data['cpu_yüzde']}, bellek kullanımı yüzde {data['ram_yüzde']}."
+    except (ValueError, KeyError, TypeError):
+        return out
+
+
+_APP_NAMES = {
+    "not defterini ac": "notepad", "not defteri ac": "notepad",
+    "hesap makinesini ac": "calc", "hesap makinesi ac": "calc",
+    "dosya gezginini ac": "explorer", "dosya gezgini ac": "explorer",
+    "chrome ac": "chrome", "chrome u ac": "chrome", "spotify ac": "spotify",
+    "spotify i ac": "spotify", "discord ac": "discord",
+}
 
 _TIME_EXACT = {
     "saat kac",
@@ -20,9 +52,17 @@ _TIME_EXACT = {
     "tarih ne",
     "bugunun tarihi",
     "bugunun tarihi ne",
+    "simdi saat kac",
+    "saat kac oldu",
+    "saat kac simdi",
+    "saat kac acaba",
+    "bugun hangi gun",
+    "tarihi soyle",
+    "saati soyle",
 }
 _MULTI_WORDS = (" ve ", " sonra ", " ardindan ", " ayrica ")
 _VOL_RE = re.compile(r"^(?:sesi|ses seviyesini)\s+(?:yuzde\s+)?(\d{1,3})\s*(?:yap|ayarla|cevir|getir)?$")
+_BRIGHT_RE = re.compile(r"^(?:ekran )?parlakligi(?:ni)? (?:yuzde )?(\d{1,3}) ?(?:yap|ayarla|getir)$")
 _SPOTIFY_PREFIX_RE = re.compile(
     r"^(?:spotify(?:'da|'dan|'ta|'tan|da|dan|ta|tan)?\s+)(.+?)"
     r"(?:\s+(?:şarkısını|sarkisini|parçasını|parcasini|çalma listesini|calma listesini|albümünü|albumunu))?"
@@ -48,12 +88,19 @@ def _clean_spotify_query(raw: str) -> str:
 
 def match_command(command: str) -> FastMatch | None:
     """Tek niyetli net komut eşleşirse (araç_adı, argümanlar, yanıt_biçimleyici) döndürür."""
+    global _hits
     raw = (command or "").strip().strip(".,!?")
-    if not raw:
+    if not raw or len(raw) > 512:
         return None
-    norm = normalize(raw)
+    norm = " ".join(normalize(raw).split())
     if not norm or len(norm.split()) > 14:
         return None
+    with _CACHE_LOCK:
+        if norm in _CACHE:
+            _hits += 1
+            _CACHE.move_to_end(norm)
+            name, args, formatter = _CACHE[norm]
+            return name, args.copy(), formatter
 
     m_rem = _REMINDER_RE.match(raw)
     if m_rem:
@@ -72,8 +119,40 @@ def match_command(command: str) -> FastMatch | None:
     if any(sep in f" {norm} " for sep in _MULTI_WORDS):
         return None
 
-    if norm in _TIME_EXACT or (norm.startswith("saat kac") and len(norm.split()) <= 3):
+    result = _fixed_command(norm)
+    if result:
+        name, args, formatter = result
+        with _CACHE_LOCK:
+            _CACHE[norm] = result
+            if len(_CACHE) > _CACHE_LIMIT:
+                _CACHE.popitem(last=False)
+        return name, args.copy(), formatter
+
+    m_sp = _SPOTIFY_PREFIX_RE.match(raw) or _SPOTIFY_SONG_RE.match(raw)
+    if m_sp:
+        query = _clean_spotify_query(m_sp.group(1))
+        if query and "youtube" not in normalize(query):
+            return ("skill_spotify_play", {"query": query}, lambda out: out)
+    return None
+
+
+def _fixed_command(norm: str) -> FastMatch | None:
+    if norm in _TIME_EXACT:
         return ("get_datetime", {}, lambda out: f"{out}.")
+
+    if norm in _APP_NAMES:
+        return ("open_app", {"name": _APP_NAMES[norm]}, lambda out: out)
+    if norm in {"sistem durumu", "sistem durumunu goster", "sistem bilgisi", "sistem bilgilerini goster"}:
+        return ("system_info", {}, _system_summary)
+    if norm in {"hatirlaticilari listele", "hatirlaticilarimi goster", "hatirlaticilarimi listele"}:
+        return ("skill_hatirlatici_kur", {"action": "list"}, lambda out: out)
+    if norm in {"pomodoro durumu", "pomodoro ne kadar kaldi"}:
+        return ("skill_pomodoro_odak", {"action": "status"}, lambda out: out)
+    if norm in {"koyu temaya gec", "acik temaya gec"}:
+        return ("skill_ekran_parlaklik", {"theme": "dark" if norm.startswith("koyu") else "light"}, lambda out: out)
+    m_bright = _BRIGHT_RE.match(norm)
+    if m_bright and int(m_bright.group(1)) <= 100:
+        return ("skill_ekran_parlaklik", {"brightness": int(m_bright.group(1))}, lambda out: out)
 
     if norm in {"sesi kapat", "sesi sifirla"}:
         return ("set_volume", {"percent": 0}, lambda _o: "Ses seviyesini yüzde 0 yaptım.")
@@ -98,12 +177,6 @@ def match_command(command: str) -> FastMatch | None:
     if norm in {"ekrani kilitle", "bilgisayari kilitle", "oturumu kilitle"}:
         return ("lock_screen", {}, lambda _o: "Ekranı kilitledim.")
 
-    m_sp = _SPOTIFY_PREFIX_RE.match(raw) or _SPOTIFY_SONG_RE.match(raw)
-    if m_sp:
-        query = _clean_spotify_query(m_sp.group(1))
-        if query and "youtube" not in normalize(query):
-            return ("skill_spotify_play", {"query": query}, lambda out: out)
-
     return None
 
 
@@ -120,6 +193,6 @@ def try_fastpath(command: str, registry: Registry, emit: EventSink, confirm: saf
     emit("tool_result", {"name": tool_name, "result": out[:400]})
     if "PLAN_MODU_ENGELI" in out:
         return None
-    if out.startswith("HATA"):
+    if out.startswith("HATA") or "ONAYLAMADI" in out:
         return out
     return formatter(out)

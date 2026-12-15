@@ -19,6 +19,14 @@
     plan: "Önce tüm plan sunulur, sonra başlar",
   };
   const TOOL_LABELS = {
+    skill_excel_islem: "Excel", skill_word_belge: "Word", skill_eposta_asistan: "E-posta",
+    skill_toplanti_asistan: "Toplantı", skill_github_proje: "GitHub", skill_kod_incele: "Kod inceleme",
+    skill_tarayici_asistan: "Tarayıcı", skill_akilli_yedek: "Yedekleme", skill_medya_donustur: "Video",
+    skill_ag_tanilama: "Ağ tanılama", skill_akilli_ev: "Akıllı ev", skill_kopya_dosya: "Yinelenen dosyalar",
+    skill_ekran_ceviri: "Ekran çevirisi", skill_oyun_modu: "Oyun modu", skill_model_3d: "3D baskı",
+    search_knowledge: "Belgelerde ara", run_workflow: "Görev planı", manage_automations: "İş akışları",
+    load_tool: "Araç seçimi",
+    replace_selection: "Seçimi değiştir",
     run_powershell: "PowerShell komutu",
     run_python: "Python kodu",
     open_app: "Uygulama aç",
@@ -95,6 +103,10 @@
     replace_selection: "Seçili metni değiştir",
   };
   const SLASH_COMMANDS = [
+    { cmd: "/görevler", desc: "Görev merkezini aç", action: () => window.ZyrosLab.open("tasks") },
+    { cmd: "/belgeler", desc: "Bilgi tabanında ara", action: () => window.ZyrosLab.open("knowledge") },
+    { cmd: "/mağaza", desc: "Yetenek mağazasını aç", action: () => window.ZyrosLab.open("store") },
+    { cmd: "/akış", desc: "İş akışı oluştur", action: () => window.ZyrosLab.open("automation") },
     { cmd: "/yeni", desc: "Konuşma geçmişini sıfırla", action: () => submitCommand("yeni konuşma") },
     { cmd: "/ekran", desc: "Ekranda ne açık, özetle", action: () => submitCommand("Ekranda ne açık, kısaca özetle") },
     { cmd: "/oku", desc: "Ekrandaki yazıları OCR ile oku", action: () => submitCommand("Ekrandaki yazıları oku ve kısaca özetle") },
@@ -1418,7 +1430,10 @@
       if (!$("setup-modal").hidden) updateSetupProgress(d);
     },
     asr_label: (d) => { if (d.label) $("model-asr-name").textContent = d.label; },
-    confirm: (d) => showApproval(d.question),
+    confirm: (d) => {
+      window.ZyrosLab?.close();
+      showApproval(d.question);
+    },
     confirm_done: (d) => { hideApproval(); addSys(d.approved ? "Onaylandı." : "Onaylanmadı."); },
     telemetry: renderTelemetry,
     queue: (d) => renderQueue(d.items || []),
@@ -1670,6 +1685,7 @@
   }
 
   document.addEventListener("keydown", (e) => {
+    if ($("lab")?.open) return;
     if (e.key === "Escape") {
       if (!$("approval").hidden) api("confirm", false);
       else if (!$("setup-modal").hidden) closeSetupModal(false);

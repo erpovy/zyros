@@ -1,0 +1,15 @@
+{
+  "description": "Yerel ağ bağlantısı, hız, hata ve düşen paket sayaçlarını ölçer. Dışarı istek göndermez.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["status","quality"]},
+      "interface": {"type":"string"},
+      "seconds": {"type":"integer"}
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "mutating": false,
+  "version": 1
+}

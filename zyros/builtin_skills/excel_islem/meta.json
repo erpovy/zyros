@@ -1,0 +1,20 @@
+{
+  "description": "XLSX oluşturur, hücre/formül düzenler, grafik ekler veya sütunları analiz eder. Yeni kopya yazar.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["analyze","create","edit","formula","chart"]},
+      "path": {"type":"string"},
+      "destination": {"type":"string","description":"Yeni .xlsx"},
+      "sheet": {"type":"string"},
+      "rows": {"type":"array","items":{"type":"array","items":{}}},
+      "cells": {"type":"object","description":"Ör. {\"B5\":\"=SUM(B2:B4)\"}"},
+      "area": {"type":"string","description":"Ör. A1:B4"},
+      "chart": {"type":"string","enum":["bar","line"]}
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

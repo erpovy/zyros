@@ -1,6 +1,9 @@
 #ifndef AppVersion
   #define AppVersion "1.0.0"
 #endif
+#ifndef AppSource
+  #define AppSource "..\dist\Zyros"
+#endif
 
 [Setup]
 AppId={{8D6E7B42-3C9E-4A2E-9F5B-7D4F12E9C101}
@@ -34,7 +37,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "..\dist\Zyros\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\Zyros"; Filename: "{app}\Zyros.exe"; IconFilename: "{app}\Zyros.exe"

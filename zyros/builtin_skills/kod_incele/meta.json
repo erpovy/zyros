@@ -1,0 +1,16 @@
+{
+  "description": "Kodu çalıştırmadan proje dillerini, Python tanımlarını ve olası hataları inceler. Hata metnini açıklar, olası düzeltme önerir.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["analyze","explain"]},
+      "path": {"type":"string","description":"Dosya veya proje klasörü"},
+      "code": {"type":"string","description":"Dosya yerine Python kodu"},
+      "error": {"type":"string","description":"Hata mesajı veya traceback"}
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "mutating": false,
+  "version": 1
+}

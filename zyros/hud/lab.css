@@ -1,0 +1,60 @@
+#lab {
+  width: min(1000px,96vw); height: min(750px,94vh); max-height: 96vh; max-width: 98vw;
+  color-scheme: dark; padding: 0; background: var(--surface-low); color: var(--on-surface);
+  border: 1px solid var(--outline-variant); border-radius: var(--r-lg); overflow: hidden;
+  box-shadow: 0 22px 80px #000a; grid-template: auto minmax(0,1fr) / 208px minmax(0,1fr);
+}
+#lab[open] { display: grid; }
+#lab::backdrop { background: #000a; backdrop-filter: blur(5px); }
+#lab header { grid-column: 1/-1; padding: 13px 18px 13px 24px; border-bottom: 1px solid var(--outline-variant); }
+#lab nav { padding: 18px 10px; border-right: 1px solid var(--outline-variant); overflow: auto; background: var(--surface); }
+#lab nav button {
+  display: flex; gap: 12px; align-items: center; width: 100%; padding: 12px;
+  margin-bottom: 4px; white-space: nowrap; border-radius: 7px; color: var(--on-surface-variant);
+}
+#lab nav button:hover { color: var(--on-surface); background: var(--surface-mid); }
+#lab nav button[aria-current] { color: var(--primary); background: var(--surface-highest); font-weight: 600; }
+.lab-content { padding: 24px; overflow: auto; min-width: 0; scrollbar-gutter: stable; }
+.lab-page, .lab-list, .lab-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.lab-card { background: var(--surface-mid); border: 1px solid var(--outline-variant); border-radius: 9px; padding: 14px 16px; gap: 9px; }
+.lab-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; min-width: 0; }
+.lab-page { overflow-wrap: anywhere; font-size: 13.5px; line-height: 1.5; }
+.lab-page h3 { font: 600 20px/1.3 var(--font-display); }
+.lab-page h4 { font: 600 16px/1.3 var(--font-display); margin: 6px 0; }
+.lab-row > :is(h2,h3,h4,strong) { flex: 1; min-width: 108px; }
+.lab-page :is(input:not([type=checkbox],[type=radio],[type=range]),select,textarea,button) {
+  max-width: 100%; padding: 7px 11px; border-radius: var(--r); min-height: 35px;
+  color: var(--on-surface); border: 1px solid #40392c; background: var(--surface);
+}
+.lab-page :is(input,textarea,select) { min-width: 0; accent-color: var(--primary); }
+.lab-page textarea { width: 100%; resize: vertical; }
+.lab-page button { background: var(--surface-high); font-weight: 500; }
+.lab-page button.primary { background: var(--primary); border-color: transparent; color: var(--on-primary); font-weight: 600; }
+.lab-page button:not(:disabled):hover { border-color: var(--primary); filter: brightness(1.15); }
+.lab-page :disabled { cursor: default; opacity: .55; }
+.lab-page summary { cursor: pointer; padding-block: 3px; }
+.lab-page summary:hover { color: var(--primary); }
+.lab-page pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.lab-muted { color: var(--on-surface-variant); font-size: 13px; }
+#lab-note {
+  position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 2;
+  padding: 10px 16px; border: 1px solid var(--outline); background: var(--surface-highest);
+  border-radius: var(--r-md); box-shadow: 0 3px 16px #0009; pointer-events: none; overflow-wrap: anywhere;
+}
+#app-permission input { flex: 1 1 150px; }
+.lab-rule { padding: 8px 0; border-bottom: 1px solid var(--outline-variant); }
+.lab-rule div { flex: 1 1 200px; }
+.lab-rule select { width: 170px; }
+#permission-list,#app-list { gap: 2px; }
+.task-state { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+.task-state::before { content:""; width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
+.lab-task progress { width: 100%; height: 6px; accent-color: var(--primary); }
+.lab-task .task-result { white-space: pre-wrap; max-height: 170px; overflow: auto; user-select: text; }
+.lab-task .task-event { padding: 8px 0; border-top: 1px solid var(--outline-variant); }
+.lab-task .task-event span { flex: 1 1 180px; }
+@media (max-width: 775px) {
+  #lab { grid-template: auto auto minmax(0,1fr) / minmax(0,1fr); }
+  #lab nav { display: flex; padding: 6px; border-bottom: 1px solid var(--outline-variant); border-right: none; }
+  #lab nav button { padding: 8px 10px; width: auto; gap: 6px; margin: 0; }
+  .lab-content { padding: 15px; }
+}

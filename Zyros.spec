@@ -11,8 +11,10 @@ ROOT = Path(SPECPATH)
 
 datas = [
     (str(ROOT / "zyros" / "hud"), "zyros/hud"),
-    (str(ROOT / "zyros" / "builtin_skills"), "zyros/builtin_skills"),
 ]
+for asset in (ROOT / "zyros" / "builtin_skills").glob("*/*"):
+    if asset.name in {"skill.py", "meta.json"}:
+        datas.append((str(asset), str(asset.parent.relative_to(ROOT))))
 binaries = []
 hiddenimports = [
     "zyros.skill_runner",
@@ -42,6 +44,24 @@ hiddenimports = [
     "PIL.ImageFont",
     "PIL.ImageGrab",
     "pypdf",
+    "openpyxl",
+    "openpyxl.chart",
+    "openpyxl.formula.tokenizer",
+    "lxml.etree",
+    "imaplib",
+    "av",
+    "av.audio.resampler",
+    "av.video.reformatter",
+    "email.message",
+    "email.policy",
+    "email.parser",
+    "wave",
+    "webbrowser",
+    "ast",
+    "statistics",
+    "ipaddress",
+    "html.parser",
+    "xml.etree.ElementTree",
     "qrcode",
     "yaml",
     "anthropic",

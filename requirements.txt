@@ -1,11 +1,15 @@
 anthropic
+av>=14
 comtypes
+cryptography>=46.0.5
 ddgs
 faster-whisper
 httpx
 keyboard
 keyring
 numpy
+openpyxl>=3.1.5
+lxml
 pillow
 piper-tts
 psutil
@@ -16,4 +20,6 @@ pypdf
 pyperclip
 pytest
 pywebview
+qrcode
+PyYAML
 sounddevice

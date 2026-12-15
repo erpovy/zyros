@@ -1,0 +1,19 @@
+{
+  "description": "Seçilen ekran bölgesini veya görseli Windows OCR ile yerelde okur. translate yalnızca onayla okunan metni Google Çeviri'ye gönderir.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["read","translate"]},
+      "path": {"type":"string","description":"Ekran yerine görsel dosyası"},
+      "x": {"type":"integer"},
+      "y": {"type":"integer"},
+      "width": {"type":"integer"},
+      "height": {"type":"integer"},
+      "target": {"type":"string","description":"Hedef dil kodu (tr)"}
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "mutating": false,
+  "version": 1
+}

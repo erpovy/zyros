@@ -6,10 +6,13 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import subprocess
 import tempfile
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
+import zipfile
 
 import httpx
 
@@ -99,7 +102,7 @@ def check_for_update(
     assets = data.get("assets") or []
     prefer_installer = not (IS_FROZEN and (ROOT / ".portable").exists())
     asset = select_release_asset(assets, prefer_installer=prefer_installer)
-    if asset is None:
+    if asset is None or (not prefer_installer and str(asset["name"]).lower().endswith(".exe")):
         return {
             "available": False,
             "current": current_version,
@@ -123,16 +126,17 @@ def check_for_update(
     }
 
 
-def verify_sha256(file_path: Path, expected_hex: str) -> bool:
-    """Dosyanın SHA-256 özetini akış halinde hesaplayıp beklenen değerle karşılaştırır."""
+def _sha256(file_path: Path) -> str:
     h = hashlib.sha256()
     with file_path.open("rb") as fh:
-        while True:
-            buf = fh.read(262_144)
-            if not buf:
-                break
+        while buf := fh.read(262_144):
             h.update(buf)
-    return h.hexdigest().lower() == expected_hex.strip().lower()
+    return h.hexdigest()
+
+
+def verify_sha256(file_path: Path, expected_hex: str) -> bool:
+    """Dosyanın SHA-256 özetini akış halinde hesaplayıp beklenen değerle karşılaştırır."""
+    return _sha256(file_path) == expected_hex.strip().lower()
 
 
 def _parse_sha256_for_asset(sums_text: str, asset_name: str) -> str | None:
@@ -153,11 +157,16 @@ def download_update(
     on_progress: Callable[[int, str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> Path:
-    """Güncelleme paketini indirir ve varsa SHA256SUMS.txt ile doğrular."""
+    """Güncelleme paketini indirir. Dağıtılan uygulamada SHA-256 zorunludur."""
     url = str(update_info.get("download_url") or "").strip()
-    name = Path(str(update_info.get("asset_name") or "ZyrosUpdate.exe")).name
+    name = str(update_info.get("asset_name") or "ZyrosUpdate.exe")
+    sha_url = str(update_info.get("sha256_url") or "").strip()
+    if not re.fullmatch(r"Zyros[\w.+-]*\.(?:exe|zip)", name, re.I):
+        raise ValueError("Güvensiz güncelleme dosyası adı.")
     if not url:
         raise ValueError("Güncelleme indirme bağlantısı eksik.")
+    if IS_FROZEN and not sha_url:
+        raise ValueError("Güncelleme için SHA256SUMS.txt gerekli.")
 
     target_dir = dest_dir or (settings.data_dir / "updates")
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -180,13 +189,12 @@ def download_update(
             on_bytes=on_bytes, cancel_event=cancel_event, allow_resume=True, expect_binary=True,
         )
 
-        sha_url = str(update_info.get("sha256_url") or "").strip()
         if sha_url:
             notify(95, "SHA-256 doğrulaması yapılıyor…")
             sha_resp = client.get(sha_url)
             sha_resp.raise_for_status()
             expected = _parse_sha256_for_asset(sha_resp.text, name)
-            if expected and not verify_sha256(part_path, expected):
+            if not expected or not verify_sha256(part_path, expected):
                 part_path.unlink(missing_ok=True)
                 raise ValueError(f"{name} SHA-256 doğrulamasından geçemedi.")
 
@@ -195,63 +203,197 @@ def download_update(
     return final_path
 
 
+# Yedek uygulama dizinindedir. Aynı kullanıcıya ait iki kurulum birbirinin
+# yedeğini göremez. Dosya adı dışında bir konum veya çalıştırma komutu okunmaz.
+_BACKUP_NAME = re.compile(r"\.zyros-rollback-(\d+(?:\.\d+){1,3}(?:-[\w.-]+)?)-([0-9a-f]{64})\.zip")
+
+
+def _check_local(path: Path) -> None:
+    attrs = path.lstat()
+    if stat.S_ISLNK(attrs.st_mode) or getattr(attrs, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError(f"Güncelleme yolunda bağlantı kullanılamaz: {path.name}")
+
+
+def _payload_files(root: Path) -> Iterator[Path]:
+    exe, internal = root / "Zyros.exe", root / "_internal"
+    if not exe.is_file() or not internal.is_dir():
+        raise ValueError("Zyros.exe veya _internal klasörü eksik.")
+    _check_local(exe)
+    _check_local(internal)
+    if not exe.stat().st_size or not any(internal.iterdir()):
+        raise ValueError("Zyros.exe veya _internal klasörü boş.")
+    yield exe
+
+    def visit(folder: Path) -> Iterator[Path]:
+        for entry in folder.iterdir():
+            _check_local(entry)
+            if entry.is_dir():
+                yield from visit(entry)
+            elif entry.is_file():
+                yield entry
+            else:
+                raise ValueError(f"Geçersiz uygulama dosyası: {entry.name}")
+
+    yield from visit(internal)
+
+
+def _backup_current(work: Path) -> None:
+    """Yalnızca PyInstaller dosyalarını yedekle, ZIP tamamlanmadan yayımlama."""
+    temp = work / "snapshot.zip"
+    with zipfile.ZipFile(temp, "x", strict_timestamps=False) as archive:
+        for path in _payload_files(ROOT):
+            archive.write(path, path.relative_to(ROOT))
+    with zipfile.ZipFile(temp) as archive:
+        if archive.testzip() is not None:
+            raise ValueError("Geri alma yedeği doğrulanamadı.")
+    target = ROOT / f".zyros-rollback-{__version__}-{_sha256(temp)}.zip"
+    os.replace(temp, target)
+
+
+def _previous_backup() -> tuple[Path, str, str]:
+    if not IS_FROZEN:
+        raise RuntimeError("Geri alma yalnızca paketlenmiş Zyros sürümlerinde kullanılabilir.")
+    for path in sorted(ROOT.glob(".zyros-rollback-*.zip"), key=lambda p: p.lstat().st_mtime_ns, reverse=True):
+        match = _BACKUP_NAME.fullmatch(path.name)
+        if match and is_newer(__version__, match[1]) and path.is_file():
+            _check_local(path)
+            return path, match[1], match[2]
+    raise RuntimeError("Geri alınabilecek önceki bir sürüm yok.")
+
+
+def rollback_info() -> dict[str, Any]:
+    """Arayüz için hızlı durum sorgusu. Geri alırken paketin tamamı doğrulanır."""
+    try:
+        path, version, _ = _previous_backup()
+        if not zipfile.is_zipfile(path):
+            raise ValueError("Geri alma yedeği bozuk.")
+    except (OSError, ValueError, RuntimeError) as exc:
+        return {"available": False, "version": "", "message": str(exc)}
+    return {"available": True, "version": version, "message": f"Zyros v{version} sürümüne geri dönülebilir."}
+
+
+# Komut sabittir. Boşluk, tırnak, % ve & içeren yollar komut olarak yorumlanmaz.
+# Aynı diskte iki bileşeni değiştir. İkinci adımda hata olursa eskisini geri koy.
+_APPLY = r"""
+$ErrorActionPreference = 'Stop'
+$root = $env:ZYROS_UPDATE_ROOT
+$work = [IO.Path]::GetFullPath($env:ZYROS_UPDATE_WORK)
+if ([IO.Path]::GetDirectoryName($work) -ne $root -or
+    [IO.Path]::GetFileName($work) -notmatch '^\.zyros-stage-[a-z0-9_]+$' -or
+    ([IO.File]::GetAttributes($work) -band [IO.FileAttributes]::ReparsePoint)) { exit 1 }
+$exe = [IO.Path]::Combine($root, 'Zyros.exe')
+$parent = Get-Process -Id ([int]$env:ZYROS_UPDATE_PID) -ErrorAction SilentlyContinue
+if ($parent -and !$parent.WaitForExit(120000)) { exit 1 }
+try {
+    if ($env:ZYROS_UPDATE_SETUP) {
+        $hash = (Get-FileHash -LiteralPath $env:ZYROS_UPDATE_SETUP -Algorithm SHA256).Hash
+        if ($hash -ne $env:ZYROS_UPDATE_HASH) { throw 'Setup SHA-256' }
+        $argsText = '/SILENT /NORESTART /DIR="{0}"' -f $root
+        $installer = [Diagnostics.Process]::Start($env:ZYROS_UPDATE_SETUP, $argsText)
+        $installer.WaitForExit()
+        if ($installer.ExitCode -ne 0) { throw "Setup: $($installer.ExitCode)" }
+    } else {
+        $live = [IO.Path]::Combine($root, '_internal')
+        $incoming = [IO.Path]::Combine($work, 'app', '_internal')
+        $saved = [IO.Path]::Combine($work, 'saved')
+        $savedExe = [IO.Path]::Combine($work, 'saved.exe')
+        [IO.Directory]::Move($live, $saved)
+        try {
+            [IO.Directory]::Move($incoming, $live)
+            [IO.File]::Replace([IO.Path]::Combine($work, 'app', 'Zyros.exe'), $exe, $savedExe)
+        } catch {
+            if ([IO.Directory]::Exists($live)) { [IO.Directory]::Move($live, $incoming) }
+            [IO.Directory]::Move($saved, $live)
+            if (![IO.File]::Exists($exe)) { [IO.File]::Move($savedExe, $exe) }
+            throw
+        }
+    }
+    if ($env:ZYROS_UPDATE_OLD) { [IO.File]::Delete($env:ZYROS_UPDATE_OLD) }
+    [IO.Directory]::Delete($work, $true)
+} catch {
+    [IO.File]::WriteAllText([IO.Path]::Combine($work, 'error.txt'), $_.ToString())
+} finally {
+    [Diagnostics.Process]::Start($exe)
+}
+"""
+
+
+def _schedule_update(package: Path, pid: int, *, rollback: bool = False) -> None:
+    if not package.is_file() or not package.stat().st_size:
+        raise ValueError("Güncelleme paketi yok veya boş.")
+    _check_local(package)
+    if any(d.resolve().is_relative_to(ROOT / "_internal") for d in (settings.data_dir, settings.skills_dir)):
+        raise RuntimeError("Kullanıcı verileri _internal içindeyken güncelleme yapılamaz.")
+    work = Path(tempfile.mkdtemp(prefix=".zyros-stage-", dir=ROOT))
+    try:
+        setup = package.suffix.lower() == ".exe"
+        if setup:
+            setup_hash = _sha256(package)
+        else:
+            downloads._safe_extract_zip(package, work / "app")
+            list(_payload_files(work / "app"))
+        old = ""
+        if rollback:
+            list(_payload_files(ROOT))
+            # Yalnızca başarılı geri yüklemeden sonra tüketilen yedeği sil.
+            old = str(package)
+        else:
+            try:
+                previous, _, digest = _previous_backup()
+                if verify_sha256(previous, digest):
+                    old = str(previous)
+            except RuntimeError:
+                pass
+            _backup_current(work)
+        env = dict(
+            os.environ, ZYROS_UPDATE_ROOT=str(ROOT), ZYROS_UPDATE_WORK=str(work),
+            ZYROS_UPDATE_PID=str(int(pid)), ZYROS_UPDATE_OLD=old,
+            ZYROS_UPDATE_SETUP=str(package.resolve(strict=True)) if setup else "",
+            ZYROS_UPDATE_HASH=setup_hash if setup else "",
+            PYINSTALLER_RESET_ENVIRONMENT="1",
+        )
+        ps = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        subprocess.Popen(
+            [str(ps), "-NoProfile", "-NonInteractive", "-Command", _APPLY],
+            env=env, cwd=ROOT,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+            creationflags=NO_WINDOW | NEW_GROUP,
+        )
+    except Exception:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+
+
+def rollback_update() -> str:
+    """Başarılı dönüşte çağıran uygulamayı kapatır. Yardımcı işlem geri yükler."""
+    archive, version, digest = _previous_backup()
+    if not verify_sha256(archive, digest):
+        raise ValueError("Geri alma yedeği SHA-256 doğrulamasından geçemedi.")
+    _schedule_update(archive, os.getpid(), rollback=True)
+    return f"Zyros v{version} sürümüne dönülüyor. Uygulama yeniden başlatılacak."
+
+
 def launch_update_installer(downloaded_path: Path, current_pid: int | None = None) -> str:
     """İndirilen kurulum (.exe) veya taşınabilir arşivi (.zip) uygular."""
-    pid = current_pid or os.getpid()
     suffix = downloaded_path.suffix.lower()
+    if suffix not in (".exe", ".zip"):
+        raise ValueError(f"Desteklenmeyen güncelleme dosyası: {downloaded_path.name}")
+    if IS_FROZEN:
+        if suffix == ".exe" and (ROOT / ".portable").exists():
+            raise ValueError("Taşınabilir Zyros için ZIP güncellemesi gerekli.")
+        _schedule_update(downloaded_path, current_pid or os.getpid())
+        return "Güncelleme uygulanıyor. Zyros yeniden başlatılacak."
+
     if suffix == ".exe":
         subprocess.Popen(
             [str(downloaded_path), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
             creationflags=NO_WINDOW | DETACHED | NEW_GROUP,
         )
-        return "Güncelleme yükleyicisi başlatıldı; Zyros yeniden başlatılacak."
+        return "Güncelleme yükleyicisi başlatıldı. Zyros yeniden başlatılacak."
 
-    if suffix == ".zip":
-        staging = settings.data_dir / "updates" / "staging"
-        if staging.exists():
-            import shutil
-            shutil.rmtree(staging, ignore_errors=True)
-        downloads._safe_extract_zip(downloaded_path, staging)
-        exe_in_staging = staging / "Zyros.exe"
-        if not exe_in_staging.is_file():
-            found = next(staging.rglob("Zyros.exe"), None)
-            if found is not None:
-                staging = found.parent
-                exe_in_staging = found
-        if not IS_FROZEN:
-            return f"Güncelleme arşivi açıldı: {staging}"
-        if not exe_in_staging.is_file():
-            raise RuntimeError("Güncelleme arşivinde Zyros.exe bulunamadı.")
-
-        cmd_path = Path(tempfile.gettempdir()) / "zyros-apply-update.cmd"
-        src_q = str(staging)
-        dst_q = str(ROOT)
-        exe_q = str(ROOT / "Zyros.exe")
-        script = (
-            "@echo off\r\n"
-            "setlocal\r\n"
-            f":waitloop\r\n"
-            f"tasklist /FI \"PID eq {pid}\" 2>NUL | find /I \"{pid}\" >NUL\r\n"
-            "if not errorlevel 1 (\r\n"
-            "  timeout /t 1 /nobreak >NUL\r\n"
-            "  goto waitloop\r\n"
-            ")\r\n"
-            f"robocopy \"{src_q}\" \"{dst_q}\" /E /XD data skills /R:4 /W:1 >NUL\r\n"
-            f"start \"\" \"{exe_q}\"\r\n"
-            f"rmdir /s /q \"{src_q}\" >NUL 2>&1\r\n"
-            "del \"%~f0\" >NUL 2>&1\r\n"
-        )
-        cmd_path.write_text(script, encoding="utf-8")
-        subprocess.Popen(
-            ["cmd", "/c", str(cmd_path)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            creationflags=NO_WINDOW | DETACHED | NEW_GROUP,
-        )
-        return "Güncelleme uygulanıyor; Zyros yeniden başlatılacak."
-
-    raise ValueError(f"Desteklenmeyen güncelleme dosyası: {downloaded_path.name}")
+    updates = settings.data_dir / "updates"
+    updates.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix="staging-", dir=updates))
+    downloads._safe_extract_zip(downloaded_path, staging)
+    return f"Güncelleme arşivi açıldı: {staging}"

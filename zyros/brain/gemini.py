@@ -10,8 +10,9 @@ from typing import Any
 
 import httpx
 
-from zyros.brain.local import LocalBrain
 from zyros import vault
+from zyros.brain.base import Brain
+from zyros.brain.local import LocalBrain
 from zyros.config import settings
 
 KEY_NAME = "GEMINI_API_KEY"
@@ -24,12 +25,13 @@ def has_key() -> bool:
 
 class GeminiBrain(LocalBrain):
     label = "Gemini (bulut)"
+    compact_catalog = False
 
     def __init__(self, registry, facts, confirm) -> None:
         if not has_key():
             raise RuntimeError("Gemini anahtarı yok. Ayarlar panelinden ücretsiz anahtarını gir.")
         # Yerel sunucu başlatılmaz; LocalBrain.__init__ atlanır.
-        super(LocalBrain, self).__init__(registry, facts, confirm)
+        Brain.__init__(self, registry, facts, confirm)
         self.process = None
         self.messages = []
         self.model = settings.gemini_model

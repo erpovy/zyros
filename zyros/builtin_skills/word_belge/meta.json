@@ -1,0 +1,20 @@
+{
+  "description": "Başlıklı Word belgesi oluşturur veya DOCX gövdesini yeni kopyada biçimlendirir.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["create","format"]},
+      "destination": {"type":"string","description":"Yeni .docx"},
+      "path": {"type":"string"},
+      "text": {"type":"string"},
+      "title": {"type":"string"},
+      "size": {"type":"integer"},
+      "color": {"type":"string","description":"RRGGBB"},
+      "bold": {"type":"boolean"}
+    },
+    "required": ["action","destination"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

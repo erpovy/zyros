@@ -1,0 +1,16 @@
+{
+  "description": "Git durumunu gösterir, yalnızca hazırlanmış değişiklikleri işler, mevcut dalı origin'e gönderir veya uzak etiketten GitHub sürümü yayımlar.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["status","commit","push","release"]},
+      "path": {"type":"string","description":"Git deposunun kök klasörü"},
+      "message": {"type":"string","description":"Commit mesajı veya isteğe bağlı sürüm notları"},
+      "tag": {"type":"string","description":"Uzak depodaki sürüm etiketi"}
+    },
+    "required": ["action","path"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

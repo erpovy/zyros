@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zyros Mobil</title>
+  <link rel="stylesheet" href="/mobile-client.css">
+  <script defer src="/mobile-client.js"></script>
+</head>
+<body>
+  <main>
+    <header><b>ZYROS</b><span id="clock">Mobil kontrol</span></header>
+    <p id="message" role="status"></p>
+    <form id="pair">
+      <h1>Bilgisayarına bağlan</h1>
+      <p>Bu sayfanın sertifika parmak izini masaüstünde doğrula, ardından tek kullanımlık kodu gir.</p>
+      <label for="code">Eşleştirme kodu</label>
+      <input id="code" type="text" inputmode="numeric" autocomplete="off" pattern="[0-9]{10}" maxlength="10" placeholder="10 hane" required>
+      <button>Bağlan</button>
+    </form>
+    <section id="connected" hidden>
+      <form id="send">
+        <h1>Bilgisayara gönder</h1>
+        <div class="choice">
+          <label><input type="radio" name="kind" value="task" checked>Görev</label>
+          <label><input type="radio" name="kind" value="note">Günlük notu</label>
+        </div>
+        <textarea rows="4" id="text" aria-label="Mesaj" placeholder="Zyros ne yapsın?" required maxlength="2000"></textarea>
+        <button>Onaya gönder</button>
+        <p>Görevler ve notlar masaüstünde onay bekler. Paylaşılan sonuçlar aşağıda görünür.</p>
+      </form>
+      <div class="row">
+        <h2>Oturum</h2>
+        <button class="secondary" id="disconnect">Bağlantıyı kes</button>
+      </div>
+      <div id="items"></div>
+    </section>
+    <footer>Yerel bağlantı · HTTPS</footer>
+  </main>
+</body>
+</html>

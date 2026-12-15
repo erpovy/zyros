@@ -14,14 +14,16 @@ import threading
 import time
 import unicodedata
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import httpx
 import numpy as np
 
 from zyros import prefs
 from zyros.config import settings
+from zyros.voice import dialogue
 
 log = logging.getLogger(__name__)
 RATE = 16000
@@ -558,9 +560,22 @@ class Recognizer:
         return full
 
 
+_ABBREV = re.compile(r"\b(?:Dr|Prof|Doç|Sn|Av|Örn|vb|vs|No|[A-ZÇĞİÖŞÜ])\.$", re.I)
+
+
 def sentences(text: str) -> list[str]:
-    parts = re.split(r"(?<=[.!?…])\s+|\n+", text.strip())
-    return [p.strip() for p in parts if p.strip()]
+    out = []
+    pos = 0
+    for boundary in re.finditer(r"(?<=[.!?…])\s+|\n+", text):
+        piece = text[pos:boundary.start()].strip()
+        if "\n" not in boundary.group(0) and _ABBREV.search(piece):
+            continue
+        if piece:
+            out.append(piece)
+        pos = boundary.end()
+    if tail := text[pos:].strip():
+        out.append(tail)
+    return out
 
 
 _FENCED_CODE_RE = re.compile(r"(```|~~~).*?(?:\1|$)", re.S)
@@ -606,7 +621,7 @@ def clean_for_speech(text: str) -> str:
 class SentenceBuffer:
     """Akış halindeki LLM yanıtını <think>/kod bloklarını atlayarak cümlelere böler."""
 
-    _BOUNDARY = re.compile(r"(?<=[.!?…])\s+|\n+")
+    _BOUNDARY = re.compile(r"(?<=[.!?…,;:])\s+|\n+")
     _THINK_OPEN = re.compile(r"<think>", re.I)
 
     def __init__(self) -> None:
@@ -634,6 +649,11 @@ class SentenceBuffer:
         pos = 0
         for m in self._BOUNDARY.finditer(ready):
             raw_sent = ready[pos:m.start()]
+            if "\n" not in m.group(0):
+                if _ABBREV.search(raw_sent):
+                    continue
+                if raw_sent.endswith((",", ";", ":")) and len(raw_sent) < 46:
+                    continue
             cleaned = clean_for_speech(raw_sent)
             if not cleaned:
                 pos = m.end()
@@ -664,6 +684,7 @@ class SpeechStream:
         on_sentence: Callable[[str], None] | None = None,
     ) -> None:
         self._speaker = speaker
+        self._turn = speaker._turn
         self._on_level = on_level
         self._on_sentence = on_sentence
         self._buf = SentenceBuffer()
@@ -674,7 +695,7 @@ class SpeechStream:
         self._thread.start()
 
     def push(self, delta: str) -> None:
-        if self._closed or self._speaker._stop.is_set():
+        if self._closed or self._turn is not self._speaker._turn:
             return
         for sent in self._buf.feed(delta):
             self._q.put(sent)
@@ -682,30 +703,37 @@ class SpeechStream:
     def finish(self) -> bool:
         if not self._closed:
             self._closed = True
-            if not self._speaker._stop.is_set():
+            if self._turn is self._speaker._turn:
                 for sent in self._buf.flush():
                     self._q.put(sent)
             self._q.put(None)
         self._thread.join(timeout=120)
         return self.spoke_any
 
+    def _sentences(self) -> Iterable[str]:
+        while self._turn is self._speaker._turn:
+            try:
+                sentence = self._q.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if sentence is None:
+                return
+            yield sentence
+
     def _worker(self) -> None:
         import sounddevice as sd
         with self._speaker._lock:
             self._speaker._stop.clear()
+            if self._turn is not self._speaker._turn:
+                return
             self._speaker.speaking.set()
             try:
-                while True:
-                    sent = self._q.get()
-                    if sent is None:
-                        break
-                    if self._speaker._stop.is_set():
-                        continue
+                def started(sent):
                     self.spoke_any = True
                     if self._on_sentence:
                         self._on_sentence(sent)
-                    audio, rate = self._speaker.synthesize(sent)
-                    self._speaker._play(sd, audio, rate, self._on_level)
+
+                self._speaker._speak(sd, self._sentences(), self._on_level, started)
             except Exception:
                 log.exception("Akışlı seslendirme hatası")
             finally:
@@ -717,12 +745,11 @@ class SpeechStream:
 class Speaker:
     def __init__(self) -> None:
         from piper import PiperVoice
-        from piper.config import SynthesisConfig
         self.engine = current_tts_engine()
         self.voice_path = current_piper_voice()
         self.voice = PiperVoice.load(str(self.voice_path), use_cuda=False)
-        self.config = SynthesisConfig(length_scale=settings.tts_length_scale, volume=0.9)
         self._stop = threading.Event()
+        self._turn = object()  # İptalden sonra yeni akış eski durdurma bayrağını devralmaz.
         self._lock = threading.Lock()  # aynı anda tek konuşma
         self.speaking = threading.Event()
         self._zonos_warned = False
@@ -778,9 +805,11 @@ class Speaker:
                 proc.kill()
 
     def _synthesize_piper(self, text: str) -> tuple[np.ndarray, int]:
+        from piper.config import SynthesisConfig
+        config = SynthesisConfig(**dialogue.profile.piper_options(settings.tts_length_scale))
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wav:
-            self.voice.synthesize_wav(text, wav, syn_config=self.config)
+            self.voice.synthesize_wav(text, wav, syn_config=config)
         return _wav_bytes_to_pcm(buf.getvalue())
 
     def _synthesize_zonos_http(self, text: str) -> tuple[np.ndarray, int]:
@@ -848,28 +877,48 @@ class Speaker:
 
     def _say_locked(self, sd, text: str, on_level) -> None:
         try:
-            for sentence in sentences(clean_for_speech(text)):
-                if self._stop.is_set():
-                    break
-                audio, rate = self.synthesize(sentence)
-                self._play(sd, audio, rate, on_level)
+            self._speak(sd, sentences(clean_for_speech(text)), on_level)
         finally:
             self.speaking.clear()
             if on_level:
                 on_level(0.0)
+
+    def _speak(self, sd, parts: Iterable[str], on_level, on_sentence=None) -> None:
+        """Oynatma sürerken en fazla bir sonraki cümleyi hazırla."""
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="tts-play") as player:
+            playing = None
+            for sentence in parts:
+                if self._stop.is_set():
+                    break
+                audio, rate = self.synthesize(sentence)
+                if playing is not None:
+                    playing.result()
+                if self._stop.is_set():
+                    break
+                if on_sentence:
+                    on_sentence(sentence)
+                playing = player.submit(self._play, sd, audio, rate, on_level)
+            if playing is not None:
+                playing.result()
 
     def _play(self, sd, audio: np.ndarray, rate: int, on_level) -> None:
         block = rate // 20
         with sd.OutputStream(samplerate=rate, channels=1, dtype="int16") as stream:
             for start in range(0, len(audio), block):
                 if self._stop.is_set():
+                    stream.abort()
                     return
                 chunk = audio[start:start + block]
+                if dialogue.profile.echo:
+                    dialogue.playback.output(chunk, rate)
                 stream.write(chunk.reshape(-1, 1))
+                if start == 0:
+                    dialogue.timings.mark("audio")
                 if on_level:
                     on_level(min(1.0, float(np.sqrt(np.mean((chunk / 32768.0) ** 2))) * 6))
 
     def stop(self) -> None:
+        self._turn = object()
         self._stop.set()
 
 

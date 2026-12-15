@@ -7,6 +7,7 @@
 <link rel="icon" type="image/svg+xml" href="zyros-icon.svg">
 <link rel="shortcut icon" href="zyros.ico">
 <link rel="stylesheet" href="hud.css">
+<link rel="stylesheet" href="lab.css">
 </head>
 <body data-state="booting" data-booting="1">
   <!-- Çevrimdışı satır içi simge seti -->
@@ -100,6 +101,9 @@
         </button>
         <button id="pin-toggle" type="button" class="icon-btn" aria-pressed="false" title="Pencereyi üstte tut" aria-label="Pencereyi üstte tut">
           <svg class="ic" aria-hidden="true"><use href="#i-pin"/></svg>
+        </button>
+        <button id="lab-open" type="button" class="icon-btn" title="Görev merkezi (Ctrl+Shift+J)" aria-label="Görev merkezi" aria-haspopup="dialog">
+          <svg class="ic" aria-hidden="true"><use href="#i-pending"/></svg>
         </button>
         <button id="compact-toggle" type="button" class="icon-btn" aria-pressed="false" title="Mini Mod (Kayan Asistan)" aria-label="Mini Mod">
           <svg class="ic" aria-hidden="true"><use href="#i-sparkle"/></svg>
@@ -652,7 +656,7 @@
         </label>
         <button type="button" id="create-shortcut" class="btn-secondary"><span class="label-lg">Masaüstüne Zyros kısayolu oluştur</span></button>
         <div class="row sys-actions">
-          <span id="app-version" class="mono-sm muted">Zyros v1.2.0</span>
+          <span id="app-version" class="mono-sm muted">Zyros v2.0.0</span>
           <div class="row">
             <button type="button" id="open-setup-btn" class="btn-secondary"><span class="label-lg">Bağımlılık Kurulum Ekranı</span></button>
             <button type="button" id="check-update-btn" class="btn-secondary"><span class="label-lg">Güncellemeleri Denetle</span></button>
@@ -704,10 +708,67 @@
     </div>
   </div>
 
+<dialog id="lab" aria-labelledby="lab-title">
+  <header class="lab-row">
+    <h2 id="lab-title" class="headline-md">Görev merkezi</h2>
+    <button id="lab-close" class="icon-btn" type="button" aria-label="Kapat" title="Kapat (Esc)">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M5 19L19 5" stroke="currentColor" stroke-width="2"/></svg>
+    </button>
+  </header>
+  <nav aria-label="Görev merkezi bölümleri"></nav>
+  <div class="lab-content">
+    <section id="lab-tasks" class="lab-page" hidden>
+      <div class="lab-row">
+        <h3>Bu sohbetteki görevler</h3>
+        <select id="task-filter" aria-label="Görevleri filtrele">
+          <option value="all">Tümü</option>
+          <option value="active">Devam edenler</option>
+          <option value="retry">Yarım kalanlar</option>
+          <option value="undo">Geri alınabilenler</option>
+        </select>
+        <button type="button" id="task-create" class="primary">İş akışı oluştur</button>
+      </div>
+      <div class="lab-muted" id="task-count"></div>
+      <div class="lab-list" id="task-list"></div>
+    </section>
+    <section id="lab-automation" class="lab-page" hidden></section>
+    <section id="lab-knowledge" class="lab-page" hidden></section>
+    <section id="lab-awareness" class="lab-page" hidden></section>
+    <section id="lab-routing" class="lab-page" hidden></section>
+    <section id="lab-store" class="lab-page" hidden></section>
+    <section id="lab-mobile" class="lab-page" hidden></section>
+    <section id="lab-permissions" class="lab-page" hidden>
+      <h3>İzinler ve güncellemeler</h3>
+      <section class="lab-card">
+        <div class="lab-row"><strong>Önceki sürüm</strong><button id="lab-rollback" disabled>Geri dön</button></div>
+        <p id="rollback-info" class="lab-muted"></p>
+      </section>
+      <h4>Uygulama izinleri</h4>
+      <p class="lab-muted">Açma, odaklanma ve etkin pencereye gönderilen komutlar için geçerlidir. Genel sistem komutlarını veya betikleri sınırlandırmaz.</p>
+      <form id="app-permission" class="lab-row">
+        <input aria-label="Uygulama adı" placeholder="Örn. notepad.exe" maxlength="100" required>
+        <select aria-label="Uygulama izni"><option value="ask">Her seferinde sor</option><option value="deny">Engelle</option><option value="allow">İzin ver</option></select>
+        <button class="primary">Kural ekle</button>
+      </form>
+      <div id="app-list" class="lab-list"></div>
+      <div class="lab-row"><h4>Araç izinleri</h4><input type="search" id="permission-filter" placeholder="Araç veya MCP ara" aria-label="Araç ara"></div>
+      <p class="lab-muted">MCP araçları varsayılan olarak onay ister. İzin verseniz de hassas işlemler için onay gerekir.</p>
+      <div id="permission-list" class="lab-list"></div>
+    </section>
+  </div>
+  <div id="lab-note" role="status" aria-live="polite" hidden></div>
+</dialog>
 <script src="cube-wave.js"></script>
 <script src="speaking-orb.js"></script>
 <script src="dictation-dune.js"></script>
 <script src="flux-loader.js"></script>
 <script src="hud.js"></script>
+<script src="lab.js"></script>
+<script src="knowledge.js"></script>
+<script src="mobile.js"></script>
+<script src="automation.js"></script>
+<script src="awareness.js"></script>
+<script src="routing.js"></script>
+<script src="store.js"></script>
 </body>
 </html>

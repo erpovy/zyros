@@ -14,13 +14,14 @@ from zyros.brain.base import (
     TASK_CANCELLED_REPLY,
     Brain,
     EventSink,
+    FailedReply,
     TaskCancelled,
     ToolLoopGuard,
     build_seed_messages,
     compact_messages,
     image_media_type,
 )
-from zyros.brain.prompt import stamp, system_prompt
+from zyros.brain.prompt import stamp
 from zyros.config import settings
 from zyros.tools.registry import Registry
 
@@ -58,6 +59,7 @@ class ClaudeBrain(Brain):
         except anthropic.APIError as exc:
             log.error("Claude görüntü hatası: %s", exc)
             raise RuntimeError(f"Claude görüntüyü işleyemedi: {type(exc).__name__}.") from exc
+        self._count_usage(getattr(response, "usage", None), [prompt, image_b64], response.content)
         return "".join(b.text for b in response.content if b.type == "text").strip()
 
     def _tools(self) -> list[dict[str, Any]]:
@@ -68,7 +70,7 @@ class ClaudeBrain(Brain):
         return self.client.beta.messages.create(
             model=settings.claude_model,
             max_tokens=16000,
-            system=system_prompt(self.facts()),
+            system=self._system_prompt(),
             tools=self._tools(),
             messages=self.messages,
             thinking={"type": "adaptive"},
@@ -87,7 +89,7 @@ class ClaudeBrain(Brain):
             with self.client.beta.messages.stream(
                 model=settings.claude_model,
                 max_tokens=16000,
-                system=system_prompt(self.facts()),
+                system=self._system_prompt(),
                 tools=self._tools(),
                 messages=self.messages,
                 thinking={"type": "adaptive"},
@@ -159,23 +161,24 @@ class ClaudeBrain(Brain):
                     raise
                 except anthropic.AuthenticationError:
                     self.reset()  # yarım tur geçmişi bozmasın
-                    return "Claude kimlik doğrulaması başarısız. API anahtarını kontrol et."
+                    return FailedReply("Claude kimlik doğrulaması başarısız. API anahtarını kontrol et.")
                 except anthropic.RateLimitError:
                     self.reset()  # yarım tur geçmişi bozmasın
-                    return "Claude şu an hız sınırında, biraz sonra tekrar dene."
+                    return FailedReply("Claude şu an hız sınırında, biraz sonra tekrar dene.")
                 except anthropic.APIConnectionError:
                     self.reset()  # yarım tur geçmişi bozmasın
-                    return "Claude sunucusuna bağlanamadım. İnternet bağlantını kontrol et."
+                    return FailedReply("Claude sunucusuna bağlanamadım. İnternet bağlantını kontrol et.")
                 except anthropic.APIStatusError as exc:
                     self.reset()  # yarım tur geçmişi bozmasın
                     log.error("Claude API hatası: %s", exc)
-                    return f"Claude hata verdi: {exc.status_code}."
+                    return FailedReply(f"Claude hata verdi: {exc.status_code}.")
+                self._count_usage(getattr(response, "usage", None), self.messages, response.content)
                 if self.is_cancelled():
                     raise TaskCancelled()
                 self.messages.append({"role": "assistant", "content": response.content})
 
                 if response.stop_reason == "refusal":
-                    return "Bu isteği yerine getiremiyorum."
+                    return FailedReply("Bu isteği yerine getiremiyorum.")
                 if response.stop_reason == "pause_turn":
                     continue
                 calls = [b for b in response.content if b.type == "tool_use"]
@@ -205,9 +208,9 @@ class ClaudeBrain(Brain):
                 self.messages.append({"role": "user", "content": results})
                 if guard.end_step(had_block, executed_any):
                     self.messages.append({"role": "assistant", "content": [{"type": "text", "text": LOOP_ABORT_REPLY}]})
-                    return LOOP_ABORT_REPLY
+                    return FailedReply(LOOP_ABORT_REPLY)
             self.reset()  # son mesaj araç sonucu; yeni tur temiz başlasın
-            return "Adım sınırına ulaştım; görev yarım kalmış olabilir."
+            return FailedReply("Adım sınırına ulaştım, görev yarım kalmış olabilir.")
         except TaskCancelled:
             del self.messages[turn_start:]
             return TASK_CANCELLED_REPLY

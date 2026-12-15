@@ -1,4 +1,4 @@
-"""Yerleşik 31 yetenek paketi ve SkillManager builtin_root testleri."""
+"""Yerleşik yetenek paketi ve SkillManager builtin_root testleri."""
 from __future__ import annotations
 
 import importlib.util
@@ -47,6 +47,9 @@ EXPECTED_SKILLS = {
     "gunluk_brifing_rutin",
     "kod_proje_araci",
     "qr_kod",
+    "excel_islem", "word_belge", "eposta_asistan", "toplanti_asistan", "github_proje",
+    "kod_incele", "tarayici_asistan", "akilli_yedek", "medya_donustur", "ag_tanilama",
+    "akilli_ev", "kopya_dosya", "ekran_ceviri", "oyun_modu", "model_3d",
 }
 
 
@@ -58,7 +61,7 @@ def _load_module(name: str):
     return mod
 
 
-def test_all_14_builtin_skills_load_and_validate(tmp_path):
+def test_all_builtin_skills_load_and_validate(tmp_path):
     assert BUILTIN_SKILLS_DIR.is_dir()
     found_dirs = {p.name for p in BUILTIN_SKILLS_DIR.iterdir() if p.is_dir()}
     assert found_dirs == EXPECTED_SKILLS

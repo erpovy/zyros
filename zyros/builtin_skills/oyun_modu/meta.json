@@ -1,0 +1,14 @@
+{
+  "description": "CPU ve bellek durumunu gösterir. Belirtilen Windows oyun sürecinin önceliğini normalin bir üstüne çıkarır veya önceki düzeye geri alır.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["status","boost","restore"]},
+      "pid": {"type":"integer","description":"boost ve restore için oyun süreç kimliği"}
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

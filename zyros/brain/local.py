@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import subprocess
+import threading
 from pathlib import Path
 import time
 from typing import Any, Callable
@@ -24,14 +25,16 @@ from zyros.brain.base import (
     TASK_CANCELLED_REPLY,
     Brain,
     EventSink,
+    FailedReply,
     TaskCancelled,
     ToolLoopGuard,
     build_seed_messages,
     compact_messages,
     image_media_type,
 )
-from zyros.brain.prompt import stamp, system_prompt
+from zyros.brain.prompt import stamp
 from zyros.config import settings
+from zyros.voice.wake import normalize
 
 log = logging.getLogger(__name__)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -40,6 +43,7 @@ MAX_HISTORY_MESSAGES = 40
 KEEP_RECENT_MESSAGES = 16
 MIN_MODEL_BYTES = 100 * 1024 ** 2   # daha küçük .gguf dosyaları (ör. mmproj, test) model değildir
 STOP_TIMEOUT = 15
+TOOL_SCHEMA_BUDGET = 23900
 
 
 def current_llama_server() -> Path:
@@ -288,13 +292,15 @@ def choose_kv_and_ctx(model: Path, vram_gb: float | None, mmproj: Path | None = 
     return "q8_0", settings.llama_ctx
 
 
-def start_server(model: Path, mmproj: Path | None = None, api_key: str = "") -> subprocess.Popen | None:
+def start_server(model: Path, mmproj: Path | None = None, api_key: str = "",
+                 *, replace_server: bool = True) -> subprocess.Popen | None:
     port = settings.llama_url.rsplit(":", 1)[-1].strip("/")
     if server_alive():
         running = served_model()
         if running and Path(running).resolve() == model.resolve():
             return None
-        _stop_zyros_server(port)
+        if replace_server:
+            _stop_zyros_server(port)
         if server_alive():
             if running:
                 raise RuntimeError(f"{port} portunda başka bir model çalışıyor ({Path(running).stem}); önce onu kapat.")
@@ -304,11 +310,20 @@ def start_server(model: Path, mmproj: Path | None = None, api_key: str = "") -> 
         raise RuntimeError(f"Yerel model bulunamadı: {exe} / {model}")
     kv_type, ctx = choose_kv_and_ctx(model, _gpu_vram_gb(), mmproj=mmproj)
     threads = _physical_threads()
+    batch, ubatch = settings.llama_batch, settings.llama_ubatch
+    from zyros.routing import launch_limits
+    limits = launch_limits(settings.data_dir)
+    if limits:
+        ctx = min(ctx, limits["context"])
+        if settings.llama_threads <= 0:
+            threads = min(threads, limits["threads"])
+        batch = min(batch, limits["batch"])
+        ubatch = min(batch, ubatch, limits["ubatch"])
     # -ngl verilmez: --fit katmanları GPU belleğine sığacak kadar yerleştirir (büyük modeller de açılır).
     cmd = [str(exe), "-m", str(model), "--host", "127.0.0.1", "--port", port,
            "-c", str(ctx), "-t", str(threads), "--fit", "on", "-np", "1", "-fa", "on",
            "-ctk", kv_type, "-ctv", kv_type,
-           "-b", str(settings.llama_batch), "-ub", str(settings.llama_ubatch),
+           "-b", str(batch), "-ub", str(ubatch),
            "--jinja", "--reasoning-format", "deepseek", "--alias", "zyros-local"]
     if settings.llama_cpu_moe > 0:
         cmd += ["--n-cpu-moe", str(settings.llama_cpu_moe)]
@@ -316,7 +331,7 @@ def start_server(model: Path, mmproj: Path | None = None, api_key: str = "") -> 
     if api_key:
         cmd += ["--api-key", api_key]
     log.info("llama-server: %s (ctx=%d, kv=%s, b=%d/%d, t=%d)",
-             model.name, ctx, kv_type, settings.llama_batch, settings.llama_ubatch, threads)
+             model.name, ctx, kv_type, batch, ubatch, threads)
     with (settings.data_dir / "llama-server.log").open("w", encoding="utf-8") as log_file:
         proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
                                 cwd=str(exe.parent))
@@ -348,7 +363,7 @@ def _short_desc(text: str, limit: int) -> str:
 def _compact_parameters(params: dict[str, Any]) -> dict[str, Any]:
     """Yerel modelin bağlamını şişirmemek için parametre şemasını sadeleştirir."""
     props = params.get("properties")
-    if not isinstance(props, dict) or not props:
+    if not isinstance(props, dict):
         return params
     compact_props: dict[str, Any] = {}
     for key, spec in props.items():
@@ -362,24 +377,58 @@ def _compact_parameters(params: dict[str, Any]) -> dict[str, Any]:
         compact_props[key] = item
     out = dict(params)
     out["properties"] = compact_props
+    if out.get("required") == []:
+        del out["required"]
     return out
 
 
 def _tools_compact_entry(tool) -> dict[str, Any]:
-    return {
-        "type": "function",
-        "function": {
-            "name": tool.name,
-            "description": _short_desc(tool.description, 56),
-            "parameters": _compact_parameters(tool.parameters),
-        },
-    }
+    fn = {"name": tool.name, "description": _short_desc(tool.description, 56)}
+    params = _compact_parameters(tool.parameters)
+    # OpenAI biçiminde parametresiz işlevlerde parameters isteğe bağlıdır.
+    if params != {"type": "object", "properties": {}}:
+        fn["parameters"] = params
+    return {"type": "function", "function": fn}
+
+
+def _tool_terms(text: str) -> set[str]:
+    return {s[:5] for s in normalize(text).split() if len(s) >= 3}
+
+
+def _turn_catalog(tools, terms, requested, budget):
+    """Bağlamı korurken diğer araçların şemalarını da seçilebilir tut."""
+    common = {"search_knowledge", "get_datetime", "web_search", "open_app", "remember",
+              "run_workflow", "manage_automations", "list_screen_elements", "read_screen_text",
+              "click_element", "type_into", "list_dir", "read_file", "write_file"}
+
+    def priority(entry):
+        fn = entry["function"]
+        name = fn["name"]
+        score = 4 * len(terms & _tool_terms(name)) + len(terms & _tool_terms(fn["description"]))
+        return (name == requested, score, name in common)
+
+    # Şeması o turda sığmayan araçlar, adıyla bir sonraki çağrıya alınabilir.
+    names = [t["function"]["name"] for t in tools]
+    more = {"type": "function", "function": {
+        "name": "load_tool", "description": "Listede olmayan aracı adıyla yükle, sonraki çağrıda kullan.",
+        "parameters": {"type": "object", "properties": {"name": {"type": "string", "enum": names}},
+                       "required": ["name"]}}}
+    room = budget - len(json.dumps([more], ensure_ascii=False))
+    selected = []
+    for entry in sorted(tools, key=priority, reverse=True):
+        cost = len(json.dumps(entry, ensure_ascii=False)) + 2
+        if cost <= room or entry["function"]["name"] == requested:
+            selected.append(entry)
+            names.remove(entry["function"]["name"])
+            room -= cost
+    return selected + [more] if names else selected
 
 
 class LocalBrain(Brain):
     """OpenAI uyumlu /chat/completions araç döngüsü; alt sınıflar uç noktayı değiştirir."""
     label = "Yerel (gemma-4)"
     model = "zyros-local"
+    compact_catalog = True
 
     @property
     def endpoint(self) -> str:
@@ -389,13 +438,19 @@ class LocalBrain(Brain):
         token = getattr(self, "_api_key", "")
         return {"Authorization": f"Bearer {token}"} if token else {}
 
-    def __init__(self, registry, facts, confirm) -> None:
+    def _network_options(self) -> dict[str, bool]:
+        # Özel isteklerin ortam değişkenleriyle yapılandırılmış bir vekil sunucuya gitmesini engelle.
+        return {"trust_env": False} if getattr(self, "loopback_only", False) else {}
+
+    def __init__(self, registry, facts, confirm, *, replace_server: bool = True) -> None:
         super().__init__(registry, facts, confirm)
         self.model_path = current_model()
         self.label = f"Yerel ({self.model_path.stem})"
         self.mmproj = find_mmproj(self.model_path)
         token = local_api_key()
-        self.process = start_server(self.model_path, self.mmproj, api_key=token)
+        self._server_lock = threading.RLock()
+        self._sleeping = False
+        self.process = start_server(self.model_path, self.mmproj, api_key=token, replace_server=replace_server)
         self._api_key = token
         self.messages: list[dict[str, Any]] = []
 
@@ -406,20 +461,62 @@ class LocalBrain(Brain):
         self.messages = build_seed_messages(rows)
 
     def close(self) -> None:
-        if self.process and self.process.poll() is None:
+        # Gemini ve mevcut bir sunucuya bağlanan istemciler sürecin sahibi değildir.
+        if not hasattr(self, "_server_lock"):
+            return
+        with self._server_lock:
+            self.unload()
+            self._sleeping = False
+
+    def unload(self) -> bool:
+        """Yalnızca kendimizin başlattığı modeli durdur, konuşmayı koru."""
+        if not hasattr(self, "_server_lock"):
+            return False
+        with self._server_lock:
+            if not self.process or self.process.poll() is not None:
+                return False
             self.process.terminate()
             try:
                 self.process.wait(STOP_TIMEOUT)  # port boşalsın; yeni model hemen başlatılabilsin
             except subprocess.TimeoutExpired:
                 self.process.kill()
+                self.process.wait(STOP_TIMEOUT)
+            self.process = None
+            self._sleeping = True
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline and server_alive():
                 time.sleep(0.15)
-        else:
-            _stop_zyros_server(settings.llama_url.rsplit(":", 1)[-1].strip("/"))
+            return True
+
+    def ensure_ready(self) -> None:
+        if not getattr(self, "_sleeping", False):
+            return
+        with self._server_lock:
+            if self._sleeping:
+                self.process = start_server(self.model_path, self.mmproj, api_key=self._api_key, replace_server=False)
+                self._sleeping = False
 
     def _tools(self) -> list[dict[str, Any]]:
-        return [_tools_compact_entry(t) for t in self.registry.all()]
+        tools = [_tools_compact_entry(t) for t in self.registry.all()]
+        if not self.compact_catalog:
+            return tools
+        size = len(json.dumps(tools, ensure_ascii=False))
+        if getattr(self, "model_path", None):
+            limited = settings.llama_ctx <= 8192 or getattr(self, "token_limit", 4096) <= 2048
+            budget = 11500 if limited else 19400
+            if size > budget:
+                return _turn_catalog(tools, getattr(self, "_terms", set()), getattr(self, "_requested", ""), budget)
+        if size > TOOL_SCHEMA_BUDGET:
+            # Önce adı ve eylemleri açıklayıcı olan yeteneklerin açıklamalarını
+            # çıkar. Tipler, seçimler ve zorunlu parametreler daima korunur.
+            functions = [t["function"] for t in tools]
+            functions.sort(key=lambda f: (f["name"].startswith("skill_"), len(f["name"])), reverse=True)
+            for fn in functions:
+                desc = fn.pop("description")
+                size -= len('"description": , ') + len(json.dumps(desc, ensure_ascii=False))
+                if size <= TOOL_SCHEMA_BUDGET:
+                    break
+        return tools
 
     def _extra_body(self) -> dict[str, Any]:
         if settings.llama_thinking:
@@ -427,21 +524,26 @@ class LocalBrain(Brain):
         return {"chat_template_kwargs": {"enable_thinking": False}}
 
     def _call(self) -> dict[str, Any]:
-        body = {"model": self.model, "messages": [{"role": "system", "content": system_prompt(self.facts())}, *self.messages],
-                "tools": self._tools(), "temperature": 0.4, "top_p": 0.95, "max_tokens": 4096,
+        body = {"model": self.model, "messages": [{"role": "system", "content": self._system_prompt()}, *self.messages],
+                "tools": self._tools(), "temperature": 0.4, "top_p": 0.95, "max_tokens": getattr(self, "token_limit", 4096),
                 **self._extra_body()}
-        resp = httpx.post(self.endpoint, json=body, headers=self.headers(), timeout=300)
+        resp = httpx.post(self.endpoint, json=body, headers=self.headers(), timeout=300, **self._network_options())
         resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]
+        payload = resp.json()
+        message = payload["choices"][0]["message"]
+        self._count_usage(payload.get("usage"), body, message)
+        return message
 
     def _stream_call(
         self,
         on_delta: Callable[[str], None],
         on_thinking: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        body = {"model": self.model, "messages": [{"role": "system", "content": system_prompt(self.facts())}, *self.messages],
-                "tools": self._tools(), "temperature": 0.4, "top_p": 0.95, "max_tokens": 4096, "stream": True,
+        body = {"model": self.model, "messages": [{"role": "system", "content": self._system_prompt()}, *self.messages],
+                "tools": self._tools(), "temperature": 0.4, "top_p": 0.95, "max_tokens": getattr(self, "token_limit", 4096),
+                "stream": True, "stream_options": {"include_usage": True},
                 **self._extra_body()}
+        usage = None
         content_parts: list[str] = []
         tool_calls_by_idx: dict[int, dict[str, Any]] = {}
         pending = ""
@@ -493,7 +595,8 @@ class LocalBrain(Brain):
                     pending = ""
 
         try:
-            with httpx.stream("POST", self.endpoint, json=body, headers=self.headers(), timeout=300) as resp:
+            with httpx.stream("POST", self.endpoint, json=body, headers=self.headers(), timeout=300,
+                              **self._network_options()) as resp:
                 self._active_stream = resp
                 resp.raise_for_status()
                 for raw_line in resp.iter_lines():
@@ -509,6 +612,7 @@ class LocalBrain(Brain):
                         chunk = json.loads(payload)
                     except json.JSONDecodeError:
                         continue
+                    usage = chunk.get("usage") or usage
                     choices = chunk.get("choices") or []
                     if not choices:
                         continue
@@ -542,7 +646,9 @@ class LocalBrain(Brain):
             raise TaskCancelled()
         route_content("", flush=True)
         calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx)]
-        return {"content": "".join(content_parts), **({"tool_calls": calls} if calls else {})}
+        message = {"content": "".join(content_parts), **({"tool_calls": calls} if calls else {})}
+        self._count_usage(usage, body, message)
+        return message
 
     def vision_error_message(self) -> str:
         return (f"{self.label} görüntüyü işleyemedi; bu model ekranı göremiyor olabilir "
@@ -550,12 +656,13 @@ class LocalBrain(Brain):
                 "look_at_screen aracını tekrar çağırma; ekranı okumak için read_screen_text veya list_screen_elements kullan.")
 
     def see(self, prompt: str, image_b64: str) -> str:
+        self.ensure_ready()
         body = {"model": self.model, "max_tokens": 800, "temperature": 0.2,
                 "messages": [{"role": "user", "content": [
                     {"type": "text", "text": prompt},
                     {"type": "image_url", "image_url": {"url": f"data:{image_media_type(image_b64)};base64,{image_b64}"}}]}]}
         try:
-            resp = httpx.post(self.endpoint, json=body, headers=self.headers(), timeout=180)
+            resp = httpx.post(self.endpoint, json=body, headers=self.headers(), timeout=180, **self._network_options())
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
             log.error("Görüntü isteği reddedildi: %s %s", exc.response.status_code, exc.response.text[:300])
@@ -565,9 +672,11 @@ class LocalBrain(Brain):
         except httpx.HTTPError as exc:
             log.error("Görüntü isteği başarısız: %s", exc)
             raise RuntimeError(self.error_message(exc)) from exc
-        choices = resp.json().get("choices") or []
+        payload = resp.json()
+        choices = payload.get("choices") or []
         if not choices:
             raise RuntimeError(f"{self.label} görüntü için boş yanıt döndürdü.")
+        self._count_usage(payload.get("usage"), body, choices[0]["message"])
         return (choices[0]["message"].get("content") or "").strip()
 
     def error_message(self, exc: httpx.HTTPError) -> str:
@@ -579,6 +688,9 @@ class LocalBrain(Brain):
 
     def respond(self, text: str, emit: EventSink, images: list[str] | None = None) -> str:
         self.clear_cancel()
+        self.ensure_ready()
+        self._terms = _tool_terms(text[:1200])
+        self._requested = ""
         if len(self.messages) > MAX_HISTORY_MESSAGES:
             self.messages = compact_messages(self.messages, MAX_HISTORY_MESSAGES, KEEP_RECENT_MESSAGES)
         turn_start = len(self.messages)
@@ -615,7 +727,7 @@ class LocalBrain(Brain):
                         raise TaskCancelled() from exc
                     self.reset()
                     log.error("%s hatası: %s", self.label, exc)
-                    return self.error_message(exc)
+                    return FailedReply(self.error_message(exc))
                 if self.is_cancelled():
                     raise TaskCancelled()
                 calls = message.get("tool_calls") or []
@@ -646,7 +758,15 @@ class LocalBrain(Brain):
                             log.warning("Araç tekrar döngüsü engellendi: %s", name)
                         else:
                             executed_any = True
-                            output = self.registry.execute(name, args, self.confirm)
+                            if name == "load_tool" and getattr(self, "model_path", None):
+                                wanted = str(args.get("name", ""))
+                                if self.registry.get(wanted):
+                                    self._requested = wanted
+                                    output = f"{wanted} hazır. Şimdi parametreleriyle çağır."
+                                else:
+                                    output = "HATA: Araç bulunamadı."
+                            else:
+                                output = self.registry.execute(name, args, self.confirm)
                             guard.record(name, args, output)
                     emit("tool_result", {"name": name, "result": output[:1200]})
                     self.messages.append({"role": "tool", "tool_call_id": call.get("id", name), "content": output})
@@ -654,9 +774,9 @@ class LocalBrain(Brain):
                         raise TaskCancelled()
                 if guard.end_step(had_block, executed_any):
                     self.messages.append({"role": "assistant", "content": LOOP_ABORT_REPLY})
-                    return LOOP_ABORT_REPLY
+                    return FailedReply(LOOP_ABORT_REPLY)
             self.reset()
-            return "Adım sınırına ulaştım; görev yarım kalmış olabilir."
+            return FailedReply("Adım sınırına ulaştım, görev yarım kalmış olabilir.")
         except TaskCancelled:
             del self.messages[turn_start:]
             return TASK_CANCELLED_REPLY

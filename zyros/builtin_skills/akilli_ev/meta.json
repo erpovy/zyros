@@ -1,0 +1,14 @@
+{
+  "description": "Home Assistant cihaz durumlarını okur. Lamba, fan ve anahtarı kimliğiyle kontrol eder.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["status","on","off"]},
+      "entity_id": {"type":"string","description":"Ör. light.salon"}
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

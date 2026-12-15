@@ -41,6 +41,51 @@ Windows bilgisayarını sesle yöneten, görevleri araçlarla gerçekten yapan v
 - **Önce Planla** modu yalnızca istemle değil araç düzeyinde de kilitlidir: sistem/dosya değiştiren araçlar sen planı onaylayana kadar engellenir.
 - **Ayarlar → Sistem ve başlangıç** altından pencere kapatılınca sistem tepsisine küçültme ve Windows açılışında otomatik başlatma açılabilir; ZONOS3-Mini seçiliyse kurulu sunucu (`zonos3-server.exe`) otomatik başlatılır.
 
+## Görev merkezi
+
+Üst çubuktaki saat simgesini kullan, **Ctrl+Shift+J** tuşlarına bas veya sohbete `/görevler` yaz.
+
+| Bölüm | Ne yapabilirsin? |
+|---|---|
+| Görevler | Geçerli sohbetteki son 100 kaydı, adımları, süreyi ve varsa tahmini ücreti gör. Sıradaki işleri iptal et, çok adımlı akışları adımlar arasında duraklat ve devam ettir. |
+| İş akışları (`/akış`) | Yeni dosya, dosya değişikliği, saat, uygulama açılışı veya sistem eşiği seç. Gün, saat ve dosya adına göre koşul ekle. Gece yedeği ve fatura ayırma şablonlarıyla başlayabilirsin. |
+| Bilgi tabanı (`/belgeler`) | Sadece seçtiğin klasörleri dizine ekle. Belge, kod ve metin içeren PDF sonuçlarındaki kaynak yoluna, sayfaya veya bölüme bak. Değişikliklerden sonra dizini yenile. |
+| Ekran ve ses | Oturum için pencere bağlamını, yerel OCR ve hata açıklamasını aç. “Burada ne yapabilirim?” veya “Ekrandaki hatayı açıkla” diye sor. Piper ses profilini, hızını ve yankı azaltmayı ayarla. |
+| Model seçimi | İş, oyun, tasarım, yazılım veya kişisel profili seç. Donanım önerilerini incele, uyarlamayı ve boşta kalınca modeli bellekten çıkarmayı ayarla. Fiyatları milyon token başına USD girersen görev ücreti tahmin edilir. |
+| Yetenek mağazası (`/mağaza`) | 46 yerleşik yeteneği ara, devre dışı bırak veya aç. Yerel ZIP paketinin kodunu, izinlerini ve sürümünü incele. Daha yeni sürümü kur veya kayıtlı sürüme dön. |
+| Mobil kontrol | Güvendiğin yerel ağdaki telefonla tek kullanımlık kod üzerinden eşleş. Görevleri bilgisayarda onayla. Sonucu paylaşmak ayrıca onay ister. Seçtiğin günlük notlarını iki yönde aktar. |
+| İzinler ve sürüm | Araç, MCP bağlantısı ve uygulama için sor, izin ver veya engelle seçeneklerini kullan. Uygulama içi güncelleme sırasında yedek alınmışsa önceki sürüme dönebilirsin. |
+
+### Yarım kalan işler ve geri alma
+
+- Otomasyonlar Zyros açıkken çalışır. Rutin öğrenme kapalı başlar. Açarsan sık tekrarlanan destekli adımları sayar ve önerir. Öneri ancak kaydedince otomasyona dönüşür.
+- Bir kesintiden sonra akışı açıp son işlemi kontrol et. **Devam et** ilk tamamlanmamış adımdan başlar. Ekli komutlar ve değişiklik yapan bir aracı başlatmış sohbet komutları otomatik tekrara uygun değildir.
+- Sonuç ve işlemler alanından tek dosya taşımalarını ve en fazla 2 MB olan dosyaların üzerine yazma işlemlerini geri alabilirsin. Sonradan değiştirilen dosya korunur. Gözcülerin toplu taşıma kaydına İş akışları bölümünden ulaşabilirsin.
+- Görevler ve geri alma için gereken önceki dosya içerikleri yerel veri klasöründe `tasks.sqlite3` içinde saklanır. Sohbeti silmek ilgili görev kayıtlarını da siler. Kurulu sürüm varsayılan olarak `%LOCALAPPDATA%\Zyros\data`, taşınabilir sürüm uygulamanın yanındaki `data` klasörünü kullanır.
+- Sürüm geri alma uygulama dosyalarını kapsar. Model, veri, ayar ve kullanıcı yeteneklerini korur. Windows'un kurulum bilgileri son yüklenen kurulum paketinin sürümünü gösterebilir.
+
+### Gizlilik ve bağlantılar
+
+- Elle seçimde istekler seçili modele gider. Bulut modeline ekler, konuşma geçmişi, bellek ve araç sonuçları ulaşabilir. Otomatik seçimde ekler ve hassas olarak algılanan istekler yerelde kalır. Algılama yanılabilir. Özel belgeler için **Yalnızca yerel model** seçeneğini kullan. İnternet kullanan araçların izinlerini ayrıca yönet.
+- Ekran yardımının canlı izleme ve modelle bağlam paylaşma izinleri oturum sonunda sıfırlanır. Sohbette çağrılan ekran araçlarının izinlerini ayrıca ayarla. Ekran çevirisi, onayınla OCR metnini Google Çeviri'ye gönderir.
+- Mobil erişim kapalı başlar. Telefonun tarayıcısındaki geçici HTTPS sertifikasının SHA-256 parmak izini masaüstündekiyle karşılaştır. Doğrulayamıyorsan oturumu kapat. Eşleşme kodu iki dakika, bağlantı otuz dakika geçerlidir.
+- Yetenek ZIP'i en fazla 1 MB olabilir. `meta.json` ve `skill.py` dosyalarını doğrudan köke veya yetenek adını taşıyan bir klasöre koy. Güncellemelerde `version` tam sayısını artır. Yetenek kodu ayrı bir Python sürecinde kullanıcı yetkileriyle çalışır. Yalnızca kaynağına güvendiğin kodu kur.
+
+### Yeni yetenekler
+
+| Kullanım | Gereken bileşenler ve kapsam |
+|---|---|
+| Excel ve Word | XLSX analizi, formül ve grafikler, DOCX oluşturma ve biçimlendirme. Düzenlenen dosyalar yeni kopyaya yazılır. |
+| E-posta ve toplantı | EML taslağı oluşturma, yerel EML veya salt okunur IMAP özeti. Yerel Whisper ile kayıt dökümü ve metinden görev çıkarma. Mikrofon kaydı için katılımcıların izni gerekir. |
+| GitHub ve kod inceleme | Git ile durum, hazırlanmış değişiklikleri commit etme ve push. GitHub CLI ile mevcut uzak etiketten sürüm yayımlama. Python kodunu çalıştırmadan inceleme ve hata açıklama. |
+| Tarayıcı | Web araması ve adres açma. Sekme listesi, sayfa okuma ve boş metin alanlarına yazma için mevcut bir yerel WebDriver oturumu gerekir. Form gönderilmez. |
+| Yedek ve kopya dosyalar | İçerik değiştiğinde yeni bir ZIP yedeği oluşturma ve geri yükleme. Yinelenen dosyaları önizleme, ayrı klasöre taşıma ve geri alma. |
+| Medya ve ekran çevirisi | Ses ve video kesme, sıkıştırma ve dönüştürmede FFmpeg komutu yoksa paket içindeki PyAV kullanılır. Görsellerde ve ekran bölgelerinde Windows OCR kullanılır. |
+| Ağ ve oyun | Ağ bağdaştırıcısı sayaçları ve bağlantı kalitesi. Seçilen oyun işleminin önceliğini geçici yükseltme ve eski değere dönme. |
+| Akıllı ev ve 3B baskı | Home Assistant durumları ve onayla ışık, fan veya anahtar kontrolü. STL boyut, alan, hacim analizi ve OctoPrint durum sorgusu. |
+
+İsteğe bağlı bağlantıların değişkenlerini `.env.example` içinde bulabilirsin. Kimlik bilgilerini sohbete veya sürüm kontrolüne ekleme.
+
 ## Ekranı görme
 
 - `list_screen_elements`: Windows UI Automation ile penceredeki tıklanabilir/yazılabilir öğeleri (`düğme`, `sekme`, `metin kutusu`, `bağlantı`) kesin `(x, y)` koordinatlarıyla anında listeler.
@@ -74,7 +119,7 @@ Silme ve ödeme işlemleri onayın olmadan çalışmaz. Zyros soruyu sesli sorar
 - PowerShell ve Python komutları, web adresleri ve yazdırılan metinler silme/ödeme işaretleri için taranır (`zyros/safety.py`).
 - Öğrenilmiş bir yeteneğin kodunda silme veya ödeme adımı varsa, kaydedilmeden önce ve her çalıştırmada onay istenir.
 
-Diğer her işi (uygulama açma, komut çalıştırma, dosya yazma, paket kurma vb.) Zyros sormadan yapar.
+MCP araçları ilk kullanımda onay ister. Sunucu yapılandırması değişirse önceki araç izni yeni bağlantıya aktarılmaz. Uygulama kuralları adla açma, odaklanma ve etkin pencereyle etkileşimi kapsar. Betik ve sistem komutu izinlerini ayrıca ayarla. Hassas işlemlerdeki zorunlu onaylar araç izninden bağımsızdır.
 
 ## Kendini geliştirme
 
@@ -104,8 +149,16 @@ Model ve ses dosyaları Qaira'dan (`E:\QairaData`) okunur, kopyalanmaz:
 
 ## Geliştirme
 
+Windows'ta testleri çalıştırmak için
+
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
+```
+
+PyInstaller ve Inno Setup 6 kuruluysa aşağıdaki komut testleri çalıştırır, uygulamayı derler ve paket kontrollerini yapar. `scripts/verify_release.py` EXE içindeki modülleri kaynak kodla, ZIP içindeki dosyaları derleme çıktısıyla karşılaştırır. Kurulum EXE'si, taşınabilir ZIP ve SHA-256 listesi `dist/release/v<sürüm>/` altında oluşur. Inno Setup yoksa sadece taşınabilir paket ve doğrulama listesi üretilir.
+
+```powershell
+.\scripts\build_release.ps1 -Versioned
 ```
 
 Proje yapısı:

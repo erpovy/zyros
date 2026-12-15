@@ -1,0 +1,17 @@
+{
+  "description": "Web'de arar veya etkin sayfayı okur. HTTP(S) adresi açar. Yerel WebDriver sekmelerini listeler, boş metin alanını göndermeden doldurur.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["tabs","research","open","fill"]},
+      "url": {"type":"string","description":"open veya fill için tam adres"},
+      "query": {"type":"string","description":"research sorgusu, boşsa etkin sayfa"},
+      "selector": {"type":"string","description":"Tek alan için CSS seçicisi"},
+      "text": {"type":"string","description":"Gizli olmayan düz metin"}
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

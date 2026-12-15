@@ -13,6 +13,7 @@ from typing import Any, Callable
 import numpy as np
 
 from zyros import prefs
+from zyros.voice import dialogue
 from zyros.voice.speech import RATE, Recognizer
 
 log = logging.getLogger(__name__)
@@ -395,6 +396,14 @@ class Segmenter:
             return base * 2.2
         return base
 
+    def _end_frames(self) -> int:
+        frames = round(dialogue.profile.pause_ms / 30)
+        if self.is_tts_speaking is not None and self.is_tts_speaking():
+            return min(frames, 12)  # kısa "dur" komutlarında 360 ms
+        if len(self.frames) > 150:
+            return max(frames, END_SILENCE_FRAMES)  # uzun cümlede nefes payı
+        return frames
+
     def feed(self, frame: np.ndarray) -> np.ndarray | None:
         level = float(np.sqrt(np.mean(frame * frame)))
         if self.vad is None:
@@ -409,7 +418,7 @@ class Segmenter:
                 return None
             self.frames.append(frame)
             self.quiet = 0 if speaking else self.quiet + 1
-            if self.quiet >= END_SILENCE_FRAMES or len(self.frames) >= MAX_FRAMES:
+            if self.quiet >= self._end_frames() or len(self.frames) >= MAX_FRAMES:
                 frames, quiet = self.frames, self.quiet
                 self.frames, self.active, self.loud, self.quiet = [], False, 0, 0
                 self.pre.clear()
@@ -446,7 +455,7 @@ class Segmenter:
         else:
             self.quiet += 1
         max_frames = MAX_FRAMES if awake else IDLE_MAX_FRAMES
-        if self.quiet >= END_SILENCE_FRAMES or len(self.frames) >= max_frames:
+        if self.quiet >= self._end_frames() or len(self.frames) >= max_frames:
             frames, quiet, speech_frames = self.frames, self.quiet, self.speech_frames
             self.frames, self.active, self.loud, self.quiet, self.speech_frames = [], False, 0, 0, 0
             self.pre.clear()
@@ -628,6 +637,8 @@ class Listener:
                         while pcm_buf.size >= FRAME:
                             frame = pcm_buf[:FRAME]
                             pcm_buf = pcm_buf[FRAME:]
+                            if dialogue.profile.echo:
+                                frame = dialogue.playback.reduce(frame)
                             self.on_level(min(1.0, float(np.sqrt(np.mean(frame * frame))) * 16))
                             was_active = segmenter.active
                             segment = segmenter.feed(frame)
@@ -678,7 +689,10 @@ class Listener:
             except queue.Empty:
                 continue
             try:
+                started = time.monotonic()
                 text = self.recognizer.transcribe(segment)
+                if text:
+                    dialogue.timings.recognition(started)
             except Exception:
                 log.exception("Konuşma tanıma hatası")
                 self._emit({"phase": "idle"})

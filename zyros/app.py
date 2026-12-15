@@ -15,10 +15,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from zyros import prefs, vault
-from zyros.brain.base import TASK_CANCELLED_REPLY, Brain, UnconfiguredBrain
+from zyros.brain.base import TASK_CANCELLED_REPLY, Brain, FailedReply, UnconfiguredBrain
 from zyros.config import settings
 from zyros.inputlock import ESC_PRESSES, InputLock
 from zyros.memory import Memory
+from zyros.permissions import Permissions, READ_ACTIONS
+from zyros.tasks import Job, TaskCenter, failure, register_workflow, validate_steps
 from zyros.skills import BUILTIN_SKILLS_DIR, SkillManager
 from zyros.tools import system as system_tools
 from zyros.tools.registry import Registry, Tool
@@ -68,6 +70,8 @@ def _is_mutating_call(tool: Tool, args: dict[str, Any]) -> bool:
     if tool.name == "clipboard":
         return bool(args.get("text"))
     act = (str(args.get("action") or "")).strip().lower()
+    if tool.name in READ_ACTIONS:
+        return act not in READ_ACTIONS[tool.name]
     if tool.name == "skill_hatirlatici_kur":
         return (act or "set") not in ("list", "history")
     if tool.name == "skill_gunluk_not":
@@ -123,7 +127,7 @@ def _is_mutating_call(tool: Tool, args: dict[str, Any]) -> bool:
         return (act or "analyze") in ("save_snippet", "delete_snippet")
     if tool.name == "skill_qr_kod":
         return (act or "create") == "ascii" and False or (act or "create") != "ascii"
-    if tool.name in ("manage_watchers", "manage_mcp"):
+    if tool.name in ("manage_watchers", "manage_mcp", "manage_automations"):
         return (act or "list") != "list"
     return bool(tool.mutating or tool.uses_input or tool.risks)
 
@@ -161,6 +165,7 @@ class Zyros:
         self.voice_enabled = voice
         self.force_setup = bool(force_setup)
         self._pending_update: dict[str, Any] | None = None
+        self._restarting = False
         self.registry = Registry()
         self.memory = Memory(settings.db_path)
         self.speaker = None
@@ -173,7 +178,8 @@ class Zyros:
         self._tts_dl_lock = threading.Lock()
         self._asset_dl_lock = threading.Lock()
         self._asset_dl_cancel = threading.Event()
-        self._queue: collections.deque[str] = collections.deque(maxlen=MAX_QUEUE)
+        self._queue: collections.deque[Job] = collections.deque(maxlen=MAX_QUEUE)
+        self._active_job: Job | None = None
         self._confirm_event = threading.Event()
         self._confirm_result = False
         self._confirm_pending = False
@@ -202,8 +208,23 @@ class Zyros:
         self.registry.policy_check = self._policy_check
         from zyros.mcp_client import McpManager
         from zyros.watchers import WatcherManager
+        from zyros.automation import AutomationManager
+        from zyros.context_assist import ContextAssist
+        from zyros.knowledge import KnowledgeBase
+        from zyros.mobile import MobileBridge
+        from zyros.routing import RoutingManager
         self.watchers = WatcherManager(settings.data_dir, on_trigger=self._on_watcher_trigger)
         self.mcp = McpManager(settings.data_dir, self.registry)
+        self.center = TaskCenter(settings.data_dir)
+        self.permissions = Permissions(settings.data_dir)
+        self.routing = RoutingManager(settings.data_dir)
+        self.knowledge = KnowledgeBase(settings.data_dir)
+        self.awareness = ContextAssist(settings.data_dir, self._on_watcher_trigger, lambda q: self.confirm(q))
+        self.automation = AutomationManager(settings.data_dir, self.dispatch, self._on_watcher_trigger,
+                                            watchers=self.watchers)
+        self.mobile = MobileBridge(settings.data_dir, self.submit, self.center.status)
+        self.registry.before_tool = self._before_tool
+        self.registry.after_tool = self._record_tool
 
     # --- başlatma --------------------------------------------------------
 
@@ -222,8 +243,14 @@ class Zyros:
         self.memory.register(self.registry)
         self.watchers.register(self.registry)
         self.mcp.register(self.registry)
+        self.knowledge.register(self.registry)
+        self.awareness.register(self.registry)
+        self.automation.register(self.registry)
+        register_workflow(self.registry, self.dispatch)
         skills = SkillManager(settings.skills_dir, self.registry, self.confirm, builtin_root=BUILTIN_SKILLS_DIR)
         self.skills = skills
+        from zyros.store import SkillStore
+        self.store = SkillStore(skills)
         skills.register_tools()
         learned = skills.load_all()
         self.ui("log", {"text": f"{len(self.registry.all())} araç hazır ({learned} öğrenilmiş yetenek)."})
@@ -348,6 +375,7 @@ class Zyros:
         threading.Thread(target=self._telemetry_loop, name="telemetry", daemon=True).start()
         threading.Thread(target=self._reminder_loop, name="reminders", daemon=True).start()
         threading.Thread(target=self._watcher_loop, name="watchers", daemon=True).start()
+        threading.Thread(target=self._automation_loop, name="automations", daemon=True).start()
         threading.Thread(target=self.mcp.reload_all, name="mcp-init", daemon=True).start()
         self._boot_step(98, "arayüz hazırlanıyor", "Geçmiş ve telemetri bağlanıyor")
         self.ui("setup", {
@@ -494,10 +522,10 @@ class Zyros:
             "hwnd": res.get("hwnd", 0),
         })
 
-    def replace_last_selection(self, new_text: str) -> str:
+    def replace_last_selection(self, text: str) -> str:
         from zyros import selection
         hwnd = int((getattr(self, "_last_selection", None) or {}).get("hwnd") or 0)
-        return selection.replace_selection_in_window(hwnd, new_text)
+        return selection.replace_selection_in_window(hwnd, text)
 
     def _register_selection_tool(self) -> None:
         from zyros.tools.registry import Tool, schema
@@ -512,6 +540,8 @@ class Zyros:
 
     def _on_watcher_trigger(self, title: str, msg: str) -> None:
         self.ui("log", {"text": f"🔔 {title}: {msg}"})
+        if self.automation.notifications_muted():
+            return
         self.ui("watcher_triggered", {"title": title, "message": msg})
         self._spawn_immediate_toast(f"{title}: {msg}")
         spk = getattr(self, "speaker", None)
@@ -522,6 +552,13 @@ class Zyros:
             finally:
                 if not self.busy.locked():
                     self.state("idle")
+
+    def _automation_loop(self) -> None:
+        while not self._stopped.wait(3):
+            try:
+                self.automation.check_once()
+            except Exception:
+                log.exception("İş akışları denetlenemedi")
 
     def _watcher_loop(self) -> None:
         while not self._stopped.wait(10.0):
@@ -558,6 +595,9 @@ class Zyros:
         while not self._stopped.is_set():
             try:
                 self.ui("telemetry", telemetry.snapshot(include_gpu=tick % 3 == 0))
+                self.awareness.check_once()
+                if not self.busy.locked():
+                    self.routing.tick(self.brain)
             except Exception:
                 log.debug("Telemetri alınamadı", exc_info=True)
             tick += 1
@@ -759,7 +799,11 @@ class Zyros:
         return sessions
 
     def session_delete(self, session_id: int) -> dict[str, Any]:
-        return self._change_session(lambda: self.memory.delete_session(int(session_id)))
+        def delete():
+            res = self.memory.delete_session(int(session_id))
+            self.center.remove_session(int(session_id))
+            return res
+        return self._change_session(delete)
 
     def _change_session(self, change: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         with self._queue_lock:
@@ -772,9 +816,13 @@ class Zyros:
                 # Son oturum silinirse veritabanı aynı kimlikle boş bir oturum açabilir.
                 replace = active_id != active_before or not self.memory.recent_log(1)
                 if replace:
+                    self._plan_pending = self._plan_approved = False
+                    if getattr(self, "routing", None):
+                        self.routing.reset()
                     if self.brain:
                         self.brain.reset()
-                        self.brain.seed_history(self.memory.recent_log(12))
+                        if hasattr(self.brain, "seed_history"):
+                            self.brain.seed_history(self.memory.recent_log(12))
                     self.ui("history", {"messages": self.recent_messages(40), "replace": True})
                 self.ui("sessions", {"sessions": self.sessions_list(), "active_id": active_id})
                 return result
@@ -939,12 +987,8 @@ class Zyros:
         norm = normalize(command)
         return any(p in norm for p in RESET_PHRASES) and len(norm.split()) <= 3
 
-    @staticmethod
-    def _queue_item_text(item: Any) -> str:
-        return item[0] if isinstance(item, tuple) else str(item)
-
     def _queue_snapshot(self) -> list[str]:
-        return [self._queue_item_text(it) for it in self._queue]
+        return [job.title for job in self._queue]
 
     def cancel_queued(self, index: int = -1) -> list[str]:
         lock = getattr(self, "_queue_lock", None)
@@ -952,11 +996,12 @@ class Zyros:
             return []
         with lock:
             if index < 0:
+                for job in self._queue:
+                    self.center.discard(job.id)
                 self._queue.clear()
             elif 0 <= index < len(self._queue):
-                items = list(self._queue)
-                del items[index]
-                self._queue = collections.deque(items, maxlen=MAX_QUEUE)
+                self.center.discard(self._queue[index].id)
+                del self._queue[index]
             snapshot = self._queue_snapshot()
         self.ui("queue", {"items": snapshot})
         return snapshot
@@ -975,6 +1020,8 @@ class Zyros:
         cancel_fn = getattr(self.brain, "cancel", None)
         if cancel_fn:
             cancel_fn()
+        if getattr(self, "routing", None):
+            self.routing.cancel()
         if getattr(self, "input_lock", None):
             self.input_lock.release()
         if clear_queue:
@@ -983,35 +1030,86 @@ class Zyros:
             self.ui("log", {"text": "Aktif görev iptal edildi."})
         return was_active
 
-    def submit(self, command: str, attachments: list[dict[str, Any]] | None = None) -> None:
+    def submit(self, command: str, attachments: list[dict[str, Any]] | None = None) -> str:
         """Sesli veya yazılı komutu arka planda çalıştırır; görev sürerken gelirse sıraya alır."""
         command = command.strip()
         if (not command and not attachments) or not self.brain:
-            return
+            return ""
         if not command and attachments:
             command = "Eklenen dosya/görselleri incele ve açıkla."
         norm = normalize(command)
         if norm in STOP_WORDS:
             self.cancel_task(clear_queue=False)
-            return
-        payload: Any = (command, attachments) if attachments else command
+            return ""
+        try:
+            return self._enqueue(command, attachments=attachments)
+        except ValueError as exc:
+            self.ui("log", {"text": str(exc)})
+            return ""
+
+    def dispatch(self, title, steps):
+        return self._enqueue(str(title).strip()[:180] or "İş akışı", steps=validate_steps(steps, self.registry))
+
+    def _before_tool(self, name, args):
+        tool = self.registry.get(name)
+        return self.center.before_tool(name, args, tool is None or _is_mutating_call(tool, args))
+
+    def _record_tool(self, name, args, result, token):
+        self.center.after_tool(name, result, token)
+        if not self.center.in_workflow and not failure(result):
+            self.automation.observe(name, args)
+
+    def _enqueue(self, title, attachments=None, steps=None, resume_id=None):
         with self._queue_lock:
-            if self.busy.acquire(blocking=False):
+            if self._stopped.is_set() or self._restarting:
+                raise ValueError("Zyros kapanıyor.")
+            if not resume_id and not steps and self.is_reset(title):
+                for pending in self._queue:
+                    self.center.discard(pending.id)
+                self._queue.clear()
+            if len(self._queue) >= MAX_QUEUE:
+                raise ValueError("Görev kuyruğu dolu.")
+            sid = self.memory.current_session_id
+            job = self.center.resume(resume_id, sid) if resume_id else self.center.create(title, sid, attachments, steps)
+            started = self.busy.acquire(blocking=False)
+            if started:
                 self.awake_until = 0.0
-                started = True
-                snapshot: list[str] = []
+                self._active_job = job
+                self._task_cancel.clear()
             else:
-                started = False
-                if self.is_reset(command):
-                    self._queue.clear()
-                    self._queue.append(payload)
-                elif len(self._queue) < MAX_QUEUE:
-                    self._queue.append(payload)
-                snapshot = self._queue_snapshot()
+                self._queue.append(job)
+            snapshot = self._queue_snapshot()
         if started:
-            threading.Thread(target=self._run, args=(command, attachments), name="task", daemon=True).start()
+            threading.Thread(target=self._run, args=(job,), name="task", daemon=True).start()
         else:
             self.ui("queue", {"items": snapshot})
+        return job.id
+
+    def task_action(self, action, task_id="", event_id=0):
+        if action == "list":
+            return self.center.history(self.memory.current_session_id)
+        if action == "resume":
+            return self._enqueue("", resume_id=task_id)
+        with self._queue_lock:
+            if action == "undo":
+                if self.busy.locked():
+                    raise ValueError("Geri almak için görev bitene kadar bekleyin.")
+                return self.center.undo(event_id, self.memory.current_session_id)
+            if self._active_job and self._active_job.id == task_id:
+                if action == "pause":
+                    return self.center.pause(task_id)
+                if action == "cancel":
+                    return self.cancel_task()
+            if action in ("cancel", "pause"):
+                pending = next((j for j in self._queue if j.id == task_id), None)
+                if pending:
+                    if action == "pause" and pending.attachments:
+                        raise ValueError("Ekli bir görev duraklatılamaz.")
+                    self._queue.remove(pending)
+                    self.ui("queue", {"items": self._queue_snapshot()})
+                return self.center.discard(task_id, "paused" if action == "pause" else "cancelled",
+                                           session=self.memory.current_session_id)
+        raise ValueError("Görev durumu değişti.")
 
     def set_mode(self, mode: str) -> str:
         if mode in MODES:
@@ -1023,14 +1121,16 @@ class Zyros:
         return getattr(self, "mode", "approval")
 
     def _policy_check(self, tool: Tool, args: dict[str, Any]) -> str | None:
-        if getattr(self, "mode", "approval") != "plan" or getattr(self, "_plan_approved", False):
-            return None
-        if _is_mutating_call(tool, args):
+        if (getattr(self, "mode", "approval") == "plan" and not getattr(self, "_plan_approved", False)
+                and _is_mutating_call(tool, args)):
             self._plan_pending = True
             return (
                 f"PLAN_MODU_ENGELI: 'Önce Planla' modu etkin. '{tool.name}' aracı kullanıcı planı "
                 "onaylamadan çalıştırılamaz. Önce yapacağın adımları kullanıcıya sun ve onay iste."
             )
+        if getattr(self, "permissions", None):
+            hwnd = self._last_selection.get("hwnd") if tool.name == "replace_selection" else None
+            return self.permissions.check(tool, args, self.confirm, hwnd)
         return None
 
     def _apply_mode(self, command: str) -> str:
@@ -1044,55 +1144,89 @@ class Zyros:
             return "[MOD: CANLI UYGULA — Gereksiz soru sormadan görev adımlarını doğrudan uygula.]\n" + command
         return command
 
-    def _run(self, command: str, attachments: list[dict[str, Any]] | None = None) -> None:
-        current: str | None = command
-        current_att: list[dict[str, Any]] | None = attachments
-        stopped = getattr(self, "_stopped", None)
-        try:
-            while current is not None and not (stopped and stopped.is_set()):
-                if self.is_reset(current):
-                    self._plan_pending = False
-                    self._plan_approved = False
-                    if self.brain:
-                        self.brain.reset()
-                    self.say("Yeni bir sayfa açtım.")
-                else:
-                    self._execute_one(current, attachments=current_att)
-                lock = getattr(self, "_queue_lock", None)
-                if lock is None:
-                    current = None
-                    current_att = None
-                    self.busy.release()
-                    break
-                with lock:
-                    if self._queue and not (stopped and stopped.is_set()):
-                        nxt = self._queue.popleft()
-                        if isinstance(nxt, tuple):
-                            current, current_att = nxt
-                        else:
-                            current, current_att = nxt, None
-                        snapshot = self._queue_snapshot()
-                    else:
-                        current = None
-                        current_att = None
-                        snapshot = []
-                        self.busy.release()
-                self.ui("queue", {"items": snapshot})
-        except BaseException:
-            lock = getattr(self, "_queue_lock", None)
-            if lock is not None:
-                with lock:
-                    if self.busy.locked():
-                        self.busy.release()
-            elif self.busy.locked():
+    def _next_job(self) -> Job | None:
+        with self._queue_lock:
+            if self._queue and not self._stopped.is_set():
+                job = self._queue.popleft()
+                self._task_cancel.clear()
+            else:
+                job = None
                 self.busy.release()
-            raise
+            self._active_job = job
+            snapshot = self._queue_snapshot()
+        self.ui("queue", {"items": snapshot})
+        return job
 
-    def _execute_one(self, command: str, attachments: list[dict[str, Any]] | None = None) -> None:
+    def _run(self, command: str | Job, attachments: list[dict[str, Any]] | None = None) -> None:
+        if isinstance(command, str):  # Terminal oturumu kilidi çağırmadan önce alır.
+            try:
+                command = self.center.create(command, self.memory.current_session_id, attachments)
+                self._active_job = command
+                self._task_cancel.clear()
+            except BaseException:
+                self.busy.release()
+                raise
+        job = command
+        while job:
+            try:
+                self._run_job(job)
+            except Exception:
+                log.exception("Görev kaydı işlenemedi")
+                self.ui("log", {"text": "Görev işlenemedi. Günlüğü kontrol edin."})
+            finally:
+                job = self._next_job()
+
+    def _run_job(self, job: Job) -> None:
+        start = self.center.start(job)
+        if start is None:
+            return
+        steps, cursor = start
+        state, result, usage = "failed", "Görev tamamlanamadı.", {}
+        try:
+            if self._stopped.is_set() or self._task_cancel.is_set():
+                state, result = "cancelled", TASK_CANCELLED_REPLY
+            elif steps:
+                self.input_lock.reset()
+                self._plan_approved = False
+                def progress(i, total, name):
+                    self.state("thinking", f"{job.title} · {i}/{total}")
+                    self.ui("log", {"text": f"{i}/{total} · {name}"})
+
+                if self.mode == "plan" and any(
+                    (tool := self.registry.get(s["tool"])) and _is_mutating_call(tool, s["args"])
+                    for s in steps[cursor:]
+                ):
+                    names = " → ".join(s["tool"] for s in steps[cursor:])
+                    self._plan_approved = self.confirm(f"{job.title} planını onaylıyor musun? {names}")
+                    if not self._plan_approved:
+                        state, result = "cancelled", "Plan onaylanmadı."
+                        return
+                state, result = self.center.run_steps(steps, cursor, self.registry, self.confirm,
+                                                      self._task_cancel, progress)
+            elif self.is_reset(job.title):
+                self._plan_pending = self._plan_approved = False
+                self.routing.reset()
+                if self.brain:
+                    self.brain.reset()
+                state, result = "done", "Yeni bir sayfa açtım."
+                self.say(result)
+            else:
+                state, result = self._execute_one(job.title, attachments=job.attachments)
+                usage = self.routing.last_usage()
+        finally:
+            self._plan_approved = False
+            if self._stopped.is_set() and state == "cancelled":
+                state = "interrupted"
+            self.input_lock.release()
+            self.center.finish(state, result, usage)
+            if steps:
+                self.ui("log", {"text": f"{job.title} · {result}"})
+                self.state("idle")
+
+    def _execute_one(self, command: str, attachments: list[dict[str, Any]] | None = None) -> tuple[str, str]:
         speech_stream = None
-        cancel_ev = getattr(self, "_task_cancel", None)
-        if cancel_ev is not None:
-            cancel_ev.clear()
+        cancel_ev = self._task_cancel
+        self.awareness.voice_start()
         if getattr(self, "mode", "approval") == "plan" and getattr(self, "_plan_pending", False) and is_plan_approval(command):
             self._plan_approved = True
             self._plan_pending = False
@@ -1128,6 +1262,7 @@ class Zyros:
                     piece = data.get("text") or ""
                     if not piece:
                         return
+                    self.awareness.voice_token()
                     self.ui("reply_delta", {"text": piece})
                     if want_stream_tts:
                         if speech_stream is None:
@@ -1142,19 +1277,24 @@ class Zyros:
             t0 = time.monotonic()
             fast_reply = None
             has_att = bool(prep and (prep.text_block or prep.images_b64))
-            if not has_att and getattr(self, "mode", "approval") != "plan" and not isinstance(self.brain, UnconfiguredBrain):
-                fast_reply = try_fastpath(command, self.registry, task_emit, self.confirm)
+            if not has_att:
+                fast_reply = self.awareness.local_reply(command)
+                if fast_reply is None and self.mode != "plan" and not isinstance(self.brain, UnconfiguredBrain):
+                    fast_reply = try_fastpath(command, self.registry, task_emit, self.confirm)
             if fast_reply is not None:
                 reply = fast_reply
+                self.routing.record_fast(round((time.monotonic() - t0) * 1000))
             else:
                 prompt_text = command
                 if prep and prep.text_block:
                     prompt_text = f"{command}\n\n{prep.text_block}"
-                applied = self._apply_mode(prompt_text)
-                if prep and prep.images_b64:
-                    reply = self.brain.respond(applied, task_emit, images=prep.images_b64)
-                else:
-                    reply = self.brain.respond(applied, task_emit)
+                prefix = self.routing.prefix()
+                applied = self._apply_mode(prefix + self.awareness.context(command) + prompt_text)
+                reply = self.routing.respond(
+                    self.brain, self.brain_choice, command, applied, task_emit,
+                    images=prep.images_b64 if prep else None, attachments=bool(attachments),
+                    cancel_event=cancel_ev, cloud_prompt=self._apply_mode(prefix + command))
+            self.awareness.voice_token()
             self.ui("latency", {"ms": round((time.monotonic() - t0) * 1000)})
             self.input_lock.release()
 
@@ -1167,19 +1307,21 @@ class Zyros:
                 self.ui("reply", {"text": TASK_CANCELLED_REPLY})
                 self.memory.log("zyros", TASK_CANCELLED_REPLY)
                 self.state("idle")
-                return
+                return "cancelled", TASK_CANCELLED_REPLY
 
             if getattr(self, "mode", "approval") == "plan" and not getattr(self, "_plan_approved", False):
                 self._plan_pending = True
 
+            outcome = "failed" if isinstance(reply, FailedReply) or failure(reply) else "done"
             if speech_stream is not None:
                 spoke_any = speech_stream.finish()
                 if spoke_any:
                     self.ui("reply", {"text": reply, "streamed": True})
                     self.memory.log("zyros", reply)
                     self.state("idle")
-                    return
+                    return outcome, reply
             self.say(reply)
+            return outcome, reply
         except Exception as exc:
             if speech_stream is not None:
                 try:
@@ -1187,8 +1329,11 @@ class Zyros:
                 except Exception:
                     pass
             log.exception("Görev hatası")
-            self.say(f"Bir sorun çıktı: {type(exc).__name__}.")
+            message = f"Bir sorun çıktı: {type(exc).__name__}."
+            self.say(message)
+            return "failed", message
         finally:
+            self.awareness.voice_complete()
             self._plan_approved = False
             self.input_lock.release()
 
@@ -1199,7 +1344,8 @@ class Zyros:
         from zyros.tools.registry import Tool, schema
         area = {"type": "string", "enum": ["window", "screen"],
                 "description": "window: Zyros dışındaki en öndeki pencere (varsayılan, okunaklı); screen: tüm ekran"}
-        see = lambda prompt, image: self.brain.see(prompt, image)  # noqa: E731 - beyin çalışırken değişebilir
+        def see(prompt, image):
+            return self.routing.see(self.brain, self.brain_choice, prompt, image)
         self.registry.add(Tool(
             "look_at_screen",
             "EKRANI GÖR: ekran görüntüsü alıp soruyu yanıtlar (ne açık, ne yazıyor, hata var mı, sayfa yüklendi mi). "
@@ -1304,12 +1450,19 @@ class Zyros:
             log.warning("Beyin değiştirilemedi (%s): %s", type(exc).__name__, exc)
             return f"Değiştirilemedi: {exc}" if isinstance(exc, RuntimeError) else "Değiştirilemedi."
         finally:
-            self.busy.release()
+            if hasattr(self, "_queue_lock"):
+                job = self._next_job()
+                if job:
+                    threading.Thread(target=self._run, args=(job,), name="task", daemon=True).start()
+            else:
+                self.busy.release()
 
     def _swap_brain(self, choice: str, old_model: Path, restore_model: bool = False) -> str:
         """Yeni beyni kurar. Yerel→yerel model değişiminde aynı port için önce eski sunucu kapatılır;
         yeni model açılamazsa eski model geri yüklenir."""
         old = self.brain
+        if getattr(self, "routing", None):
+            self.routing.reset()
         was_live_local = (
             choice == "local"
             and self.brain_choice == "local"
@@ -1635,12 +1788,18 @@ class Zyros:
         if ev is not None:
             ev.clear()
         try:
+            if getattr(self, "_restarting", False):
+                return {"ok": False, "message": "Zyros yeniden başlatılıyor."}
             def report(pct: int, text: str) -> None:
                 self.ui("update_progress", {"state": "downloading", "percent": pct, "text": text})
             pkg_path = updater.download_update(info, on_progress=report, cancel_event=ev)
-            msg = updater.launch_update_installer(pkg_path)
-            self.ui("update_progress", {"state": "done", "percent": 100, "text": msg})
             restart = bool(pkg_path.suffix.lower() == ".exe" or IS_FROZEN)
+            with self._queue_lock:
+                if self.busy.locked() or self._queue:
+                    raise RuntimeError("Önce görevlerin bitmesini bekleyin.")
+                msg = updater.launch_update_installer(pkg_path)
+                self._restarting = restart
+            self.ui("update_progress", {"state": "done", "percent": 100, "text": msg})
             return {"ok": True, "message": msg, "path": str(pkg_path), "restart": restart}
         except DownloadCancelled:
             msg = "Güncelleme indirmesi iptal edildi."
@@ -1789,7 +1948,16 @@ class Zyros:
             if stopped.is_set():
                 return
             stopped.set()
-        self.cancel_task(clear_queue=True)
+        self.cancel_task()
+        if getattr(self, "center", None):
+            with self._queue_lock:
+                for job in self._queue:
+                    self.center.discard(job.id, "interrupted")
+                self._queue.clear()
+            self.mobile.stop()
+            self.awareness.close()
+            self.routing.reset()
+            self.knowledge.close()
         ducker = getattr(self, "ducker", None)
         if ducker is not None:
             self._ducked_state = False

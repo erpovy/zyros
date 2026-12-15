@@ -1,0 +1,14 @@
+{
+  "description": "ASCII/ikili STL boyut, yüzey ve hacmini hesaplar. OctoPrint 3B yazıcı durumunu okur.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["analyze","status"]},
+      "path": {"type":"string"}
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "mutating": false,
+  "version": 1
+}

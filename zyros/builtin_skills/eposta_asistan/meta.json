@@ -1,0 +1,19 @@
+{
+  "description": "IMAP gelen kutusunu veya EML dosyasını özetler. Yalnız yerel EML taslağı oluşturur, göndermez.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["inbox","draft"]},
+      "path": {"type":"string"},
+      "limit": {"type":"integer"},
+      "to": {"type":"string"},
+      "subject": {"type":"string"},
+      "body": {"type":"string"},
+      "destination": {"type":"string","description":"Yeni .eml"}
+    },
+    "required": ["action"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

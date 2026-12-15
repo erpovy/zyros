@@ -1,0 +1,15 @@
+{
+  "description": "Sürümlü ZIP yedekler, değişmeyen içeriği atlar, yeni klasöre geri yükler. Zamanlama için iş akışına backup ekle.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["preview","backup","list","restore"]},
+      "path": {"type":"string","description":"Kaynak klasör veya geri yüklenecek ZIP"},
+      "destination": {"type":"string","description":"Yedek klasörü veya yeni geri yükleme klasörü"}
+    },
+    "required": ["action","destination"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

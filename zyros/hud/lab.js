@@ -1,0 +1,224 @@
+(() => {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const modal = $("lab");
+  const pages = Object.create(null);
+  const links = [
+    ["tasks", "Görevler", "pending"], ["automation", "İş akışları", "terminal"],
+    ["knowledge", "Bilgi tabanı", "file"], ["awareness", "Ekran ve ses", "eye"],
+    ["routing", "Model seçimi", "brain"], ["store", "Yetenek mağazası", "sparkle"],
+    ["mobile", "Mobil kontrol", "desktop"], ["permissions", "İzinler ve sürüm", "shield"]
+  ];
+  const elem = (tag, text = "", cls = "") => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    el.className = cls;
+    return el;
+  };
+  let section, notice, timer;
+  function note(message) {
+    const status = $("lab-note");
+    clearTimeout(notice);
+    status.textContent = message;
+    status.hidden = !message;
+    notice = setTimeout(() => { status.hidden = true; }, 5000);
+  }
+  function error(e) { note(e?.message || String(e) || "İşlem tamamlanamadı."); }
+  async function api(name, ...args) {
+    const bridge = window.pywebview?.api;
+    if (!bridge?.[name]) throw Error("Zyros henüz hazır değil.");
+    return bridge[name](...args);
+  }
+  function button(text, click, cls = "") {
+    const el = elem("button", text, cls);
+    el.type = "button";
+    el.onclick = async () => {
+      el.disabled = true;
+      try { await click(); } catch (e) { error(e); }
+      finally { el.disabled = false; }
+    };
+    return el;
+  }
+  async function open(id = "tasks") {
+    if (!pages[id] || !$("approval").hidden || !$("setup-modal").hidden || !$("settings").hidden) return;
+    clearTimeout(timer);
+    note("");
+    section = id;
+    for (const [key] of links) {
+      $("lab-" + key).hidden = key !== id;
+      const link = $("go-" + key);
+      if (key === id) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    if (!modal.open) modal.showModal();
+    $("go-" + id).focus();
+    modal.querySelector(".lab-content").scrollTop = 0;
+    try { await pages[id](); } catch (e) { error(e); }
+  }
+  function close() { if (modal.open) modal.close(); }
+  window.ZyrosLab = {open, close, pages, api, note};
+  for (const [id, label, icon] of links) {
+    const link = button(label, () => open(id));
+    link.id = "go-" + id;
+    link.insertAdjacentHTML("afterbegin", '<svg class="ic" aria-hidden="true"><use href="#i-' + icon + '"/></svg>');
+    modal.querySelector("nav").append(link);
+  }
+  $("lab-close").onclick = close;
+  $("lab-open").onclick = () => open();
+  modal.addEventListener("close", () => { section = null; clearTimeout(timer); });
+  document.addEventListener("keydown", e => {
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "j") {
+      e.preventDefault();
+      modal.open ? close() : open();
+    }
+  });
+
+  const states = {
+    queued: "Sırada", running: "Çalışıyor", paused: "Duraklatıldı", interrupted: "Yarım kaldı",
+    cancelled: "İptal edildi", done: "Tamamlandı", failed: "Başarısız"
+  };
+  const secs = s => s.toLocaleString("tr-TR", {maximumFractionDigits: 1}) + " sn";
+  const active = job => ["running", "queued"].includes(job.status);
+  const retry = job => ["paused", "interrupted", "failed", "cancelled"].includes(job.status);
+  let jobs = [], request = 0;
+  async function act(job, op, event = null) {
+    if (op === "undo" && !confirm("Bu değişiklik geri alınsın mı?\n" + event.detail)) return;
+    if (op === "resume" && ["interrupted", "failed"].includes(job.status) &&
+        !confirm("Son adım kısmen uygulanmış olabilir. Sonucu kontrol ettiniz mi?")) return;
+    const result = await api("task_action", op, job.id, event?.id || 0);
+    if (op === "undo") note(result);
+    if (op === "pause" && job.status === "running") note(result ? "Adım bittiğinde görev duraklayacak." : "Görev durumu değişti.");
+    await refreshTasks();
+  }
+  function taskCard(job, expanded) {
+    const card = elem("article", "", "lab-card lab-task");
+    card.dataset.job = job.id;
+    const row = elem("div", "", "lab-row");
+    const stateColor = {done:"success", failed:"error", running:"primary"}[job.status] || "lab-muted";
+    row.append(elem("strong", job.title), elem("span", states[job.status], "task-state " + stateColor));
+    const u = job.usage;
+    const metrics = [new Date(job.created * 1000).toLocaleString("tr-TR", {dateStyle:"short", timeStyle:"short"}), secs(job.elapsed)];
+    if (u.model) {
+      metrics.push(u.model);
+      if (u.input_tokens || u.output_tokens) metrics.push((u.estimated ? "≈ " : "") + u.input_tokens + " giriş / " + u.output_tokens + " çıkış tokeni");
+      metrics.push(u.cost == null ? "Ücret belirsiz" : u.cost.toLocaleString("tr-TR", {style:"currency", currency:"USD", maximumFractionDigits:6}));
+    }
+    card.append(row, elem("div", metrics.join(" · "), "lab-muted"));
+    if (job.steps.length) {
+      const bar = elem("progress");
+      bar.max = job.steps.length;
+      bar.value = job.cursor;
+      bar.setAttribute("aria-label", "Tamamlanan adımlar");
+      const next = job.steps[job.cursor];
+      card.append(bar, elem("div", job.cursor + "/" + job.steps.length + " adım" + (next ? " · " + next : "")));
+    }
+    if (job.result || job.events.length) {
+      const log = elem("details");
+      log.open = expanded ?? (job.status === "failed" || job.status === "interrupted");
+      log.append(elem("summary", job.events.length ? "Sonuç ve işlemler (" + job.events.length + ")" : "Sonuç"));
+      if (job.result) log.append(elem("div", job.result, "task-result"));
+      for (const event of job.events) {
+        const line = elem("div", "", "lab-row task-event");
+        const title = event.tool + " · " + secs(event.elapsed) + (event.detail ? " · " + event.detail : "");
+        line.append(elem("span", title, event.ok ? "lab-muted" : "error"));
+        if (event.undone) line.append(elem("span", "Geri alındı", "success"));
+        else if (event.reversible) line.append(button("Geri al", () => act(job, "undo", event)));
+        log.append(line);
+      }
+      card.append(log);
+    }
+    const actions = elem("div", "", "lab-row");
+    if (active(job) && !job.pause && (job.steps.length || (job.status === "queued" && job.retryable)))
+      actions.append(button("Duraklat", () => act(job, "pause")));
+    if (retry(job) && job.retryable)
+      actions.append(button(job.status === "failed" ? "Yeniden dene" : "Devam et", () => act(job, "resume"), "primary"));
+    if (active(job) || job.status === "paused" || job.status === "interrupted")
+      actions.append(button("İptal et", () => act(job, "cancel")));
+    if (actions.childElementCount) card.append(actions);
+    return card;
+  }
+  function renderTasks() {
+    const list = $("task-list");
+    const filter = $("task-filter").value;
+    const subset = jobs.filter(job => filter === "all" || (filter === "retry" && retry(job)) ||
+      (filter === "active" && active(job)) || (filter === "undo" && job.events.some(e => e.reversible && !e.undone)));
+    $("task-count").textContent = jobs.filter(active).length + " etkin · " + subset.length + " görev gösteriliyor";
+    const expanded = new Map([...list.children].map(el => [el.dataset.job, el.querySelector("details")?.open]));
+    list.replaceChildren(...subset.map(job => taskCard(job, expanded.get(job.id))));
+    if (!subset.length) list.append(elem("div", jobs.length ? "Bu filtreye uyan görev yok." :
+      "Sohbette verdiğiniz komutlar ve iş akışları burada görünür.", "lab-card lab-muted"));
+  }
+  async function refreshTasks() {
+    clearTimeout(timer);
+    const current = ++request;
+    const updated = await api("task_action", "list");
+    if (section !== "tasks" || current !== request) return;
+    if (!updated || JSON.stringify(jobs) !== JSON.stringify(updated) || !$("task-list").childElementCount) {
+      jobs = updated || [];
+      renderTasks();
+    }
+    timer = setTimeout(() => refreshTasks().catch(error), jobs.some(active) ? 1200 : 4500);
+  }
+  pages.tasks = refreshTasks;
+  $("task-filter").onchange = renderTasks;
+  $("task-create").onclick = () => open("automation");
+
+  let permissions;
+  function rule(key, name, description, defaultMode) {
+    const row = elem("div", "", "lab-rule lab-row");
+    const title = elem("div");
+    title.append(elem("strong", name), elem("p", description, "lab-muted"));
+    const select = elem("select");
+    select.setAttribute("aria-label", name);
+    const modes = {default: defaultMode === "ask" ? "Varsayılan (sor)" : "Varsayılan", ask: "Her seferinde sor", deny: "Engelle", allow: "İzin ver"};
+    for (const [value, label] of Object.entries(modes)) select.add(new Option(label, value));
+    select.value = permissions.rules[key] || "default";
+    select.onchange = async () => {
+      select.disabled = true;
+      try {
+        permissions = await api("permission_set", key, select.value);
+        if (key.startsWith("app:") && select.value === "default") row.remove();
+        note("İzin kaydedildi.");
+      } catch (e) { select.value = permissions.rules[key] || "default"; error(e); }
+      finally { select.disabled = false; }
+    };
+    row.append(title, select);
+    return row;
+  }
+  function renderPermissions() {
+    if (!permissions) return;
+    const query = $("permission-filter").value.trim().toLocaleLowerCase("tr");
+    const apps = Object.keys(permissions.rules).filter(k => k.startsWith("app:"));
+    $("app-list").replaceChildren(...apps.map(k => rule(k, k.slice(4), "Uygulama")));
+    const tools = permissions.tools.filter(t => (t.name + " " + t.description).toLocaleLowerCase("tr").includes(query));
+    $("permission-list").replaceChildren(...tools.map(t => rule(t.id, t.name, t.description, t.default)));
+  }
+  $("permission-filter").oninput = renderPermissions;
+  $("app-permission").onsubmit = async e => {
+    e.preventDefault();
+    const input = e.target.querySelector("input");
+    try {
+      permissions = await api("permission_set", "app:" + input.value.trim(), e.target.querySelector("select").value);
+      input.value = "";
+      renderPermissions();
+    } catch (err) { error(err); }
+  };
+  $("lab-rollback").onclick = async e => {
+    if (!confirm("Zyros kapanacak ve önceki sürüm geri yüklenecek. Devam edilsin mi?")) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const result = await api("rollback_update");
+      note(result.message);
+      btn.disabled = result.ok;
+    } catch (err) { btn.disabled = false; error(err); }
+  };
+  pages.permissions = async () => {
+    const [view, info] = await Promise.all([api("permissions_view"), api("rollback_info")]);
+    permissions = view;
+    renderPermissions();
+    $("rollback-info").textContent = info.message;
+    $("lab-rollback").disabled = !info.available;
+    $("lab-rollback").textContent = info.available ? "v" + info.version + " sürümüne dön" : "Geri dön";
+  };
+})();

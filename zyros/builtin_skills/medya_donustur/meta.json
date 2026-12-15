@@ -1,0 +1,17 @@
+{
+  "description": "FFmpeg ile yerel ses/video dönüştürür, saniye aralığı keser, MP4 veya MP3 olarak sıkıştırır. Yeni dosya yazar.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["convert","cut","compress"]},
+      "path": {"type":"string"},
+      "destination": {"type":"string","description":"Yeni mp4, mkv, webm, mp3, m4a, wav, flac veya ogg"},
+      "start": {"type":"number","description":"Başlangıç saniyesi"},
+      "duration": {"type":"number","description":"Kesilecek süre (sn)"}
+    },
+    "required": ["action","path","destination"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}

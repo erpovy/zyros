@@ -5,7 +5,7 @@ import datetime as dt
 import json
 import logging
 import os
-import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -41,6 +41,32 @@ def _read_json(path: Path, default: Any) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return default
+
+
+def _extensions(value: str) -> set[str]:
+    return {"." + part.strip().lower().lstrip(".") for part in value.split(",") if part.strip()}
+
+
+def _fingerprint(path: Path) -> list[int]:
+    info = path.stat()
+    return [info.st_ino, info.st_size, info.st_mtime_ns]
+
+
+def _folder_files(folder: Path, ext: str = "", data_dir: Path | None = None) -> list[str]:
+    """Tam tarama başarısızsa yarım bir listeyi yeni başlangıç olarak kaydetme."""
+    exts = _extensions(ext)
+    internal = set()
+    if data_dir is not None and folder == data_dir.resolve():
+        # Gözcü kendi kayıt dosyalarını taşımamalı veya yazdıkça tekrar tetiklenmemeli.
+        internal = {stem + suffix for stem in ("watchers", "watchers_state", "automations")
+                    for suffix in (".json", ".tmp")}
+        internal.update({"tasks.sqlite3", "tasks.sqlite3-journal", "tasks.sqlite3-shm", "tasks.sqlite3-wal"})
+    with os.scandir(folder) as entries:
+        return sorted(e.name for e in entries
+                      if (not exts or os.path.splitext(e.name)[1].lower() in exts)
+                      and e.name.casefold() not in internal
+                      and not e.name.lower().endswith((".crdownload", ".part", ".download"))
+                      and e.is_file(follow_symlinks=False))
 
 
 def _default_price_fetcher(symbol: str) -> float | None:
@@ -103,6 +129,8 @@ class WatcherManager:
         self.on_trigger = on_trigger or (lambda _title, _msg: None)
         self.price_fetcher = price_fetcher or _default_price_fetcher
         self.metrics_provider = metrics_provider or _default_system_metrics
+        self.on_restore: Callable[[Path, set[str]], None] | None = None
+        self._lock = threading.RLock()
 
     def list_rules(self) -> list[dict[str, Any]]:
         raw = _read_json(self.rules_path, [])
@@ -113,7 +141,11 @@ class WatcherManager:
 
     def _load_state(self) -> dict[str, Any]:
         raw = _read_json(self.state_path, {})
-        return raw if isinstance(raw, dict) else {}
+        state = raw if isinstance(raw, dict) else {}
+        # Eski sürüm yalnızca son 200 adı tutuyordu. Eksik listeyle taşıma yapma.
+        if state.get("snapshot_version") != 2:
+            state.update(snapshot_version=2, seen_folders={})
+        return state
 
     def _save_state(self, state: dict[str, Any]) -> None:
         _atomic_write_json(self.state_path, state)
@@ -163,43 +195,138 @@ class WatcherManager:
             rule["symbol"] = symbol.strip().upper()
             rule["direction"] = "below" if str(direction).strip().lower() == "below" else "above"
             rule["target"] = float(target)
-        rules = self.list_rules()
-        rules.append(rule)
-        self._save_rules(rules)
+        with self._lock:
+            rules = self.list_rules()
+            rules.append(rule)
+            self._save_rules(rules)
         return rule
+
+    def _forget_folder(self, rid: str) -> None:
+        state = self._load_state()
+        if state.get("seen_folders", {}).pop(rid, None) is not None:
+            self._save_state(state)
 
     def remove_rule(self, rule_id: str) -> bool:
         rid = str(rule_id or "").strip()
-        rules = self.list_rules()
-        kept = [r for r in rules if r.get("id") != rid]
-        if len(kept) == len(rules):
-            return False
-        self._save_rules(kept)
-        return True
+        with self._lock:
+            rules = self.list_rules()
+            kept = [r for r in rules if r.get("id") != rid]
+            if len(kept) == len(rules):
+                return False
+            self._save_rules(kept)
+            self._forget_folder(rid)
+            return True
 
     def toggle_rule(self, rule_id: str, enabled: bool | None = None) -> dict[str, Any] | None:
         rid = str(rule_id or "").strip()
-        rules = self.list_rules()
-        target = None
-        for r in rules:
-            if r.get("id") == rid:
-                r["enabled"] = (not bool(r.get("enabled", True))) if enabled is None else bool(enabled)
-                target = r
-                break
-        if target is not None:
-            self._save_rules(rules)
-        return target
+        with self._lock:
+            rules = self.list_rules()
+            for r in rules:
+                if r.get("id") == rid:
+                    active = bool(r.get("enabled", True))
+                    r["enabled"] = (not active) if enabled is None else bool(enabled)
+                    if r["enabled"] != active and r["kind"] == "folder_watch":
+                        self._forget_folder(rid)
+                    self._save_rules(rules)
+                    return r
+        return None
 
     def _auto_sort_file(self, folder: Path, file_path: Path) -> str:
         ext = file_path.suffix.lower()
         bucket = next((b for b, exts in _AUTO_SORT_BUCKETS.items() if ext in exts), "Diger")
+        return self._move_file(folder, file_path, bucket)
+
+    @staticmethod
+    def _move_file(folder: Path, file_path: Path, bucket: str) -> str:
         dest_dir = folder / bucket
+        if (file_path.parent != folder or not file_path.is_file() or file_path.is_symlink()
+                or Path(bucket).anchor or folder not in dest_dir.parents
+                or ".." in Path(bucket).parts or dest_dir.resolve() != dest_dir):
+            raise OSError("Bağlantı üzerinden taşıma engellendi.")
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / file_path.name
-        if dest.exists():
-            dest = dest_dir / f"{file_path.stem}_{int(time.time())}{file_path.suffix}"
-        shutil.move(str(file_path), str(dest))
+        while os.path.lexists(dest):
+            dest = dest_dir / f"{file_path.stem}_{uuid.uuid4().hex[:8]}{file_path.suffix}"
+        file_path.rename(dest)
         return f"{bucket}/{dest.name}"
+
+    @staticmethod
+    def _record_moves(state: dict, rid: str, folder: Path, moved: list[dict]) -> None:
+        history = state.setdefault("undo", [])
+        history.append({"id": rid, "folder": str(folder), "files": moved})
+        del history[:-30]
+
+    def organize(self, folder: str, files: dict[str, list[int]], bucket: str, rule_id: str) -> str:
+        """Kuyruğa alınan dosyalar hâlâ aynıysa geri alınabilir şekilde taşı."""
+        with self._lock:
+            root = Path(folder)
+            if root.resolve(strict=True) != root:
+                raise ValueError("İzlenen klasör artık aynı konumda değil.")
+            state = self._load_state()
+            moved = []
+            for name, expected in files.items():
+                path = root / name
+                try:
+                    if name != path.name or _fingerprint(path) != expected:
+                        continue
+                    dest = self._move_file(root, path, bucket)
+                    moved.append({"name": name, "moved": dest, "fingerprint": expected})
+                except (OSError, RuntimeError):
+                    continue
+            if moved:
+                self._record_moves(state, rule_id, root, moved)
+                self._save_state(state)
+            skipped = len(files) - len(moved)
+            return ("HATA: " if skipped else "") + f"{len(moved)} dosya taşındı, {skipped} atlandı."
+
+    def undo_count(self) -> int:
+        with self._lock:
+            return len(self._load_state().get("undo", []))
+
+    def undo(self, rule_id: str = "") -> str:
+        """Son taramadaki taşımaları geri al, değişmiş veya çakışan dosyalara dokunma."""
+        with self._lock:
+            state = self._load_state()
+            history = state.get("undo", [])
+            batch = next((b for b in reversed(history) if not rule_id or b["id"] == rule_id), None)
+            if batch is None:
+                return "Geri alınabilecek klasör taşıması yok."
+            folder = Path(batch["folder"])
+            restored, conflicts = set(), []
+            for item in batch["files"]:
+                try:
+                    old = folder / item["name"]
+                    new = folder / item["moved"]
+                    if (old.parent != folder or folder not in new.parents or new.parent == folder
+                            or ".." in new.parts
+                            or new.resolve() != new or old.name in (".", "..")
+                            or not new.is_file()
+                            or _fingerprint(new) != item["fingerprint"]):
+                        continue
+                    if os.path.lexists(old):
+                        conflicts.append(item)
+                        continue
+                    new.rename(old)
+                    restored.add(old.name)
+                except (OSError, RuntimeError):
+                    continue
+            # Geri yüklenen dosyaları bir sonraki tarama yeniden taşımasın.
+            seen = state.get("seen_folders", {})
+            for rule in self.list_rules():
+                rid = rule["id"]
+                if rule["kind"] == "folder_watch" and rid in seen and Path(rule["folder"]).resolve() == folder:
+                    seen[rid] = sorted(set(seen[rid]) | restored)
+            history.remove(batch)
+            if conflicts:
+                history.insert(0, {**batch, "files": conflicts})
+            self._save_state(state)
+            skipped = len(batch["files"]) - len(restored)
+        if restored and self.on_restore:
+            self.on_restore(folder, restored)
+        result = f"{len(restored)} dosya geri alındı." + (f" {skipped} dosya atlandı." if skipped else "")
+        if conflicts:
+            result += " Aynı adlı dosyaları taşıdıktan sonra tekrar deneyin."
+        return result
 
     def _build_morning_briefing(self, metrics: dict[str, float | None]) -> str:
         today = dt.date.today()
@@ -222,6 +349,14 @@ class WatcherManager:
         return " ".join(parts)
 
     def check_once(self, now: float | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            triggered = self._check_once(now)
+        titles = dict(zip(WATCHER_KINDS, ("Klasör Gözcüsü", "Sistem Gözcüsü", "Fiyat Alarmı", "Sabah Brifingi")))
+        for event in triggered:
+            self.on_trigger(titles[event["kind"]], event["message"])
+        return triggered
+
+    def _check_once(self, now: float | None) -> list[dict[str, Any]]:
         rules = self.list_rules()
         if not rules:
             return []
@@ -255,36 +390,43 @@ class WatcherManager:
                 folder = Path(str(rule.get("folder") or ""))
                 if not folder.is_dir():
                     continue
-                exts = {e.strip().lower() for e in str(rule.get("ext") or "").split(",") if e.strip()}
-                current = sorted(
-                    p.name for p in folder.iterdir()
-                    if p.is_file() and (not exts or p.suffix.lower() in exts)
-                )
-                prev = seen_folders.get(rid)
-                if prev is None:
-                    seen_folders[rid] = current[-200:]
-                    state_dirty = True
+                try:
+                    folder = folder.resolve()
+                    current = _folder_files(folder, str(rule.get("ext") or ""), self.data_dir)
+                except (OSError, RuntimeError):
                     continue
-                new_files = [n for n in current if n not in set(prev)]
+                prev = seen_folders.get(rid)
+                if current == prev:
+                    continue
+                # Güncel listenin tamamı gerekir, salt silinme de anlık görüntüyü değiştirir.
+                seen_folders[rid] = current
+                state_dirty = True
+                if prev is None:
+                    continue
+                known = set(map(os.path.normcase, prev))
+                new_files = [n for n in current if os.path.normcase(n) not in known]
                 if new_files:
-                    moved: list[str] = []
+                    moved = []
                     if rule.get("auto_sort"):
-                        for fn in new_files[:5]:
+                        for fn in new_files:
                             try:
-                                moved.append(self._auto_sort_file(folder, folder / fn))
-                            except Exception:
-                                pass
-                    seen_folders[rid] = [n for n in current if n not in set(new_files) or not rule.get("auto_sort")][-200:]
-                    state_dirty = True
+                                fingerprint = _fingerprint(folder / fn)
+                                dest = self._auto_sort_file(folder, folder / fn)
+                                moved.append({"name": fn, "moved": dest, "fingerprint": fingerprint})
+                            except (OSError, RuntimeError):
+                                log.debug("Gözcü taşıması atlandı", exc_info=True)
+                        if moved:
+                            names = {item["name"] for item in moved}
+                            seen_folders[rid] = [n for n in current if n not in names]
+                            self._record_moves(state, rid, folder, moved)
                     custom = str(rule.get("message") or "").strip()
                     detail = f"{folder.name} klasörüne yeni dosya: {', '.join(new_files[:3])}"
                     if moved:
-                        detail += f" (taşındı: {', '.join(moved[:3])})"
+                        detail += f" (taşındı: {', '.join(item['moved'] for item in moved[:3])})"
                     msg = f"{custom} — {detail}" if custom else detail
                     rule["last_triggered"] = ts
                     rules_dirty = True
                     triggered.append({"id": rid, "kind": kind, "message": msg})
-                    self.on_trigger("Klasör Gözcüsü", msg)
 
             elif kind == "system_threshold":
                 if ts - last_trig < cooldown_sec:
@@ -303,7 +445,6 @@ class WatcherManager:
                     rule["last_triggered"] = ts
                     rules_dirty = True
                     triggered.append({"id": rid, "kind": kind, "message": msg})
-                    self.on_trigger("Sistem Gözcüsü", msg)
 
             elif kind == "price_alert":
                 if not poll_price_now or (ts - last_trig < cooldown_sec):
@@ -327,7 +468,6 @@ class WatcherManager:
                     rule["last_triggered"] = ts
                     rules_dirty = True
                     triggered.append({"id": rid, "kind": kind, "message": msg})
-                    self.on_trigger("Fiyat Alarmı", msg)
 
             elif kind == "morning_briefing":
                 today_key = dt.date.fromtimestamp(ts).isoformat()
@@ -339,7 +479,6 @@ class WatcherManager:
                 rule["last_triggered"] = ts
                 rules_dirty = True
                 triggered.append({"id": rid, "kind": kind, "message": msg})
-                self.on_trigger("Sabah Brifingi", msg)
 
         if rules_dirty:
             self._save_rules(rules)
@@ -369,6 +508,8 @@ class WatcherManager:
             act = (action or "list").strip().lower()
             if act == "list":
                 return self.list_rules() or "Kayıtlı proaktif gözcü yok."
+            if act == "undo":
+                return self.undo(rule_id)
             if act == "add":
                 rule = self.add_rule(
                     kind,
@@ -389,13 +530,13 @@ class WatcherManager:
             if act == "toggle":
                 res = self.toggle_rule(rule_id)
                 return f"Gözcü {'açıldı' if res['enabled'] else 'kapatıldı'}." if res else "Gözcü bulunamadı."
-            return "HATA: geçersiz action (list|add|remove|toggle)."
+            return "HATA: geçersiz action (list|add|remove|toggle|undo)."
 
         reg.add(Tool(
             "manage_watchers",
-            "Arka plan gözcü kurallarını (klasör, sistem, fiyat, brifing) yönetir.",
+            "Arka plan gözcülerini yönetir. undo son otomatik dosya taşımalarını geri alır.",
             schema({
-                "action": {"type": "string", "enum": ["list", "add", "remove", "toggle"]},
+                "action": {"type": "string", "enum": ["list", "add", "remove", "toggle", "undo"]},
                 "kind": {"type": "string", "enum": list(WATCHER_KINDS)},
                 "rule_id": str_,
                 "folder": str_,

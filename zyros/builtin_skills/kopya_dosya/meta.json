@@ -1,0 +1,15 @@
+{
+  "description": "SHA-256 ile aynı dosyaları önizler. Onaylı kopyaları silmeden ayırır, aynı kodla geri yükler.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type":"string","enum":["preview","clean","restore"]},
+      "path": {"type":"string"},
+      "token": {"type":"string","description":"Önizleme kodu"}
+    },
+    "required": ["action","path"]
+  },
+  "risks": [],
+  "mutating": true,
+  "version": 1
+}
