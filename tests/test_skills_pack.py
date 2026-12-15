@@ -560,7 +560,7 @@ def test_upgraded_existing_skills_v3_offline(tmp_path, monkeypatch):
     # git_ozet & uygulama_yonet & sistem_saglik
     repo_root = Path(__file__).resolve().parent.parent
     git_mod = _load_module("git_ozet")
-    assert "Zyros" in git_mod.run(path=str(repo_root), action="branches")
+    assert f"Dallar ({repo_root.name}):" in git_mod.run(path=str(repo_root), action="branches")
     assert "Çoklu Git" in git_mod.run(path=str(repo_root.parent), action="multi_status")
     assert "Tüm sistem" in _load_module("sistem_saglik").run(section="alerts") or "Uyarı" in _load_module("sistem_saglik").run(section="alerts") or "Sistem uyarıları" in _load_module("sistem_saglik").run(section="alerts")
     app_mod = _load_module("uygulama_yonet")
