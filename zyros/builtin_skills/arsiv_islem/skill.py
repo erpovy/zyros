@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import fnmatch
+from functools import wraps
+import tempfile
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import tarfile
 import zipfile
+import zlib
+import lzma
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TAR_SUFFIXES = (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
@@ -41,8 +45,14 @@ def _is_excluded(rel: str, name: str, patterns: list[str]) -> bool:
 
 
 def _safe_target(dest_resolved: Path, member_name: str) -> Path | None:
-    target = (dest_resolved / member_name).resolve()
-    if target != dest_resolved and not target.is_relative_to(dest_resolved):
+    win = PureWindowsPath(member_name)
+    if win.anchor or ".." in win.parts or any(
+        ":" in part or part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
+        for part in win.parts
+    ):
+        return None
+    target = dest_resolved.joinpath(*win.parts)
+    if target.resolve() != target or not target.is_relative_to(dest_resolved):
         return None
     return target
 
@@ -89,6 +99,143 @@ def _ext_tool_list(src: Path) -> str | None:
     return proc.stdout.strip()[:3000] if proc.returncode == 0 and proc.stdout.strip() else None
 
 
+def _archive_errors(fn):
+    @wraps(fn)
+    def checked(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except (OSError, EOFError, ValueError, RuntimeError, tarfile.TarError,
+                zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, lzma.LZMAError, subprocess.TimeoutExpired) as exc:
+            return f"HATA: Arşiv işlemi tamamlanamadı ({exc})."
+    return checked
+
+
+def _extract(archive, dest, pattern, is_zip):
+    root = dest.resolve()
+    plan = {}
+    total = 0
+    members = archive.infolist() if is_zip else archive.getmembers()
+    for item in members:
+        name = item.filename if is_zip else item.name
+        if pattern and not (fnmatch.fnmatch(name, pattern) or fnmatch.fnmatch(Path(name).name, pattern)):
+            continue
+        directory = item.is_dir() if is_zip else item.isdir()
+        if not is_zip and not (directory or item.isfile()):
+            return f"HATA: Güvensiz bağlantı veya özel dosya (Tar-Slip): {name}"
+        target = _safe_target(root, name)
+        if target is None or (target == root and not directory):
+            kind = "Zip-Slip" if is_zip else "Tar-Slip"
+            return f"HATA: Güvensiz arşiv yolu ({kind}): {name}"
+        if target == root:
+            continue
+        if target in plan or (os.path.lexists(target) and not (directory and target.is_dir())):
+            return f"HATA: Çakışan hedef, dosyalar değiştirilmedi: {name}"
+        plan[target] = None if directory else item
+        total += item.file_size if is_zip else item.size
+    if not plan:
+        return "HATA: Çıkartılacak eşleşen öğe yok."
+    parents = {parent for path in plan for parent in path.parents}
+    if any(plan.get(parent) is not None or parent.is_file() for parent in parents):
+        return "HATA: Dosya ve klasör yolları çakışıyor."
+    created, folders = [], []
+    try:
+        for target, item in plan.items():
+            parent = target if item is None else target.parent
+            missing = []
+            while not parent.exists():
+                missing.append(parent)
+                parent = parent.parent
+            if not folders and not created and total > shutil.disk_usage(parent).free:
+                raise OSError("Yetersiz disk alanı")
+            for folder in reversed(missing):
+                folder.mkdir()
+                folders.append(folder)
+            if item is not None:
+                with (archive.open(item) if is_zip else archive.extractfile(item)) as source:
+                    with target.open("xb") as output:
+                        created.append(target)
+                        shutil.copyfileobj(source, output, 1024 * 1024)
+                        if output.tell() != (item.file_size if is_zip else item.size):
+                            raise OSError("Eksik arşiv öğesi")
+    except BaseException:
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        for folder in reversed(folders):
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+        raise
+    return f"Arşiv çıkartıldı ({len(created)} dosya): {dest}"
+
+
+def _raise_walk_error(exc):
+    raise exc
+
+
+def _inputs(src, dest, exclude):
+    if src.is_file():
+        if src.resolve() == dest.resolve() or (dest.exists() and src.samefile(dest)):
+            raise ValueError("Arşiv kendi içine eklenemez.")
+        yield src, src.name
+        return
+    for root, dirs, files in os.walk(src, onerror=_raise_walk_error):
+        folder = Path(root)
+        dirs[:] = [d for d in dirs if not _is_excluded((folder / d).relative_to(src.parent).as_posix(), d, exclude)]
+        for name in files:
+            path = folder / name
+            rel = path.relative_to(src.parent).as_posix()
+            if path.resolve() == dest.resolve() or _is_excluded(rel, name, exclude):
+                continue
+            if path.is_symlink():
+                raise ValueError(f"Bağlantı arşivlenemedi: {rel}")
+            yield path, rel
+
+
+def _pack(src, dest, exclude, level, append):
+    tar = _is_tar_path(dest) and not append
+    if not append and os.path.lexists(dest):
+        return f"HATA: Hedef zaten var: {dest}"
+    files = list(_inputs(src, dest, exclude))
+    if not files:
+        return "HATA: Arşivlenecek dosya bulunamadı."
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".zyros-") as staging:
+        tmp = Path(staging) / dest.name
+        if tar:
+            with tarfile.open(tmp, _tar_mode_for(dest, write=True)) as archive:
+                for path, name in files:
+                    archive.add(path, arcname=name, recursive=False)
+        else:
+            if append:
+                before = dest.stat()
+                shutil.copyfile(dest, tmp)
+            with zipfile.ZipFile(tmp, "a" if append else "w", compression=zipfile.ZIP_DEFLATED,
+                                 compresslevel=max(0, min(int(level), 9))) as archive:
+                names = {name.casefold() for name in archive.namelist()}
+                for path, name in files:
+                    if name.casefold() in names:
+                        raise ValueError(f"Arşivde aynı isim var: {name}")
+                    archive.write(path, arcname=name)
+                    names.add(name.casefold())
+            with zipfile.ZipFile(tmp) as archive:
+                if archive.testzip() is not None:
+                    raise ValueError("ZIP doğrulaması başarısız.")
+        if append:
+            current = dest.stat()
+            if (before.st_mtime_ns, before.st_size, before.st_ino) != (current.st_mtime_ns, current.st_size, current.st_ino):
+                raise ValueError("Hedef işlem sırasında değişti.")
+            tmp.replace(dest)
+            return f"{dest.name} arşivine {len(files)} dosya eklendi."
+        if os.name == "nt":
+            tmp.rename(dest)
+        else:
+            os.link(tmp, dest)
+    label = "TAR arşivi" if tar else "ZIP"
+    return f"{label} oluşturuldu: {dest} ({len(files)} dosya, {max(1, dest.stat().st_size // 1024)} KB)"
+
+
+@_archive_errors
 def run(
     action: str,
     source: str,
@@ -98,6 +245,8 @@ def run(
     level: int = 6,
 ) -> str:
     act = (action or "").strip().lower()
+    if not (source or "").strip():
+        return "HATA: Kaynak yolu gerekli."
     src = _resolve_path(source)
     if not src.exists():
         return f"HATA: Kaynak bulunamadı: {src}"
@@ -130,7 +279,9 @@ def run(
                     if m.isfile():
                         f = tf.extractfile(m)
                         if f:
-                            f.read(4096)
+                            with f:
+                                while f.read(1024 * 1024):
+                                    pass
             return f"{src.name} TAR arşivi doğrulandı ({len(members)} öğe sağlam)."
         return f"HATA: Doğrulanamayan arşiv biçimi: {src}"
 
@@ -142,7 +293,8 @@ def run(
                 hit = next((i for i in zf.infolist() if not i.is_dir() and (i.filename == mem_pat or fnmatch.fnmatch(i.filename, mem_pat) or fnmatch.fnmatch(Path(i.filename).name, mem_pat))), None)
                 if not hit:
                     return f"HATA: Arşiv içinde '{mem_pat}' bulunamadı."
-                raw = zf.read(hit)[:32000]
+                with zf.open(hit) as stream:
+                    raw = stream.read(32000)
                 return f"[{hit.filename}]\n" + raw.decode("utf-8", errors="replace")
         if _is_tar_path(src):
             with tarfile.open(src, _tar_mode_for(src, write=False)) as tf:
@@ -160,139 +312,24 @@ def run(
         dest = _resolve_path(destination)
         if not dest.is_file() or not zipfile.is_zipfile(dest):
             return f"HATA: Hedef geçerli bir ZIP dosyası değil: {dest}"
-        added = 0
-        comp_level = max(0, min(int(level or 6), 9))
-        with zipfile.ZipFile(dest, "a", compression=zipfile.ZIP_DEFLATED, compresslevel=comp_level) as zf:
-            if src.is_file():
-                zf.write(src, arcname=src.name)
-                added = 1
-            else:
-                for root, _, files in os.walk(src):
-                    rp = Path(root)
-                    for fname in files:
-                        fpath = rp / fname
-                        rel = str(fpath.relative_to(src.parent)).replace("\\", "/")
-                        if excl and _is_excluded(rel, fname, excl):
-                            continue
-                        zf.write(fpath, arcname=rel)
-                        added += 1
-        return f"{dest.name} arşivine {added} dosya eklendi."
+        return _pack(src, dest, excl, level, True)
 
     if act == "zip":
-        dest = _resolve_path(destination) if destination and destination.strip() else src.with_suffix(".zip")
+        dest = _resolve_path(destination) if destination.strip() else src.with_suffix(".zip")
         if dest.is_dir():
             dest = dest / f"{src.name}.zip"
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        count = 0
-        raw_bytes = 0
-        if _is_tar_path(dest):
-            with tarfile.open(dest, _tar_mode_for(dest, write=True)) as tf:
-                if src.is_file():
-                    tf.add(src, arcname=src.name)
-                    count = 1
-                    raw_bytes = src.stat().st_size
-                else:
-                    for root, dirs, files in os.walk(src):
-                        rp = Path(root)
-                        if excl:
-                            dirs[:] = [d for d in dirs if not _is_excluded(str((rp / d).relative_to(src.parent)), d, excl)]
-                        for fname in files:
-                            fpath = rp / fname
-                            if fpath.resolve() == dest.resolve():
-                                continue
-                            rel = str(fpath.relative_to(src.parent)).replace("\\", "/")
-                            if excl and _is_excluded(rel, fname, excl):
-                                continue
-                            tf.add(fpath, arcname=rel)
-                            count += 1
-                            raw_bytes += fpath.stat().st_size
-            kb = max(1, dest.stat().st_size // 1024)
-            return f"TAR arşivi oluşturuldu: {dest} ({count} dosya, {kb} KB)"
-
-        comp_level = max(0, min(int(level or 6), 9))
-        with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=comp_level) as zf:
-            if src.is_file():
-                zf.write(src, arcname=src.name)
-                count = 1
-                raw_bytes = src.stat().st_size
-            else:
-                for root, dirs, files in os.walk(src):
-                    root_p = Path(root)
-                    if excl:
-                        dirs[:] = [d for d in dirs if not _is_excluded(str((root_p / d).relative_to(src.parent)), d, excl)]
-                    for fname in files:
-                        fpath = root_p / fname
-                        if fpath.resolve() == dest.resolve():
-                            continue
-                        rel = str(fpath.relative_to(src.parent)).replace("\\", "/")
-                        if excl and _is_excluded(rel, fname, excl):
-                            continue
-                        zf.write(fpath, arcname=rel)
-                        count += 1
-                        raw_bytes += fpath.stat().st_size
-        out_bytes = dest.stat().st_size
-        kb = max(1, out_bytes // 1024)
-        ratio = f", %{max(0, 100 - int(round(out_bytes * 100 / raw_bytes)))} küçültme" if raw_bytes > 0 else ""
-        return f"ZIP oluşturuldu: {dest} ({count} dosya, {kb} KB{ratio})"
+        return _pack(src, dest, excl, level, False)
 
     if act == "unzip":
         if not src.is_file():
             return f"HATA: Arşiv dosyası bulunamadı: {src}"
-        dest = _resolve_path(destination) if destination and destination.strip() else src.with_suffix("")
+        dest = _resolve_path(destination) if destination.strip() else src.with_suffix("")
         if zipfile.is_zipfile(src):
-            dest.mkdir(parents=True, exist_ok=True)
-            dest_resolved = dest.resolve()
-            extracted = 0
-            with zipfile.ZipFile(src, "r") as zf:
-                members = zf.infolist()
-                selected = [
-                    i for i in members
-                    if not mem_pat or fnmatch.fnmatch(i.filename, mem_pat) or fnmatch.fnmatch(Path(i.filename).name, mem_pat)
-                ]
-                for info in selected:
-                    if _safe_target(dest_resolved, info.filename) is None:
-                        return f"HATA: Güvensiz arşiv yolu engellendi (Zip-Slip): {info.filename}"
-                for info in selected:
-                    target = _safe_target(dest_resolved, info.filename)
-                    assert target is not None
-                    if info.is_dir():
-                        target.mkdir(parents=True, exist_ok=True)
-                    else:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        with zf.open(info, "r") as in_f, target.open("wb") as out_f:
-                            shutil.copyfileobj(in_f, out_f)
-                        extracted += 1
-            return f"Arşiv çıkartıldı ({extracted} dosya): {dest}"
-
+            with zipfile.ZipFile(src) as archive:
+                return _extract(archive, dest, mem_pat, True)
         if _is_tar_path(src):
-            dest.mkdir(parents=True, exist_ok=True)
-            dest_resolved = dest.resolve()
-            extracted = 0
-            with tarfile.open(src, _tar_mode_for(src, write=False)) as tf:
-                members = tf.getmembers()
-                selected = [
-                    m for m in members
-                    if not mem_pat or fnmatch.fnmatch(m.name, mem_pat) or fnmatch.fnmatch(Path(m.name).name, mem_pat)
-                ]
-                for m in selected:
-                    if m.issym() or m.islnk():
-                        return f"HATA: Güvensiz bağlantı engellendi (Tar-Slip): {m.name}"
-                    if _safe_target(dest_resolved, m.name) is None:
-                        return f"HATA: Güvensiz arşiv yolu engellendi (Tar-Slip): {m.name}"
-                for m in selected:
-                    target = _safe_target(dest_resolved, m.name)
-                    assert target is not None
-                    if m.isdir():
-                        target.mkdir(parents=True, exist_ok=True)
-                    elif m.isfile():
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        in_f = tf.extractfile(m)
-                        if in_f:
-                            with in_f, target.open("wb") as out_f:
-                                shutil.copyfileobj(in_f, out_f)
-                            extracted += 1
-            return f"TAR arşivi çıkartıldı ({extracted} dosya): {dest}"
-
+            with tarfile.open(src, _tar_mode_for(src)) as archive:
+                return _extract(archive, dest, mem_pat, False)
         return f"HATA: Geçerli bir ZIP/TAR arşivi değil: {src}"
 
     return "HATA: Geçersiz action. Kullanılabilir değerler: zip, unzip, list, verify, add, read."
