@@ -108,7 +108,6 @@ a = Analysis(
         "pytest",
         "_pytest",
         "tkinter",
-        "unittest",
         "pydoc_data",
         "PyInstaller",
         "webview.__pyinstaller",
