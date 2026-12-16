@@ -70,11 +70,23 @@ def run_skill_file(path: Path, args: dict[str, Any], timeout: int = RUN_TIMEOUT)
         )
     except subprocess.TimeoutExpired:
         return False, f"Zaman aşımı: yetenek {timeout} sn içinde bitmedi."
+    except OSError as exc:
+        return False, f"Yetenek süreci başlatılamadı ({type(exc).__name__})."
     stdout = proc.stdout or ""
     if MARKER not in stdout:
         return False, f"Yetenek çıktı vermeden sonlandı.\n{stdout[-2000:]}\n{(proc.stderr or '')[-2000:]}"
-    printed, _, payload = stdout.rpartition(MARKER)
-    data = json.loads(payload.strip())
+    # The runner writes the marker at the start of a line. A user document
+    # or a tool result may itself contain that marker inside the JSON string.
+    printed, _, payload = ("\n" + stdout).rpartition("\n" + MARKER)
+    if getattr(proc, "returncode", 0):
+        return False, f"Yetenek süreci hata koduyla kapandı ({proc.returncode})."
+    try:
+        data = json.loads(payload.strip())
+    except ValueError:
+        return False, "Yetenek yanıtı eksik veya geçersiz."
+    if (not isinstance(data, dict) or not isinstance(data.get("ok"), bool)
+            or not isinstance(data.get("result" if data["ok"] else "error"), str)):
+        return False, "Yetenek yanıtının biçimi geçersiz."
     extra = printed.strip()
     if data["ok"]:
         return True, data["result"] + (f"\n[çıktı]\n{extra[-2000:]}" if extra else "")

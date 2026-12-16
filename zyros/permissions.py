@@ -130,6 +130,8 @@ class Permissions:
                             mode = "ask"
                 except Exception:
                     mode = "ask"
+        elif name == "skill_spotify_play":
+            target = "spotify"
         elif (tool.uses_input or name in SCREEN) and app_rules:
             try:
                 target = _target_app(hwnd)

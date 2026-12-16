@@ -1298,7 +1298,7 @@ class Zyros:
             has_att = bool(prep and (prep.text_block or prep.images_b64))
             if not has_att:
                 fast_reply = self.awareness.local_reply(command)
-                if fast_reply is None and self.mode != "plan" and not isinstance(self.brain, UnconfiguredBrain):
+                if fast_reply is None and self.mode != "plan":
                     fast_reply = try_fastpath(command, self.registry, task_emit, self.confirm)
             if fast_reply is not None:
                 reply = fast_reply

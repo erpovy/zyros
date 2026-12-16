@@ -40,7 +40,7 @@ _APP_NAMES = {
     "hesap makinesini ac": "calc", "hesap makinesi ac": "calc",
     "dosya gezginini ac": "explorer", "dosya gezgini ac": "explorer",
     "chrome ac": "chrome", "chrome u ac": "chrome", "spotify ac": "spotify",
-    "spotify i ac": "spotify", "discord ac": "discord",
+    "spotify i ac": "spotify", "spotifyi ac": "spotify", "open spotify": "spotify", "discord ac": "discord",
 }
 
 _TIME_EXACT = {
@@ -64,7 +64,7 @@ _MULTI_WORDS = (" ve ", " sonra ", " ardindan ", " ayrica ")
 _VOL_RE = re.compile(r"^(?:sesi|ses seviyesini)\s+(?:yuzde\s+)?(\d{1,3})\s*(?:yap|ayarla|cevir|getir)?$")
 _BRIGHT_RE = re.compile(r"^(?:ekran )?parlakligi(?:ni)? (?:yuzde )?(\d{1,3}) ?(?:yap|ayarla|getir)$")
 _SPOTIFY_PREFIX_RE = re.compile(
-    r"^(?:spotify(?:'da|'dan|'ta|'tan|da|dan|ta|tan)?\s+)(.+?)"
+    r"^spotify(?:[' ]?(?:dan?|tan?))?\s+(.+?)"
     r"(?:\s+(?:şarkısını|sarkisini|parçasını|parcasini|çalma listesini|calma listesini|albümünü|albumunu))?"
     r"\s+(?:aç|ac|çal|cal|başlat|baslat|oynat)$",
     re.I,
@@ -78,7 +78,7 @@ _REMINDER_RE = re.compile(
     r"(?:hatırlat|hatirlat|hatırlatıcı kur|hatirlatici kur|alarm kur)$",
     re.I,
 )
-_POSSESSIVE_RE = re.compile(r"['’](?:tan|ten|dan|den|ın|in|un|ün|nın|nin|nun|nün)\b", re.I)
+_POSSESSIVE_RE = re.compile(r"['’](?:tan|ten|dan|den|ın|in|un|ün|nın|nin|nun|nün|y?[ıiuü]$)\b", re.I)
 
 
 def _clean_spotify_query(raw: str) -> str:
@@ -128,9 +128,16 @@ def match_command(command: str) -> FastMatch | None:
                 _CACHE.popitem(last=False)
         return name, args.copy(), formatter
 
-    m_sp = _SPOTIFY_PREFIX_RE.match(raw) or _SPOTIFY_SONG_RE.match(raw)
+    raw = raw.replace("’", "'")
+    m_sp = (_SPOTIFY_PREFIX_RE.match(raw) or _SPOTIFY_SONG_RE.match(raw)
+            or re.fullmatch(r"play\s+(.+?)\s+on spotify", raw, re.I)
+            or re.fullmatch(r"spotify[, ]+play\s+(.+)", raw, re.I)
+            or re.fullmatch(r"(.+?)\s+spotify(?:'?(?:da|dan|ta|tan))?\s+(?:çal|cal|oynat|aç|ac)", raw, re.I))
     if m_sp:
         query = _clean_spotify_query(m_sp.group(1))
+        if re.match(r"^(?:spotify[, ]+)?play\s", raw, re.I):
+            # Spotify reports the title and artist separately, without "by".
+            query = re.sub(r"\s+by\s+(?=\S)", " ", query, count=1, flags=re.I)
         if query and "youtube" not in normalize(query):
             return ("skill_spotify_play", {"query": query}, lambda out: out)
     return None
@@ -140,6 +147,19 @@ def _fixed_command(norm: str) -> FastMatch | None:
     if norm in _TIME_EXACT:
         return ("get_datetime", {}, lambda out: f"{out}.")
 
+    controls = {
+        "pause": ("duraklat", "durdur", "muzigi durdur", "pause"),
+        "resume": ("devam et", "devam ettir", "muzige devam et", "resume"),
+        "next": ("sonraki", "sonraki sarki", "sarkiyi gec", "next", "next track"),
+        "prev": ("onceki", "onceki sarki", "previous", "previous track"),
+        "now_playing": ("ne caliyor", "su an ne caliyor", "now playing"),
+        "shuffle": ("karistir", "karisik calmayi degistir", "shuffle", "toggle shuffle"),
+        "repeat": ("tekrar modunu degistir", "repeat", "toggle repeat"),
+    }
+    for action, phrases in controls.items():
+        if any(norm in ("spotify " + p, "spotify da " + p, "spotifyda " + p, "spotify i " + p,
+                        "spotifyi " + p, p + " spotify", p + " on spotify") for p in phrases):
+            return ("skill_spotify_play", {"action": action}, lambda out: out)
     if norm in _APP_NAMES:
         return ("open_app", {"name": _APP_NAMES[norm]}, lambda out: out)
     if norm in {"sistem durumu", "sistem durumunu goster", "sistem bilgisi", "sistem bilgilerini goster"}:
@@ -193,6 +213,7 @@ def try_fastpath(command: str, registry: Registry, emit: EventSink, confirm: saf
     emit("tool_result", {"name": tool_name, "result": out[:400]})
     if "PLAN_MODU_ENGELI" in out:
         return None
-    if out.startswith("HATA") or "ONAYLAMADI" in out:
+    from zyros.tasks import failure
+    if failure(out) or out.startswith("HATA") or "ONAYLAMADI" in out:
         return out
     return formatter(out)
