@@ -189,6 +189,7 @@ def test_webdriver_loopback_read_open_fill_and_no_submit(monkeypatch):
         "url": site, "title": "Örnek", "window/handles": ["A", "B"], "window": "A",
         "elements": [{skill.ELEMENT: "test"}], "element/test/text": "Görünen içerik",
         "element/test/name": "input", "element/test/property/type": "password",
+        "element/test/enabled": True, "element/test/property/readOnly": False,
         "element/test/property/value": "", "element/test/value": None,
     }
 
@@ -196,6 +197,8 @@ def test_webdriver_loopback_read_open_fill_and_no_submit(monkeypatch):
         assert request.url.host == "127.0.0.1"
         route = request.url.path.removeprefix("/session/abc/")
         calls.append((route, json.loads(request.content) if request.content else None))
+        if route == "element/test/value":
+            replies["element/test/property/value"] = json.loads(request.content)["text"]
         return httpx.Response(200, json={"value": replies[route]})
 
     client = httpx.Client
@@ -203,7 +206,7 @@ def test_webdriver_loopback_read_open_fill_and_no_submit(monkeypatch):
     assert "Örnek" in skill.run("tabs")
     assert "Görünen içerik" in skill.run("research")
     assert "açıldı" in skill.run("open", url=site)
-    assert calls[-1] == ("url", {"url": site})
+    assert calls[-2:] == [("url", {"url": site}), ("url", None)]
     assert skill.run("fill", url=site, selector="#test", text="ok").startswith("HATA:")
     replies["element/test/property/type"] = "text"
     assert skill.run("fill", url=site, selector="#test", text="ok\ue007").startswith("HATA:")
