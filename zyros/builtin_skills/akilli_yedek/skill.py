@@ -6,6 +6,7 @@ from pathlib import Path, PureWindowsPath
 import shutil
 import stat
 import tempfile
+import zlib
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
 MAX_BYTES = 8 * 1024**3
@@ -32,6 +33,31 @@ def _files(root):
     return sorted(paths), size
 
 
+def _verify(archive):
+    members = archive.infolist()
+    if len(members) > MAX_FILES or sum(m.file_size for m in members) > MAX_BYTES:
+        raise ValueError("Arşiv boyutu veya öğe sayısı sınırı aşıldı.")
+    digest = hashlib.sha256()
+    seen = set()
+    for entry in members:
+        name = entry.filename
+        key = name.rstrip("/").casefold()
+        if key in seen:
+            raise ValueError(f"Yinelenen yedek öğesi: {name}")
+        seen.add(key)
+        digest.update((name + "\0").encode())
+        if not entry.is_dir():
+            content = hashlib.sha256()
+            with archive.open(entry) as source:
+                while chunk := source.read(1024 * 1024):
+                    content.update(chunk)
+            digest.update(content.digest())
+    signature = b"zyros-v1:" + digest.hexdigest().encode()
+    if archive.comment.startswith(b"zyros-v1:") and signature != archive.comment:
+        raise ValueError("Yedek SHA-256 içerik özeti eşleşmedi.")
+    return signature
+
+
 def _restore(source, out):
     if source.suffix.lower() != ".zip" or not source.is_file() or out.exists():
         return "HATA: ZIP dosyası ve henüz bulunmayan bir hedef klasör gerekli."
@@ -44,6 +70,10 @@ def _restore(source, out):
             if any(p in ("", ".", "..") or ":" in p or "\\" in p or p.endswith((" ", "."))
                    or PureWindowsPath(p).is_reserved() for p in parts):
                 return "HATA: Arşivde güvenli olmayan yol."
+        _verify(archive)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if sum(m.file_size for m in members) > shutil.disk_usage(out.parent).free:
+            return "HATA: Geri yükleme için yeterli disk alanı yok."
         with tempfile.TemporaryDirectory(dir=out.parent) as temp:
             staging = Path(temp) / "files"
             staging.mkdir()
@@ -77,21 +107,28 @@ def _backup(root, out, paths):
                     continue
                 digest.update((name + "\0").encode())
                 content = hashlib.sha256()
+                before = file.stat()
                 with file.open("rb") as src, archive.open(name, "w", force_zip64=True) as dst:
                     while chunk := src.read(1024 * 1024):
                         dst.write(chunk)
                         content.update(chunk)
+                after = file.stat()
+                if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+                    raise ValueError(f"Yedekleme sırasında dosya değişti: {name}")
                 digest.update(content.digest())
             signature = b"zyros-v1:" + digest.hexdigest().encode()
             archive.comment = signature
+        with ZipFile(partial) as written:
+            if _verify(written) != signature:
+                raise ValueError("Yeni yedek doğrulanamadı.")
         if previous and previous.is_file() and not previous.is_symlink():
             try:
                 with ZipFile(previous) as old:
                     if (old.comment == signature and len(old.infolist()) == len(paths)
                             and sum(item.file_size for item in old.infolist()) <= MAX_BYTES
-                            and old.testzip() is None):
+                            and _verify(old) == signature):
                         return f"İçerik değişmedi • {previous}"
-            except BadZipFile:
+            except (BadZipFile, ValueError, OSError, RuntimeError, EOFError, zlib.error):
                 pass  # Bozuk sürümü koru, yenisini oluştur.
         # Keep same-tick versions ordered after the original .zip.
         sequence = 0
@@ -109,6 +146,15 @@ def _backup(root, out, paths):
 
 def run(action: str = "", path: str = "", destination: str = "") -> str:
     try:
+        if action == "verify":
+            source = Path(path).expanduser()
+            if not source.is_file() or source.suffix.lower() != ".zip":
+                return "HATA: Doğrulanacak ZIP dosyasını belirtin."
+            with ZipFile(source) as archive:
+                _verify(archive)
+                if not archive.comment.startswith(b"zyros-v1:"):
+                    return "HATA: ZIP okundu. Zyros içerik özeti bulunmadığı için SHA-256 doğrulanamadı."
+                return f"Yedek doğrulandı • SHA-256 • {len(archive.infolist())} öğe."
         if not destination.strip():
             return "HATA: Hedef klasör gerekli."
         target = Path(destination).expanduser()
