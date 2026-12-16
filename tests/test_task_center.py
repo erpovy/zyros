@@ -36,6 +36,23 @@ def desktop(tmp_path, monkeypatch):
         z.shutdown()
 
 
+def test_studio_builtin_read(desktop, tmp_path):
+    from openpyxl import Workbook
+    z = desktop._zyros
+    skills = app.SkillManager(app.settings.skills_dir, z.registry, z.confirm, builtin_root=app.BUILTIN_SKILLS_DIR)
+    skills.load_all()
+    p = tmp_path / "sales.xlsx"
+    w = Workbook()
+    w.active.append(["Ürün", "Ürün"])
+    w.active.append([1, 2])
+    w.save(p)
+    data = z.studio.select([p])
+    desktop.studio_action("run", data)
+    z.studio.pool.shutdown()
+    result = desktop.studio_action("list", {})[0]["result"]
+    assert "1 bulgu" in result and "HATA" not in result, result
+
+
 def finished(api, job):
     z = api._zyros
     assert z.busy.acquire(timeout=6), "İş kuyruğu kilitli kaldı"
