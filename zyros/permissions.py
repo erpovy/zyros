@@ -141,6 +141,7 @@ class Permissions:
         if app_mode == "deny":
             return f"HATA: {target} için erişim kapalı."
         if required or "ask" in (mode, app_mode):
+            from zyros.language import ENGLISH
             fields = [name, action, target]
             if name == "manage_mcp":
                 fields.extend(str(args.get(k, ""))[:120] for k in ("name", "command", "url"))
@@ -156,9 +157,10 @@ class Permissions:
                     "path", "destination", "entity_id", "repo", "seconds", "tag", "url", "selector", "pid"
                 ) if k in args)
             if name == "skill_ekran_ceviri" and action == "translate":
-                fields.append("Okunan metin Google Translate'e gönderilecek")
+                fields.append("The recognized text will be sent to Google Translate" if ENGLISH else "Okunan metin Google Translate'e gönderilecek")
             if name == "skill_toplanti_asistan" and action == "record":
-                fields.append("Katılımcıların izniyle mikrofon kaydı")
-            if not confirm(" · ".join(filter(None, fields)) + " işlemini onaylıyor musun?"):
+                fields.append("Record microphone audio with participant consent" if ENGLISH else "Katılımcıların izniyle mikrofon kaydı")
+            detail = " · ".join(filter(None, fields))
+            if not confirm(f"Approve this action? {detail}" if ENGLISH else detail + " işlemini onaylıyor musun?"):
                 return f"HATA: {name} için izin verilmedi."
         return None

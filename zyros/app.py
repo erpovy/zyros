@@ -27,6 +27,7 @@ from zyros.tools.registry import Registry, Tool
 from zyros.fastpath import try_fastpath
 from zyros.version import __version__
 from zyros.voice.ducking import AudioDucker, MediaMonitor
+from zyros import language
 from zyros.voice.wake import is_yes, normalize, split_wake
 
 log = logging.getLogger(__name__)
@@ -36,7 +37,7 @@ MAX_QUEUE = 16
 CONFIRM_TIMEOUT = 45
 TELEMETRY_SECONDS = 2
 REMINDER_POLL_SECONDS = 1.0
-STOP_WORDS = {"dur", "sus", "yeter", "kes", "tamam dur", "sessiz ol", "iptal et", "dur dur"}
+STOP_WORDS = {"stop", "cancel", "stop talking", "dur", "sus", "yeter", "kes", "tamam dur", "sessiz ol", "iptal et", "dur dur"}
 RESET_PHRASES = ("yeni konusma", "konuyu degistir", "sifirla")
 _PLAN_APPROVE_WORDS = {"evet", "tamam", "olur", "uygula", "basla", "devam", "onayla", "yap", "hadi", "onayliyorum"}
 _PLAN_REJECT_WORDS = {"hayir", "iptal", "dur", "vazgec", "yapma", "olmaz", "istemiyorum"}
@@ -985,11 +986,14 @@ class Zyros:
                 self.ui("log", {"text": "Önceki görev hala işleniyor…"})
                 return
             if self.speaker:
-                self.speaker.say("Efendim?")
+                self.speaker.say("Yes?" if language.ENGLISH else "Efendim?")
             self.wake()
             return
         self.awake_until = 0.0
-        page = {"calisma alanini ac": "studio", "gorevleri ac": "tasks",
+        page = {"open workspace": "studio", "open the workspace": "studio", "open tasks": "tasks",
+                "open workflows": "automation", "open diagnostics": "diagnostics",
+                "open model settings": "routing", "open voice settings": "awareness",
+                "calisma alanini ac": "studio", "gorevleri ac": "tasks",
                 "is akislarini ac": "automation", "model secimini ac": "routing",
                 "taniyi ac": "diagnostics", "ekran ve sesi ac": "awareness"}.get(normalize(command))
         if page:
@@ -1775,7 +1779,7 @@ class Zyros:
             res = self.download_local_model(did)
         elif did in ("whisper_small", "whisper_turbo"):
             res = self.download_asr_model(did)
-        elif did in ("fahrettin", "fettah", "dfki"):
+        elif did in ("lessac", "fahrettin", "fettah", "dfki"):
             res = self.download_piper_voice(did)
         else:
             return {"ok": False, "message": f"Bilinmeyen bağımlılık: {dep_id}", "deps": self.dependency_status()}
@@ -1947,7 +1951,7 @@ class Zyros:
         self.ui("confirm", {"question": question})
         if self.speaker:
             self.state("speaking")
-            self.speaker.say(question + " Evet veya hayır de.")
+            self.speaker.say(question + (" Say yes or no." if language.ENGLISH else " Evet veya hayır de."))
         self.state("confirm", "Onay bekleniyor")
         answered = self._confirm_event.wait(CONFIRM_TIMEOUT)
         self._confirm_pending = False

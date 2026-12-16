@@ -69,6 +69,12 @@ class HudApi:
         self._normal_size = (1320, 820)
         self._pinned_before_compact = False
 
+    def interface_language(self, choice=None):
+        from zyros import language, prefs
+        if choice is not None:
+            return language.save(choice)
+        return {"active": language.ACTIVE, "choice": prefs.load().get("language", "auto")}
+
     def send_text(self, text: str, attachments: list[dict[str, Any]] | None = None) -> None:
         if self._zyros and self._zyros.brain:
             self._zyros.submit(str(text)[:4000], attachments=attachments)

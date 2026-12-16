@@ -60,10 +60,14 @@ def classify(path, app):
 
 
 def split_request(text):
-    parts = [s.strip() for s in re.split(r"(?:\n+|;|\b(?:ardından|sonra|daha sonra|ve ardından)\b)", text,
+    parts = [s.strip() for s in re.split(r"(?:\n+|;|\b(?:ardından|sonra|daha sonra|ve ardından|and then|then)\b)", text,
                                          flags=re.I) if s.strip()]
     if not 1 <= len(parts) <= 12 or len(text) > 3000:
         raise ValueError("1–12 adım ve en fazla 3000 karakter gerekli.")
+    if len(parts) == 1 and re.search(r"\b(compare|research|analy[sz]e|review|report)\b", text, re.I):
+        return ["Define the scope of this request: " + parts[0],
+                "Gather relevant evidence from permitted sources and flag missing data.",
+                parts[0], "Check the result against the evidence and state any uncertainty."]
     if len(parts) == 1:
         from zyros.voice.wake import normalize
         goal = normalize(parts[0])

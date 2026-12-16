@@ -12,7 +12,7 @@ import winreg
 
 import httpx
 
-from zyros import downloads, prefs
+from zyros import downloads, prefs, language
 from zyros.config import settings
 
 log = logging.getLogger(__name__)
@@ -210,9 +210,10 @@ def dependency_status() -> list[dict[str, Any]]:
     srv_ok = current_llama_server().is_file()
     models = find_models()
     asr_ok = bool(find_asr_models())
-    tts_ok = bool(find_piper_voices())
+    tts_ok = any(Path(v["path"]).name.lower().startswith(language.ACTIVE + "_")
+                 and Path(v["path"] + ".json").is_file() for v in find_piper_voices())
 
-    return [
+    items = [
         {
             "id": "webview2",
             "name": "Microsoft Edge WebView2 Runtime",
@@ -274,6 +275,24 @@ def dependency_status() -> list[dict[str, Any]]:
             "action_kind": "tts",
         },
     ]
+    if language.ENGLISH:
+        labels = {
+            "webview2": ("System · Required", "Displays the desktop interface."),
+            "vcredist": ("System · Required", "Required by the local speech and inference engines."),
+            "llama_server": ("Local AI · Optional", "Runs GGUF models offline."),
+            "gemma4_e4b": ("Local AI · Optional", "Local chat and vision. Skip if using Gemini."),
+            "whisper_small": ("Speech · Recommended", "Recognizes voice commands on this device."),
+            "lessac": ("Speech · Recommended", "Reads replies aloud in English on this device."),
+        }
+        for item in items:
+            if item["id"] == "fahrettin":
+                item.update(id="lessac", name="Piper Lessac (English)")
+            elif item["id"] == "gemma4_e4b":
+                item["name"] = "Gemma 4 E4B + Vision (GGUF)"
+            elif item["id"] == "whisper_small":
+                item["name"] = "Whisper Small (multilingual)"
+            item["category"], item["description"] = labels[item["id"]]
+    return items
 
 
 def needs_setup(deps: list[dict[str, Any]] | None = None) -> bool:
@@ -291,6 +310,6 @@ def needs_setup(deps: list[dict[str, Any]] | None = None) -> bool:
     except Exception:
         has_gemini = bool(os.environ.get("GEMINI_API_KEY", "").strip())
     has_brain = has_gemini or (by_id.get("llama_server", False) and by_id.get("gemma4_e4b", False))
-    if not has_brain or not by_id.get("whisper_small", False) or not by_id.get("fahrettin", False):
+    if not has_brain or not by_id.get("whisper_small", False) or not by_id.get("lessac" if language.ENGLISH else "fahrettin", False):
         return True
     return False
