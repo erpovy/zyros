@@ -4,6 +4,16 @@
 
 # Zyros
 
+### 3.0 çalışma alanı
+
+Saatten veya `/merkez` ile açılır. Sesli kullanımda “Zyros çalışma alanını aç” veya “Zyros görevleri aç” diyebilirsin. Mini görünümde 25 dakikalık sayaca tekrar basarak sıfırlayabilirsin.
+
+- Proje notları sohbetle saklanır ve o sohbetin model bağlamına girer. Gizli bilgi ekleme. Planla sekmesinde adımları göndermeden önce incele.
+- Dosyalar sekmesinde en fazla 6 dosya (her biri 50 MB) seçip incelemeyi başlat. İki dosya aynı anda okunabilir. Ek onay gerektiren işlemler arka planda reddedilir. Görsel içerik için yerel görsel model gerekir. Model yoksa yalnızca piksel dağılımından tahmin yapılır. Sonuçlar geçicidir. Word raporuna aktarılabilir.
+- Web sekmesi en fazla beş sorgu gönderir. Gmail, Google Takvim ve Outlook seçenekleri tarayıcıda taslak açar. Bilgiler URL içinde iletilir ve geçmişte kalabilir. Gönderme ve kaydetme sağlayıcının ekranında yapılır.
+- Model seçimindeki aylık sınırlar yerel sayaç, bildirilen token ve girilen fiyatlara dayanır. Devam eden istek sınırı aşabilir. Bu değerler sağlayıcı faturası yerine geçmez.
+- Görünüm sekmesinden kartları ve dört yerleşik temayı seçebilirsin. Ekran izleme isteğe bağlıdır.
+
 Windows bilgisayarını sesle yöneten, görevleri araçlarla gerçekten yapan ve kendine yeni yetenekler yazabilen kişisel yapay zekâ asistanı.
 
 ## Başlatma
