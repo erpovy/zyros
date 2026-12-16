@@ -515,6 +515,10 @@
         <img src="zyros-icon.svg" alt="" class="modal-icon" aria-hidden="true">
         <h2 id="settings-title" class="headline-md">Beyin ayarları</h2>
       </div>
+      <label class="opt">Language / Dil
+          <select id="ui-language" disabled><option value="auto">Windows</option><option value="en">English</option><option value="tr">Türkçe</option></select>
+        </label>
+        <small id="language-notice" role="status"></small>
       <fieldset>
         <legend class="body-md muted">Zyros hangi modelle düşünsün?</legend>
         <label class="opt"><input type="radio" name="brain" value="local">
@@ -574,6 +578,7 @@
         <label for="tts-voice" class="label-sm muted">Piper Türkçe sesi</label>
         <select id="tts-voice" class="input"></select>
         <div class="dl-row">
+          <button type="button" class="btn-secondary dl-voice-btn" data-voice="lessac"><span class="label-lg">⬇ Lessac (EN)</span></button>
           <button type="button" class="btn-secondary dl-voice-btn" data-voice="fahrettin">
             <span class="label-lg">⬇ Fahrettin (TR) Otomatik Kur</span>
           </button>
@@ -658,7 +663,7 @@
         </label>
         <button type="button" id="create-shortcut" class="btn-secondary"><span class="label-lg">Masaüstüne Zyros kısayolu oluştur</span></button>
         <div class="row sys-actions">
-          <span id="app-version" class="mono-sm muted">Zyros v3.0.0</span>
+          <span id="app-version" class="mono-sm muted">Zyros v3.2.0</span>
           <div class="row">
             <button type="button" id="open-setup-btn" class="btn-secondary"><span class="label-lg">Bağımlılık Kurulum Ekranı</span></button>
             <button type="button" id="check-update-btn" class="btn-secondary"><span class="label-lg">Güncellemeleri Denetle</span></button>
@@ -691,6 +696,12 @@
           <p class="body-md muted">Bu bileşenler Zyros paketinin içinde gelmez; yalnızca ihtiyacın olanları buradan indirip kurabilirsin.</p>
         </div>
       </div>
+      <div class="row" id="setup-guide">
+        <button type="button" class="btn-secondary" data-guide="local">Yerel AI</button>
+        <button type="button" class="btn-secondary" data-guide="cloud">Gemini</button>
+        <button type="button" class="btn-secondary" data-guide="speech">Sesli komutlar</button>
+      </div>
+      <p class="body-md muted" id="setup-tip" role="status"></p>
       <ul id="setup-list" class="item-list"></ul>
       <div id="setup-dl-wrap" class="dl-progress" hidden>
         <div class="meter-row">
@@ -766,6 +777,7 @@
 <script src="speaking-orb.js"></script>
 <script src="dictation-dune.js"></script>
 <script src="flux-loader.js"></script>
+<script src="language.js"></script>
 <script src="hud.js"></script>
 <script src="lab.js"></script>
 <script src="studio.js"></script>

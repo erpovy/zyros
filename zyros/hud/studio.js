@@ -32,7 +32,7 @@
   const $ = id => root.querySelector("#st-" + id);
   const el = (tag, text, cls = "") => {
     const item = document.createElement(tag);
-    item.textContent = text;
+    item.textContent = ["button","label","small","p","h4","div"].includes(tag) ? window.zyrosLabel(text) : text;
     item.className = cls;
     return item;
   };
@@ -99,7 +99,7 @@
         const steps = await call("split", {text: text.value});
         list.replaceChildren(...steps.map(s => el("li", s)));
         const run = btn("Planı asistana gönder", async () => {
-          await api("send_text", "Sırayla uygula. Başarısız adımda nedeni belirt ve güvenli alternatif öner.\n" +
+          await api("send_text", window.zyrosLabel("Sırayla uygula. Başarısız adımda nedeni belirt ve güvenli alternatif öner.") + "\n" +
             steps.map((s,i) => (i+1) + ". " + s).join("\n"));
           close();
         });
@@ -136,7 +136,7 @@
     } else if (key === "web") {
       const q = input("Web aramaları · her satıra bir sorgu", "area");
       actions(btn("Web’de araştır", async () => {
-        if (!confirm("Bu sorgular web aramasına gönderilecek. Devam edilsin mi?")) return;
+        if (!confirm(window.zyrosLabel("Bu sorgular web aramasına gönderilecek. Devam edilsin mi?"))) return;
         await call("browser", {queries:q.value});
         await open("tasks");
       }));

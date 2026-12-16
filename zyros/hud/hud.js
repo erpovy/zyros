@@ -103,6 +103,10 @@
     replace_selection: "Seçili metni değiştir",
   };
   const SLASH_COMMANDS = [
+    { cmd: "/workspace", desc: "Open the workspace", action: () => window.ZyrosLab.open("studio") },
+    { cmd: "/tasks", desc: "Open the task center", action: () => window.ZyrosLab.open("tasks") },
+    { cmd: "/workflows", desc: "Build a workflow", action: () => window.ZyrosLab.open("automation") },
+    { cmd: "/documents", desc: "Search the knowledge base", action: () => window.ZyrosLab.open("knowledge") },
     { cmd: "/merkez", desc: "Çalışma alanını aç", action: () => window.ZyrosLab.open("studio") },
     { cmd: "/görevler", desc: "Görev merkezini aç", action: () => window.ZyrosLab.open("tasks") },
     { cmd: "/belgeler", desc: "Bilgi tabanında ara", action: () => window.ZyrosLab.open("knowledge") },
@@ -236,7 +240,7 @@
     s.append(u);
     return s;
   };
-  const clock = () => new Date().toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
+  const clock = () => new Date().toLocaleTimeString(document.documentElement.lang, { hour: "2-digit", minute: "2-digit" });
   const short = (v, n = 84) => {
     const s = typeof v === "string" ? v : JSON.stringify(v ?? "");
     return s.length > n ? s.slice(0, n) + "…" : s;
@@ -426,7 +430,7 @@
       btn.setAttribute("aria-selected", String(active));
       btn.tabIndex = active ? 0 : -1;
     }
-    $("mode-summary").textContent = MODE_DESC[mode];
+    $("mode-summary").textContent = window.zyrosLabel(MODE_DESC[mode]);
   }
   for (const id of ["mode-approval", "mode-live", "mode-plan"]) {
     $(id).onclick = () => {
@@ -491,7 +495,7 @@
     const argsPre = el("pre");
     argsPre.textContent = "Argümanlar:\n" + JSON.stringify(args ?? {}, null, 2);
     const resPre = el("pre");
-    resPre.textContent = "Sonuç bekleniyor…";
+    resPre.textContent = window.zyrosLabel("Sonuç bekleniyor…");
     detail.append(argsPre, resPre);
 
     btn.onclick = () => { detail.hidden = !detail.hidden; };
@@ -1093,31 +1097,31 @@
     const badge = $("mic-badge");
     const btn = $("mic-toggle");
     if (!voiceEnabled) {
-      badge.textContent = "Ses kapalı • Yazılı mod";
+      badge.textContent = window.zyrosLabel("Ses kapalı • Yazılı mod");
       btn.disabled = true;
       btn.setAttribute("aria-pressed", "true");
-      $("mic-label").textContent = "Ses kapalı";
+      $("mic-label").textContent = window.zyrosLabel("Ses kapalı");
       $("mic-icon").setAttribute("href", "#i-mic-off");
       return;
     }
     btn.disabled = false;
     if (micPaused) {
-      badge.textContent = "Duraklatıldı • Mikrofon kapalı";
+      badge.textContent = window.zyrosLabel("Duraklatıldı • Mikrofon kapalı");
       btn.setAttribute("aria-pressed", "true");
-      $("mic-label").textContent = "Beklemede";
+      $("mic-label").textContent = window.zyrosLabel("Beklemede");
       $("mic-icon").setAttribute("href", "#i-mic-off");
       return;
     }
     if (mediaPaused) {
-      badge.textContent = "Medya çalıyor • Otomatik duraklatıldı";
+      badge.textContent = window.zyrosLabel("Medya çalıyor • Otomatik duraklatıldı");
       btn.setAttribute("aria-pressed", "false");
-      $("mic-label").textContent = "Medya";
+      $("mic-label").textContent = window.zyrosLabel("Medya");
       $("mic-icon").setAttribute("href", "#i-mic-off");
       return;
     }
-    badge.textContent = "Dinleniyor • Mikrofon açık";
+    badge.textContent = window.zyrosLabel("Dinleniyor • Mikrofon açık");
     btn.setAttribute("aria-pressed", "false");
-    $("mic-label").textContent = "Dinliyor";
+    $("mic-label").textContent = window.zyrosLabel("Dinliyor");
     $("mic-icon").setAttribute("href", "#i-mic");
   }
 
@@ -1173,7 +1177,7 @@
       setBar("vram-bar", lastGpu.used_gb / Math.max(lastGpu.total_gb, 0.1));
       $("gpu-temp").textContent = Math.round(lastGpu.temp) + "°C";
     } else if (d.gpu === null) {
-      $("vram-text").textContent = "GPU yok";
+      $("vram-text").textContent = window.zyrosLabel("GPU yok");
       $("gpu-temp").textContent = "—";
     }
     $("ram-text").textContent = `${gb(d.ram_used_gb)} / ${gb(d.ram_total_gb)} GB`;
@@ -1190,7 +1194,7 @@
       const prev = state;
       state = d.state;
       document.body.dataset.state = d.state;
-      const head = HEADLINES[d.state] || "";
+      const head = window.zyrosLabel(HEADLINES[d.state] || "");
       $("headline").textContent = head;
       if (d.text) {
         const clean = d.text.trim();
@@ -1767,6 +1771,7 @@
     fahrettin: "Fahrettin (TR)",
     fettah: "Fettah (TR)",
     dfki: "DFKI (TR)",
+    lessac: "Lessac (EN)",
   };
   function updateTtsHint(tts) {
     const info = tts || lastTtsInfo || {};
@@ -1954,7 +1959,7 @@
 
   $("check-update-btn").onclick = async () => {
     $("check-update-btn").disabled = true;
-    $("settings-status").textContent = "Güncellemeler denetleniyor…";
+    $("settings-status").textContent = window.zyrosLabel("Güncellemeler denetleniyor…");
     try {
       const info = await api("check_updates");
       if (info && info.available) {
@@ -1967,7 +1972,7 @@
         toast(msg);
       }
     } catch {
-      $("settings-status").textContent = "Güncelleme denetimi başarısız.";
+      $("settings-status").textContent = window.zyrosLabel("Güncelleme denetimi başarısız.");
     } finally {
       $("check-update-btn").disabled = false;
     }
@@ -1992,7 +1997,7 @@
       const badge = el(
         "span",
         "badge " + (dep.installed ? "badge-success" : dep.required ? "badge-warning" : "badge-cloud"),
-        dep.installed ? "✓ Kurulu" : dep.required ? "Zorunlu" : "Kurulmadı",
+        window.zyrosLabel(dep.installed ? "✓ Kurulu" : dep.required ? "Zorunlu" : "Kurulmadı"),
       );
       const size = el("span", "mono-sm muted", `${dep.category} · ${dep.size}`);
       head.append(name, badge);
@@ -2001,7 +2006,7 @@
       meta.append(head, size, desc);
 
       const actions = el("div", "dep-actions");
-      const btn = el("button", dep.installed ? "btn-secondary" : "btn-primary", dep.installed ? "✓ Hazır" : "Kur");
+      const btn = el("button", dep.installed ? "btn-secondary" : "btn-primary", window.zyrosLabel(dep.installed ? "✓ Hazır" : "Kur"));
       btn.type = "button";
       btn.disabled = !!dep.installed || setupBusy;
       btn.onclick = () => installOneDep(dep.id);
@@ -2016,7 +2021,7 @@
     setupBusy = true;
     $("setup-install-all").disabled = true;
     $("setup-refresh").disabled = true;
-    $("setup-status").textContent = "Kurulum başlatılıyor…";
+    $("setup-status").textContent = window.zyrosLabel("Kurulum başlatılıyor…");
     $("setup-dl-wrap").hidden = false;
     $("setup-dl-pct").textContent = "0%";
     $("setup-dl-bar").style.width = "0%";
@@ -2026,7 +2031,7 @@
       $("setup-status").textContent = res?.message || (res?.ok ? "Kuruldu." : "Kurulamadı.");
       if (res?.ok) toast(res.message || "Kurulum tamamlandı.");
     } catch {
-      $("setup-status").textContent = "Kurulum sırasında hata oluştu.";
+      $("setup-status").textContent = window.zyrosLabel("Kurulum sırasında hata oluştu.");
     } finally {
       setupBusy = false;
       $("setup-install-all").disabled = false;
@@ -2093,7 +2098,7 @@
       const allBtns = [...document.querySelectorAll(".dl-voice-btn")];
       allBtns.forEach((b) => { b.disabled = true; });
       $("tts-dl-wrap").hidden = false;
-      $("tts-dl-text").textContent = "İndirme başlatılıyor…";
+      $("tts-dl-text").textContent = window.zyrosLabel("İndirme başlatılıyor…");
       $("tts-dl-pct").textContent = "0%";
       $("tts-dl-bar").style.width = "0%";
       try {
@@ -2101,7 +2106,7 @@
         if (res && res.ok) {
           if (res.tts) renderTtsOptions(res.tts);
           $("settings-status").textContent = res.message || "Ses kuruldu.";
-          $("model-tts-state").textContent = "Hazır";
+          $("model-tts-state").textContent = window.zyrosLabel("Hazır");
           $("model-tts-state").className = "mono-sm primary";
           toast(res.message || "Türkçe ses kuruldu.");
         } else {
@@ -2124,7 +2129,7 @@
     const allAssetBtns = [...document.querySelectorAll(".dl-asset-btn, .dl-local-btn, .dl-asr-btn")];
     allAssetBtns.forEach((b) => { b.disabled = true; });
     $(`${prefix}-wrap`).hidden = false;
-    $(`${prefix}-text`).textContent = "İndirme başlatılıyor…";
+    $(`${prefix}-text`).textContent = window.zyrosLabel("İndirme başlatılıyor…");
     $(`${prefix}-pct`).textContent = "0%";
     $(`${prefix}-bar`).style.width = "0%";
     try {
@@ -2135,7 +2140,7 @@
           if (res.info.asr) renderAsrOptions(res.info.asr);
         }
         if (scope === "asr") {
-          $("model-asr-state").textContent = "Hazır";
+          $("model-asr-state").textContent = window.zyrosLabel("Hazır");
           $("model-asr-state").className = "mono-sm success";
         }
         $("settings-status").textContent = res.message || "Kurulum tamamlandı.";
