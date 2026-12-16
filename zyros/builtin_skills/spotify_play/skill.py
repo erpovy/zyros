@@ -1,238 +1,248 @@
-"""Spotify'da şarkı/sanatçı/liste aratıp oynatır, çalan parçayı okur ve medya kontrollerini yönetir."""
+"""Spotify desktop only. Never send global media keys or click guessed coordinates."""
 from __future__ import annotations
 
-import ctypes
-from ctypes import wintypes
+import json
 import os
+from pathlib import Path
 import re
-import time
+import subprocess
 from urllib.parse import quote
 
-import psutil
-import pyautogui
-import pygetwindow
+# Use Windows PowerShell's built-in WinRT bridge. Queries are data, never command text.
+_SCRIPT = r"""
+function Get-Words([string]$text) {
+    $text = $text.ToLowerInvariant().Replace('ı','i').Replace('İ','i').Normalize([Text.NormalizationForm]::FormD)
+    return (($text -replace '\p{Mn}', '') -split '[^\p{L}\p{Nd}]+' | Where-Object { $_ })
+}
+function Test-Match($words) {
+    if (!$terms) {return $false}
+    foreach ($term in $terms) { if ($words -notcontains $term) { return $false } }
+    return $true
+}
+$terms = Get-Words $env:ZYROS_SPOT_QUERY
+function Select-TransportButton($buttons, $action) {
+    $labels = @{
+        pause = '^(Pause|Duraklat)$'
+        resume = '^(Play|Oynat|Çal)$'
+        next = '^(Next|Next track|Sonraki|Sonraki şarkı|Sonraki parça)$'
+        prev = '^(Previous|Previous track|Önceki|Önceki şarkı|Önceki parça)$'
+    }
+    if (!$labels.ContainsKey($action)) { throw 'media_unavailable' }
+    $found = @($buttons | Where-Object {
+        $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and
+        $_.Current.Name.Trim() -match $labels[$action]
+    })
+    if ($found.Count -ne 1) {throw 'ambiguous_control'}
+    return $found[0]
+}
+function Find-SpotifyButton {
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    $element = [System.Windows.Automation.AutomationElement]
+    $scope = [System.Windows.Automation.TreeScope]::Descendants
+    $button = [System.Windows.Automation.ControlType]::Button
+    $filter = [System.Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty, $button)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $seen = $false
+    $kind = $env:ZYROS_SPOT_KIND
+    do {
+        $process = Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+        if ($process) {
+            $seen = $true
+            try {
+                $root = $element::FromHandle($process.MainWindowHandle)
+                if ($root.Current.ProcessId -ne $process.Id) { throw 'no_window' }
+                $buttons = $root.FindAll($scope, $filter)
+                if ($env:ZYROS_SPOT_ACTION -in 'pause','resume','next','prev') {
+                    $control = Select-TransportButton $buttons $env:ZYROS_SPOT_ACTION
+                    return $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+                }
+                foreach ($item in $buttons) {
+                    $name = $item.Current.Name.Trim()
+                    if (!$item.Current.IsEnabled -or $item.Current.IsOffscreen) {continue}
+                    if ($env:ZYROS_SPOT_ACTION -eq 'like') {
+                        if ($name -notmatch '^(Add to Liked Songs|Beğenilen Şarkılar.a ekle|Beğenilen Şarkılara ekle)$') {continue}
+                    } else {
+                        if ($name -notmatch '^(play|oynat|çal)\b|\s(çal|oynat)$') {continue}
+                        if ($name -match '^(play|oynat|çal)$') {continue}
+                        $label = $name -replace '^(play|oynat|çal)\s+|\s+(çal|oynat)$',''
+                        if ($kind -eq 'track' -and $label -match '^(playlist|album|artist|podcast|çalma listesi|albüm|sanatçı)\b') {continue}
+                        $words = Get-Words $label
+                        if (!(Test-Match $words)) {
+                            # The artist may be a separate label in the same result row.
+                            if (!($words | Where-Object { $terms -contains $_ })) {continue}
+                            $row = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($item)
+                            if (!$row -or $row.Current.BoundingRectangle.Height -gt 150) {continue}
+                            if (!(Test-Match (Get-Words ($label + ' ' + $row.Current.Name)))) {continue}
+                        }
+                    }
+                    $pattern = $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+                    if ($pattern) {return $pattern}
+                }
+            } catch [System.Windows.Automation.ElementNotAvailableException] {}
+              catch [InvalidOperationException] {}
+        }
+        Start-Sleep -Milliseconds 350
+    } while ($clock.ElapsedMilliseconds -lt 12000)
+    if (!$seen) {throw 'no_window'}
+    throw 'no_result'
+}
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$managerType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]
+$propsType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties,Windows.Media.Control,ContentType=WindowsRuntime]
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+} | Select-Object -First 1
+function Wait-Operation($operation, $type) {
+    $task = $asTask.MakeGenericMethod($type).Invoke($null, @($operation))
+    if (!$task.Wait(2500)) { throw 'timeout' }
+    return $task.Result
+}
+$manager = $null
+try {
+    $manager = Wait-Operation ($managerType::RequestAsync()) $managerType
+} catch {
+    if ($env:ZYROS_SPOT_ACTION -notin 'play','pause','resume','next','prev') { throw 'media_unavailable' }
+}
+function Get-SpotifySession {
+    $manager.GetSessions() | Where-Object {
+        $_.SourceAppUserModelId -match '^(Spotify(\.exe)?|SpotifyAB\.SpotifyMusic_[\w]+!Spotify)$'
+    } | Select-Object -First 1
+}
+function Read-Track($session) {
+    $media = Wait-Operation ($session.TryGetMediaPropertiesAsync()) $propsType
+    return @{title=$media.Title; artist=$media.Artist; state=$session.GetPlaybackInfo().PlaybackStatus.ToString()}
+}
+$action = $env:ZYROS_SPOT_ACTION
+if ($action -eq 'play') {
+    $target = Find-SpotifyButton
+    $target.Invoke()
+    if (!$manager) { throw 'play_unconfirmed' }
 
-WM_APPCOMMAND = 0x0319
-APPCOMMAND_MEDIA_NEXTTRACK = 11
-APPCOMMAND_MEDIA_PREVIOUSTRACK = 12
-APPCOMMAND_MEDIA_PLAY_PAUSE = 14
-SPOTIFY_URL_RE = re.compile(r"https?://open\.spotify\.com/(track|album|playlist|artist|episode|show)/([A-Za-z0-9]+)", re.I)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $session = Get-SpotifySession
+        if ($session) {
+            $current = Read-Track $session
+            if ($current.state -eq 'Playing' -and $current.title) {
+                $words = Get-Words ($current.title + ' ' + $current.artist)
+                if (Test-Match $words) { $current | ConvertTo-Json -Compress; return }
+            }
+        }
+        Start-Sleep -Milliseconds 300
+    } while ($clock.ElapsedMilliseconds -lt 6500)
+    throw 'unverified'
+}
+$session = if ($manager) { Get-SpotifySession }
+if (!$session -and $action -in 'pause','resume','next','prev') {
+    $target = Find-SpotifyButton
+    $target.Invoke()
+    throw 'control_unconfirmed'
+}
+if (!$session) { throw 'no_session' }
+$old = Read-Track $session
+switch ($action) {
+    'now_playing' { $old | ConvertTo-Json -Compress; return }
+    'pause' { if ($old.state -eq 'Paused') { $old | ConvertTo-Json -Compress; return }; $op = $session.TryPauseAsync() }
+    'resume' { if ($old.state -eq 'Playing') { $old | ConvertTo-Json -Compress; return }; $op = $session.TryPlayAsync() }
+    'next' { $op = $session.TrySkipNextAsync() }
+    'prev' { $op = $session.TrySkipPreviousAsync() }
+    'like' { if (!$old.title) {throw 'no_session'}; $target = Find-SpotifyButton; $target.Invoke(); $old | ConvertTo-Json -Compress; return }
+    'shuffle' { $before = $session.GetPlaybackInfo().IsShuffleActive; if ($null -eq $before) { throw 'unsupported' }; $op = $session.TryChangeShuffleActiveAsync(!$before) }
+    'repeat' {
+        $before = $session.GetPlaybackInfo().AutoRepeatMode
+        if ($null -eq $before) { throw 'unsupported' }
+        $mode = [Windows.Media.MediaPlaybackAutoRepeatMode,Windows.Media,ContentType=WindowsRuntime]
+        $next = switch ($before.ToString()) { 'None' {$mode::List} 'List' {$mode::Track} default {$mode::None} }
+        $op = $session.TryChangeAutoRepeatModeAsync($next)
+    }
+    default { throw 'unsupported' }
+}
+if (!(Wait-Operation $op ([bool]))) { throw 'unsupported' }
+for ($i=0; $i -lt 16; $i++) {
+    Start-Sleep -Milliseconds 250
+    $current = Read-Track $session
+    $ok = switch ($action) {
+        'pause' { $current.state -eq 'Paused' }
+        'resume' { $current.state -eq 'Playing' }
+        'shuffle' { $session.GetPlaybackInfo().IsShuffleActive -eq (!$before) }
+        'repeat' { $session.GetPlaybackInfo().AutoRepeatMode -eq $next }
+        default { $current.title -and ($current.title -ne $old.title -or $current.artist -ne $old.artist) }
+    }
+    if ($ok) { $current | ConvertTo-Json -Compress; return }
+}
+throw 'unverified'
+"""
+
+_LINK = re.compile(
+    r"(?:https?://open\.spotify\.com/(?:intl-[a-z-]+/)?|spotify:)"
+    r"(track|album|playlist|artist|episode|show)[:/]([a-z0-9]{22})(?:[?#].*)?", re.I)
+_ERRORS = {
+    "ambiguous_control": "Spotify'da tek bir uygun denetim bulunamadı. İşlem yapılmadı.",
+    "control_unconfirmed": "Spotify düğmesine basıldı. Medya oturumu olmadığı için sonuç doğrulanamadı. Tekrarlamadan önce Spotify'ı kontrol edin.",
+    "media_unavailable": "Windows medya hizmetine erişilemedi. Spotify denetimi başlatılamadı.",
+    "play_unconfirmed": "Spotify'da eşleşen oynat düğmesine basıldı ancak Windows medya hizmeti kullanılamadığı için oynatma doğrulanamadı.",
+    "no_session": "Spotify medya oturumu yok. Masaüstü uygulamasında bir parça açın.",
+    "no_window": "Spotify masaüstü penceresi bulunamadı. Uygulamayı açıp oturum açın.",
+    "no_result": "Arama açıldı ancak eşleşen oynatma düğmesi bulunamadı. Parça ve sanatçı adını kontrol edin.",
+    "unsupported": "Spotify bu işlemi Windows medya oturumunda desteklemiyor.",
+    "unverified": "Komut gönderildi ancak istenen sonuç doğrulanamadı. Spotify'ı kontrol edin.",
+}
 
 
-def _pid_of(hwnd: int) -> int:
+def _control(action, query, kind="all"):
+    shell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     try:
-        pid = wintypes.DWORD()
-        ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        return int(pid.value)
-    except Exception:
-        return 0
-
-
-def _activate_window(win) -> None:
+        result = subprocess.run(
+            [str(shell), "-NoProfile", "-NonInteractive", "-Command", _SCRIPT],
+            env=dict(os.environ, ZYROS_SPOT_ACTION=action, ZYROS_SPOT_QUERY=query, ZYROS_SPOT_KIND=kind),
+            capture_output=True, encoding="utf-8", errors="replace", timeout=26,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return "HATA: Spotify yanıt vermedi. İşlem tekrarlanmadı."
+    except OSError:
+        return "HATA: Windows medya denetimi başlatılamadı."
+    if result.returncode:
+        for code, message in _ERRORS.items():
+            if code in result.stderr:
+                return "HATA: " + message
+        return "HATA: Spotify erişilebilirlik veya Windows medya denetimi kullanılamıyor."
     try:
-        if getattr(win, "isMinimized", False):
-            win.restore()
-    except Exception:
-        pass
-    try:
-        win.activate()
-    except Exception:
-        hwnd = getattr(win, "_hWnd", None)
-        if isinstance(hwnd, int) and hwnd:
-            try:
-                ctypes.windll.user32.BringWindowToTop(hwnd)
-                ctypes.windll.user32.SetForegroundWindow(hwnd)
-            except Exception:
-                pass
-
-
-def _find_spotify():
-    title_match = None
-    for w in pygetwindow.getAllWindows():
-        title = (w.title or "").strip()
-        if not title:
-            continue
-        width = getattr(w, "width", 0) or 0
-        height = getattr(w, "height", 0) or 0
-        if width < 200 or height < 200:
-            continue
-        hwnd = getattr(w, "_hWnd", 0)
-        if hwnd:
-            pid = _pid_of(hwnd)
-            if pid:
-                try:
-                    if psutil.Process(pid).name().lower() == "spotify.exe":
-                        return w
-                except Exception:
-                    pass
-        if title_match is None and "spotify" in title.lower():
-            title_match = w
-    return title_match
-
-
-def _find_play_button_uia(hwnd: int, rect: tuple[int, int, int, int], query: str = "") -> tuple[int, int] | None:
-    import comtypes
-    import comtypes.client
-
-    win_left, win_top, win_width, win_height = rect
-    win_bottom = win_top + win_height
-    min_x = win_left + int(win_width * 0.18)
-    min_y = win_top + 90
-    max_y = win_bottom - 125
-    q_words = [w for w in query.lower().split() if len(w) > 2]
-
-    comtypes.CoInitialize()
-    try:
-        uia_mod = comtypes.client.GetModule("UIAutomationCore.dll")
-        uia = comtypes.client.CreateObject("{ff48dba4-60ef-4201-aa87-54103eef594e}", interface=uia_mod.IUIAutomation)
-        root = uia.ElementFromHandle(hwnd)
-        cond = uia.CreatePropertyCondition(30003, 50000)
-        found = root.FindAll(4, cond)
-        candidates: list[tuple[int, int, int]] = []
-        for i in range(min(found.Length, 180)):
-            el = found.GetElement(i)
-            name = (el.CurrentName or "").strip()
-            low = name.lower()
-            if not any(k in low for k in ("play", "oynat", "çal")):
-                continue
-            if any(k in low for k in ("pause", "duraklat", "önceki", "sonraki", "previous", "next")):
-                continue
-            r = el.CurrentBoundingRectangle
-            if r.right <= r.left or r.bottom <= r.top:
-                continue
-            if r.left < min_x or r.top < min_y or r.bottom > max_y:
-                continue
-            cx, cy = (r.left + r.right) // 2, (r.top + r.bottom) // 2
-            q_hit = 0 if any(w in low for w in q_words) else 1
-            candidates.append((q_hit, cy, cx))
-        if not candidates:
-            return None
-        candidates.sort()
-        _, cy, cx = candidates[0]
-        return cx, cy
-    except Exception:
-        return None
-    finally:
-        comtypes.CoUninitialize()
-
-
-def _send_appcommand(win, cmd_id: int) -> bool:
-    hwnd = getattr(win, "_hWnd", 0)
-    if hwnd:
-        try:
-            ctypes.windll.user32.SendMessageW(hwnd, WM_APPCOMMAND, hwnd, cmd_id << 16)
-            return True
-        except Exception:
-            pass
-    return False
-
-
-def _play_uri(uri: str, q_label: str) -> str:
-    already_running = _find_spotify() is not None
-    os.startfile(uri)
-
-    win = None
-    deadline = time.monotonic() + (5.0 if already_running else 10.0)
-    while time.monotonic() < deadline:
-        win = _find_spotify()
-        if win:
-            break
-        time.sleep(0.25)
-
-    if not win:
-        return f"Spotify'da '{q_label}' araması açıldı ama Spotify penceresi bulunamadı."
-
-    _activate_window(win)
-    if not already_running:
-        time.sleep(1.5)
-        os.startfile(uri)
-    time.sleep(1.0)
-
-    hwnd = getattr(win, "_hWnd", 0)
-    left = getattr(win, "left", 0)
-    top = getattr(win, "top", 0)
-    width = getattr(win, "width", 1200)
-    height = getattr(win, "height", 800)
-    rect = (left, top, width, height)
-
-    pt = None
-    if hwnd:
-        for attempt in range(4):
-            pt = _find_play_button_uia(hwnd, rect, q_label)
-            if pt:
-                break
-            if attempt < 3:
-                time.sleep(0.6)
-
-    if pt:
-        pyautogui.click(pt[0], pt[1])
-        return f"Spotify'da '{q_label}' arandı ve oynatma başlatıldı."
-
-    tx = left + int(width * 0.62)
-    ty = top + int(height * 0.34)
-    pyautogui.doubleClick(tx, ty)
-    return f"Spotify'da '{q_label}' arandı ve ilk sonuç seçilerek çalma denendi."
+        info = json.loads(result.stdout.lstrip("\ufeff"))
+        track = " — ".join(filter(None, (info["artist"], info["title"])))
+        state = info["state"]
+    except (ValueError, KeyError, TypeError):
+        return "HATA: Spotify yanıtı okunamadı."
+    if action == "like":
+        return "Spotify'a beğenme isteği gönderildi. Kütüphane durumu doğrulanamadı."
+    if action == "play" and (not track or state != "Playing"):
+        return "HATA: Spotify oynatması doğrulanamadı."
+    label = {"Playing": "Çalıyor", "Paused": "Duraklatıldı"}.get(state, state)
+    prefix = {"shuffle": "Karıştırma değiştirildi. ", "repeat": "Tekrar modu değiştirildi. "}.get(action, "")
+    return f"Spotify · {prefix}{label} · {track}"
 
 
 def run(query: str = "", action: str = "play", kind: str = "all") -> str:
     act = (action or "play").strip().lower()
-
-    if act == "now_playing":
-        win = _find_spotify()
-        if not win:
-            return "Spotify açık değil."
-        title = (win.title or "").strip()
-        if title.lower() in ("spotify", "spotify free", "spotify premium"):
-            return "Spotify açık ama şu anda çalan bir parça yok (duraklatılmış)."
-        return f"Şu anda Spotify'da çalan: {title}"
-
-    if act in ("pause", "resume", "next", "prev"):
-        win = _find_spotify()
-        cmd_map = {
-            "pause": (APPCOMMAND_MEDIA_PLAY_PAUSE, "playpause", "Spotify duraklatıldı."),
-            "resume": (APPCOMMAND_MEDIA_PLAY_PAUSE, "playpause", "Spotify devam ettirildi."),
-            "next": (APPCOMMAND_MEDIA_NEXTTRACK, "nexttrack", "Sonraki şarkıya geçildi."),
-            "prev": (APPCOMMAND_MEDIA_PREVIOUSTRACK, "prevtrack", "Önceki şarkıya dönüldü."),
-        }
-        app_cmd, key_name, msg = cmd_map[act]
-        if win and _send_appcommand(win, app_cmd):
-            return msg
-        pyautogui.press(key_name)
-        return msg
-
-    if act in ("like", "shuffle", "repeat"):
-        win = _find_spotify()
-        if not win:
-            return "HATA: Spotify penceresi bulunamadı."
-        _activate_window(win)
-        time.sleep(0.2)
-        if act == "like":
-            pyautogui.hotkey("alt", "shift", "b")
-            return "Spotify'da çalan parça beğenildi/kütüphaneye eklendi."
-        if act == "shuffle":
-            pyautogui.hotkey("ctrl", "s")
-            return "Spotify karıştırma (shuffle) modu değiştirildi."
-        pyautogui.hotkey("ctrl", "r")
-        return "Spotify tekrar (repeat) modu değiştirildi."
-
+    if act in {"pause", "resume", "next", "prev", "now_playing", "shuffle", "repeat", "like"}:
+        return _control(act, "")
+    if act not in {"play", "open_uri"}:
+        return "HATA: Geçersiz Spotify işlemi."
     q = (query or "").strip()
-    if not q:
-        return "HATA: Şarkı veya sanatçı adı boş olamaz."
-
-    m_url = SPOTIFY_URL_RE.search(q)
-    if act == "open_uri" or m_url or q.lower().startswith("spotify:"):
-        if m_url:
-            uri = f"spotify:{m_url.group(1).lower()}:{m_url.group(2)}"
-        elif q.lower().startswith("spotify:"):
-            uri = q
-        else:
-            return f"HATA: Geçerli Spotify bağlantısı değil: {q}"
-        return _play_uri(uri, q)
-
-    if act != "play":
-        return "HATA: Geçersiz action."
-
-    k = (kind or "all").strip().lower()
-    suffix = f" {k}" if k in ("track", "artist", "album", "playlist", "podcast") and k != "all" else ""
-    uri = f"spotify:search:{quote(q + suffix)}"
-    return _play_uri(uri, q)
+    if not q or len(q) > 512 or "\0" in q:
+        return "HATA: Şarkı veya sanatçı adı gerekli (en fazla 512 karakter)."
+    link = _LINK.fullmatch(q)
+    if link:
+        uri = f"spotify:{link[1].lower()}:{link[2]}"
+    elif act == "open_uri" or q.lower().startswith(("spotify:", "http:", "https:")):
+        return "HATA: Geçersiz Spotify bağlantısı."
+    else:
+        uri = "spotify:search:" + quote(q, safe="")
+    try:
+        os.startfile(uri)
+    except OSError:
+        return "HATA: Spotify bağlantısı açılamadı. Spotify masaüstü uygulamasını ve spotify: protokolünü kontrol edin."
+    if link:
+        return "Spotify bağlantısı açıldı. Otomatik oynatma doğrulanamadı."
+    return _control("play", q, (kind or "all").strip().lower())

@@ -1,5 +1,5 @@
 {
-  "description": "Spotify'da şarkı/albüm/liste açar; çalan parçayı okur, oynat/duraklat/geç/beğen/karıştır kontrol eder.",
+  "description": "Spotify desktop. Search and verify playback by title and artist. Links open only. Control the Spotify session with pause, resume, next, prev, shuffle, repeat or now_playing.",
   "parameters": {
     "type": "object",
     "properties": {
@@ -21,5 +21,5 @@
   },
   "risks": [],
   "mutating": true,
-  "version": 3
+  "version": 4
 }
