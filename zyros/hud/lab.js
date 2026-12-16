@@ -7,7 +7,8 @@
     ["tasks", "Görevler", "pending"], ["automation", "İş akışları", "terminal"],
     ["knowledge", "Bilgi tabanı", "file"], ["awareness", "Ekran ve ses", "eye"],
     ["routing", "Model seçimi", "brain"], ["store", "Yetenek mağazası", "sparkle"],
-    ["mobile", "Mobil kontrol", "desktop"], ["permissions", "İzinler ve sürüm", "shield"]
+    ["mobile", "Mobil kontrol", "desktop"], ["permissions", "İzinler ve sürüm", "shield"],
+    ["diagnostics", "Tanılama", "eye"]
   ];
   const elem = (tag, text = "", cls = "") => {
     const el = document.createElement(tag);
@@ -122,7 +123,7 @@
         const title = event.tool + " · " + secs(event.elapsed) + (event.detail ? " · " + event.detail : "");
         line.append(elem("span", title, event.ok ? "lab-muted" : "error"));
         if (event.undone) line.append(elem("span", "Geri alındı", "success"));
-        else if (event.reversible) line.append(button("Geri al", () => act(job, "undo", event)));
+        else if (event.reversible && !active(job)) line.append(button("Geri al", () => act(job, "undo", event)));
         log.append(line);
       }
       card.append(log);
@@ -160,6 +161,31 @@
     timer = setTimeout(() => refreshTasks().catch(error), jobs.some(active) ? 1200 : 4500);
   }
   pages.tasks = refreshTasks;
+  pages.diagnostics = async () => {
+    const root = $("lab-diagnostics");
+    const d = await api("diagnostics");
+    const head = elem("div", "", "lab-row");
+    head.append(elem("h3", "Zyros v" + d.version + (d.packaged ? " · Windows" : " · Kaynak")),
+      button("Yenile", pages.diagnostics));
+    const grid = elem("div", "", "health-grid");
+    const issues = (d.tasks.failed || 0) + (d.tasks.interrupted || 0);
+    for (const [label, value] of [["Zyros belleği", d.memory_mb + " MB"],
+      ["Sistem belleği", "%" + d.ram_percent], ["Boş alan", d.free_gb + " GB"],
+      ["Hatalı veya kesilen görev", issues]]) {
+      const card = elem("div", "", "lab-card");
+      card.append(elem("span", label, "lab-muted"), elem("strong", String(value)));
+      grid.append(card);
+    }
+    root.replaceChildren(head, grid, elem("p", "Görev sayıları bu sohbetin son 100 kaydını kapsar.", "lab-muted"));
+    if (issues) root.append(button("Yarım kalan görevleri incele", () => {
+      $("task-filter").value = "retry";
+      return open("tasks");
+    }, "primary"));
+    if (d.ram_percent >= 85) root.append(button("Bellek kullanımını azaltmak için model ayarlarını aç", () => open("routing")));
+    if (d.free_gb < 2) root.append(elem("p", "Güncellemeden önce diskte yer açın.", "error"));
+    root.append(elem("h3", "Geri alma"), elem("div", d.rollback, "lab-card"),
+      button("İzinler ve sürüm", () => open("permissions")));
+  };
   $("task-filter").onchange = renderTasks;
   $("task-create").onclick = () => open("automation");
 

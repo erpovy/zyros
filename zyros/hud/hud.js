@@ -1275,6 +1275,13 @@
     open_setup: (d) => openSetupModal(d.deps),
     setup_progress: (d) => updateSetupProgress(d),
     update_available: (d) => showUpdateBanner(d),
+    update_result: (d) => {
+      const message = d.verified
+        ? `Zyros v${d.version} doğrulandı ve başlatıldı.`
+        : `Sürüm değişikliği başarısız oldu. Zyros v${d.version} ile devam ediliyor.`;
+      $("settings-status").textContent = message;
+      toast(message);
+    },
     update_progress: (d) => updateBannerProgress(d),
     mode: (d) => { if (d.mode) renderMode(d.mode); },
     latency: (d) => {

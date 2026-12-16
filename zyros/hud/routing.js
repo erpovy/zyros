@@ -49,6 +49,10 @@
           <label>Yanıt profili<select name="profile"></select></label>
         </div>
         <p data-mode class="lab-muted"></p>
+        <label>Otomatik seçimde bulut için en az kelime
+          <input type="number" name="cloud_min_words" min="0" max="500" step="1" required>
+        </label>
+        <p class="lab-muted">Daha kısa komutlar karmaşık olsa bile yerelde kalır. 0 ek sınırı kaldırır.</p>
         <p data-profile class="lab-muted"></p>
         <div class="lab-card">
           <strong>Yerel model ve donanım</strong>

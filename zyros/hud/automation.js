@@ -302,6 +302,29 @@
     if (steps.length > 1) {
       const move = to => { steps.splice(to, 0, steps.splice(index, 1)[0]); render(); };
       const controls = row();
+      const grip = node("span", "⠿ Sürükle", "lab-muted");
+      grip.draggable = true;
+      grip.style.cursor = "grab";
+      grip.ondragstart = e => e.dataTransfer.setData("application/x-zyros-step", String(index));
+      box.ondragover = e => {
+        if (!e.dataTransfer.types.includes("application/x-zyros-step")) return;
+        e.preventDefault();
+        box.style.outline = "2px solid var(--primary)";
+      };
+      box.ondragleave = () => box.style.outline = "";
+      box.ondrop = e => {
+        box.style.outline = "";
+        const source = e.dataTransfer.getData("application/x-zyros-step");
+        if (!/^\d+$/.test(source) || Number(source) >= steps.length) return;
+        e.preventDefault();
+        steps.splice(index, 0, steps.splice(Number(source), 1)[0]);
+        render();
+      };
+      controls.append(grip);
+      if (steps.length < 25 && tool !== "automation_organize") controls.append(btn("Çoğalt", () => {
+        steps.splice(index + 1, 0, step(tool, args));
+        render();
+      }));
       if (index) controls.append(btn("↑ Yukarı", () => move(index - 1)));
       if (index + 1 < steps.length) controls.append(btn("↓ Aşağı", () => move(index + 1)));
       controls.append(btn("Kaldır", () => { steps.splice(index, 1); render(); }));

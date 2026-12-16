@@ -1,3 +1,6 @@
+#lab .health-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:12px; margin:16px 0 }
+#lab .health-grid strong { display:block; margin-top:8px; font-size:1.45rem; font-variant-numeric:tabular-nums; color:var(--primary) }
+#lab-diagnostics button { margin:6px 8px 6px 0 }
 #lab {
   width: min(1000px,96vw); height: min(750px,94vh); max-height: 96vh; max-width: 98vw;
   color-scheme: dark; padding: 0; background: var(--surface-low); color: var(--on-surface);
