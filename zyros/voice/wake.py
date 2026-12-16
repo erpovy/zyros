@@ -66,7 +66,14 @@ def split_wake(text: str, wake_words: tuple[str, ...], threshold: float = 0.80) 
 
 def is_yes(text: str) -> bool | None:
     """Evet -> True, hayır -> False, belirsiz -> None."""
-    words = set(normalize(text).split())
+    phrase = " ".join(normalize(text).split())
+    if phrase in ("no", "cancel", "stop", "do not", "no thanks"):
+        return False
+    if phrase in ("yes", "yes please", "confirm"):
+        return True
+    if {"yes", "no", "not", "cancel", "stop"} & set(phrase.split()):
+        return None
+    words = set(phrase.split())
     yes = bool(words & {normalize(w) for w in YES})
     no = bool(words & {normalize(w) for w in NO})
     if yes and not no:

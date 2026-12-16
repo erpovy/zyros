@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable
 import httpx
 import numpy as np
 
-from zyros import prefs
+from zyros import prefs, language
 from zyros.config import settings
 from zyros.voice import dialogue
 
@@ -32,6 +32,12 @@ TTS_ENGINES = ("piper", "zonos3")
 ZONOS_RETRY_COOLDOWN = 30.0
 ZONOS_UNINSTALLED_COOLDOWN = 300.0
 PIPER_VOICE_CATALOG: dict[str, dict[str, str]] = {
+    "lessac": {
+        "id": "lessac", "label": "Lessac (Medium · EN)", "subdir": "lessac",
+        "filename": "en_US-lessac-medium.onnx",
+        "onnx_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx",
+        "json_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json",
+    },
     "fahrettin": {
         "id": "fahrettin",
         "label": "Fahrettin (Medium · TR)",
@@ -76,7 +82,7 @@ def _voice_display_name(path: Path) -> str:
 
 
 def find_piper_voices(root: Path | None = None) -> list[dict[str, str]]:
-    """Klasördeki Türkçe Piper .onnx ses dosyalarını listeler."""
+    """Klasördeki Piper .onnx ses dosyalarını listeler."""
     roots = [root] if root is not None else [settings.tts_dir, settings.data_dir / "models" / "tts"]
     seen: set[str] = set()
     voices: list[dict[str, str]] = []
@@ -137,7 +143,7 @@ def download_piper_voice(
     target_root: Path | None = None,
     on_progress: Callable[[int, str], None] | None = None,
 ) -> Path:
-    """Katalogdaki Türkçe Piper sesini (.onnx + .onnx.json) indirip doğrular."""
+    """Katalogdaki Piper sesini (.onnx + .onnx.json) indirip doğrular."""
     vid = voice_id.strip().lower()
     entry = PIPER_VOICE_CATALOG.get(vid)
     if not entry:
@@ -521,12 +527,12 @@ class Recognizer:
             else:
                 beam = 5
             segments, _ = self.model.transcribe(
-                audio, language="tr", beam_size=beam,
+                audio, language=language.ACTIVE, beam_size=beam,
                 vad_filter=True,
                 vad_parameters={"min_silence_duration_ms": 400, "speech_pad_ms": 250, "threshold": 0.45},
                 condition_on_previous_text=False, temperature=0.0,
                 no_speech_threshold=0.6, log_prob_threshold=-1.0,
-                compression_ratio_threshold=2.4, initial_prompt=TURKISH_ASR_PROMPT,
+                compression_ratio_threshold=2.4, initial_prompt=("Zyros, open the workspace. Open tasks. Stop." if language.ENGLISH else TURKISH_ASR_PROMPT),
             )
             raw_parts: list[str] = []
             parts: list[str] = []
@@ -899,7 +905,7 @@ class Speaker:
             for sentence in parts:
                 if self._stop.is_set():
                     break
-                audio, rate = self.synthesize(spoken_units(sentence))
+                audio, rate = self.synthesize(sentence if language.ENGLISH else spoken_units(sentence))
                 if playing is not None:
                     playing.result()
                 if self._stop.is_set():
