@@ -47,7 +47,7 @@ if ($null -eq $engine) {
 $fs = $null; $stream = $null
 try {
     $fs = [System.IO.File]::OpenRead($env:ZYROS_OCR_IMG)
-    $stream = [System.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($fs)
+    $stream = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($fs)
     $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
     $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
     $res = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
