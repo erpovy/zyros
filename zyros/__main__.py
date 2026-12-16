@@ -82,6 +82,23 @@ class HudApi:
     def task_action(self, action, task_id="", event_id=0):
         return self._zyros.task_action(action, task_id, int(event_id))
 
+    def studio_pick(self):
+        picked = self.pick_attachments()
+        return self._zyros.studio.select([f["path"] for f in picked]) if picked else None
+
+    def studio_export(self, title, content):
+        import webview
+        chosen = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename="Zyros.docx",
+                                                 file_types=("Word (*.docx)",))
+        if not chosen:
+            return None
+        filename = chosen if isinstance(chosen, str) else chosen[0]
+        return self._zyros.dispatch("Word raporu", [{"tool": "skill_word_belge", "args": {
+            "action": "create", "destination": filename, "title": str(title)[:120], "text": str(content)[:60000]}}])
+
+    def studio_action(self, action, payload=None):
+        return self._zyros.studio.action(action, payload or {})
+
     def diagnostics(self):
         """Yalnızca yerel ölçümler. Günlük, dosya yolu veya görev metni aktarılmaz."""
         import shutil

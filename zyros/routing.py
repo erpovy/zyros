@@ -9,6 +9,8 @@ import re
 import shutil
 import subprocess
 import threading
+import sqlite3
+from contextlib import closing
 import time
 from pathlib import Path
 
@@ -33,6 +35,7 @@ _CLOUD = ("gemini", "claude")
 _RATES = tuple(f"{provider}_{side}" for provider in _CLOUD for side in ("input", "output"))
 _DEFAULTS = {"mode": "manual", "profile": "default", "adaptive": False, "idle_minutes": 0,
              "cloud_min_words": 0,
+             "monthly_tokens": 0, "monthly_usd": 0,
              **dict.fromkeys(_RATES)}
 _PRIVATE = re.compile(
     r"\b(?:gizli|ozel|kisisel|yerel|cevrimdisi|bulut\w* (?:gonderme|kullanma)|offline|private|"
@@ -83,6 +86,9 @@ def _validated(data: dict) -> dict:
         value = out[name]
         if value is not None and (type(value) not in (int, float) or not 0 <= value <= 1_000_000):
             raise ValueError("Birim ücret sıfır veya pozitif bir sayı olmalı.")
+    if (type(out["monthly_tokens"]) is not int or not 0 <= out["monthly_tokens"] <= 10**10
+            or type(out["monthly_usd"]) not in (float, int) or not 0 <= out["monthly_usd"] <= 10**6):
+        raise ValueError("Aylık limit geçersiz.")
     return out
 
 
@@ -170,6 +176,34 @@ class RoutingManager:
         self._hardware: dict = {}
         self._sampled = 0.0
         self._reset_pending = False
+
+    def monthly(self, provider=None, incoming=0, outgoing=0):
+        month = time.strftime("%Y-%m")
+        with closing(sqlite3.connect(self._path.with_name("usage.db"), timeout=5)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS totals(month TEXT PRIMARY KEY, tokens INTEGER, usd REAL, unknown INTEGER)")
+            if provider in _CLOUD:
+                a, b = (self._config[f"{provider}_{k}"] for k in ("input", "output"))
+                unknown = a is None or b is None
+                cost = 0 if unknown else (incoming*a + outgoing*b)/1e6
+                db.execute("""INSERT INTO totals VALUES(?,?,?,?) ON CONFLICT(month) DO UPDATE SET
+                    tokens=tokens+excluded.tokens, usd=usd+excluded.usd, unknown=unknown+excluded.unknown""",
+                    (month, incoming+outgoing, cost, int(unknown)))
+            tokens, usd, unknown = db.execute("SELECT tokens,usd,unknown FROM totals WHERE month=?", (month,)).fetchone() or (0,0,0)
+        return dict(month=month, tokens=tokens, usd=usd, unknown=unknown)
+
+    def _limit(self, provider):
+        cfg = self._config
+        if provider not in _CLOUD or not (cfg["monthly_tokens"] or cfg["monthly_usd"]):
+            return ""
+        spent = self.monthly()
+        if cfg["monthly_tokens"] and spent["tokens"] >= cfg["monthly_tokens"]:
+            return "Aylık bulut token limiti doldu."
+        if cfg["monthly_usd"]:
+            if any(cfg[f"{provider}_{k}"] is None for k in ("input", "output")):
+                return "USD sınırı için model ücretlerini girin."
+            if spent["usd"] >= cfg["monthly_usd"]:
+                return "Aylık bulut harcama limiti doldu."
+        return ""
 
     def prefix(self) -> str:
         name, guidance = PROFILES[self._config["profile"]]
@@ -293,7 +327,18 @@ class RoutingManager:
             if getattr(target, "model_path", None):
                 target.loopback_only = private
                 self._last_local = time.monotonic()
-            return target.see(prompt, image)
+            if choice not in _CLOUD or private:
+                return target.see(prompt, image)
+            if reason := self._limit(choice):
+                raise RuntimeError(reason)
+            if self.active is not None:
+                return target.see(prompt, image)
+            target.start_usage()
+            target.usage_sink = lambda a, b: self.monthly(choice, a, b)
+            try:
+                return target.see(prompt, image)
+            finally:
+                target.usage_sink = None
 
     def last_usage(self) -> dict:
         return self._last.copy()
@@ -328,6 +373,11 @@ class RoutingManager:
             mode = self._config["mode"]
             provider, reason = choose_route(choice, command, mode, attachments or bool(images),
                                             self._config["cloud_min_words"])
+            limit = self._limit(provider)
+            if limit:
+                if mode != "auto":
+                    return "HATA: " + limit
+                provider, reason = "local", limit
             target = None
             try:
                 if cancel_event and cancel_event.is_set():
@@ -355,6 +405,9 @@ class RoutingManager:
                 else:
                     target = brain
                 self.active = target
+                if provider in _CLOUD:
+                    target.usage_sink = lambda a, b: self.monthly(provider, a, b)
+                    target.limit_check = lambda: self._limit(provider)
                 if hasattr(target, "start_usage"):
                     target.start_usage()
                 if mode != "manual":
@@ -366,6 +419,8 @@ class RoutingManager:
                 return target.respond(applied, emit)
             finally:
                 self._record(target, provider, reason, start)
+                if target is not None and provider in _CLOUD:
+                    target.usage_sink = target.limit_check = None
                 self.active = None
                 if provider == "local":
                     self._last_local = time.monotonic()

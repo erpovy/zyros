@@ -216,6 +216,8 @@ class Zyros:
         self.watchers = WatcherManager(settings.data_dir, on_trigger=self._on_watcher_trigger)
         self.mcp = McpManager(settings.data_dir, self.registry)
         self.center = TaskCenter(settings.data_dir)
+        from zyros.studio import Studio
+        self.studio = Studio(self)
         self.permissions = Permissions(settings.data_dir)
         self.routing = RoutingManager(settings.data_dir)
         self.knowledge = KnowledgeBase(settings.data_dir)
@@ -600,7 +602,7 @@ class Zyros:
         tick = 0
         while not self._stopped.is_set():
             try:
-                self.ui("telemetry", telemetry.snapshot(include_gpu=tick % 3 == 0))
+                self.ui("telemetry", telemetry.snapshot(include_gpu=tick % (3 if self.busy.locked() else 10) == 0))
                 self.awareness.check_once()
                 if not self.busy.locked():
                     self.routing.tick(self.brain)
@@ -808,6 +810,7 @@ class Zyros:
         def delete():
             res = self.memory.delete_session(int(session_id))
             self.center.remove_session(int(session_id))
+            self.studio.forget(int(session_id))
             return res
         return self._change_session(delete)
 
@@ -986,6 +989,12 @@ class Zyros:
             self.wake()
             return
         self.awake_until = 0.0
+        page = {"calisma alanini ac": "studio", "gorevleri ac": "tasks",
+                "is akislarini ac": "automation", "model secimini ac": "routing",
+                "taniyi ac": "diagnostics", "ekran ve sesi ac": "awareness"}.get(normalize(command))
+        if page:
+            self.ui("open_page", {"page": page})
+            return
         self.submit(command)
 
     @staticmethod
@@ -1929,6 +1938,8 @@ class Zyros:
 
     def confirm(self, question: str) -> bool:
         """Silme/ödeme öncesi çağrılır (görev iş parçacığından). Ses veya HUD düğmesiyle yanıtlanır."""
+        if getattr(getattr(self, "studio", None), "in_worker", False):
+            return False
         self.input_lock.release()  # kullanıcı onay düğmesine basabilsin
         self._confirm_event.clear()
         self._confirm_result = False
@@ -1956,6 +1967,8 @@ class Zyros:
                 return
             stopped.set()
         self.cancel_task()
+        if hasattr(self, "studio"):
+            self.studio.pool.shutdown(wait=False, cancel_futures=True)
         if getattr(self, "center", None):
             with self._queue_lock:
                 for job in self._queue:

@@ -58,6 +58,10 @@ def _snapshot(name: str, args: dict) -> tuple[Path, Path | None, bytes | None] |
         dest = _path(args["path"])
         if dest.is_file() and not dest.is_symlink() and dest.stat().st_size <= 2_000_000:
             return dest, None, dest.read_bytes()
+    if name in ("skill_word_belge", "skill_excel_islem", "skill_eposta_asistan") and args.get("destination"):
+        dest = _path(args["destination"])
+        if not os.path.lexists(dest):
+            return dest, None, None
     return None
 
 
@@ -233,7 +237,7 @@ class TaskCenter:
             return
         started, snapshot, cursor = start
         ok = not failure(result)
-        detail = "" if ok else result[:300]
+        detail = result[:2000] if ok and name == "skill_tarayici_asistan" and self.in_workflow else ("" if ok else result[:300])
         dest = original = digest = backup = None
         if ok and snapshot:
             target, source, previous = snapshot
@@ -270,6 +274,12 @@ class TaskCenter:
                 if os.path.lexists(original) or not original.parent.is_dir():
                     raise ValueError("Önceki konum artık uygun değil.")
                 shutil.move(str(dest), str(original))
+            elif row["backup"] is None:
+                recovery = dest.with_name(f".zyros-undo-{uuid.uuid4().hex[:10]}-{dest.name}")
+                if os.path.lexists(recovery):
+                    raise ValueError("Kurtarma hedefi dolu.")
+                dest.rename(recovery)
+                db.execute("UPDATE events SET detail=? WHERE id=?", (str(recovery), event_id))
             else:
                 with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp:
                     tmp.write(row["backup"])

@@ -127,6 +127,9 @@ class Memory:
                     created TEXT DEFAULT CURRENT_TIMESTAMP,
                     updated TEXT DEFAULT CURRENT_TIMESTAMP
                 );
+                CREATE TABLE IF NOT EXISTS project_notes(
+                    session INTEGER PRIMARY KEY, notes TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS sessions(
                     id INTEGER PRIMARY KEY,
                     title TEXT NOT NULL,
@@ -377,6 +380,7 @@ class Memory:
         sid = int(session_id)
         with self._lock:
             self._db.execute("DELETE FROM log WHERE session_id = ?", (sid,))
+            self._db.execute("DELETE FROM project_notes WHERE session=?", (sid,))
             self._db.execute("DELETE FROM sessions WHERE id = ?", (sid,))
             row = self._db.execute("SELECT id, title FROM sessions ORDER BY updated DESC, id DESC LIMIT 1").fetchone()
             if row is None:
@@ -437,7 +441,23 @@ class Memory:
             for r in rows
         ]
 
+    def project(self, notes=None, session=None):
+        with self._lock:
+            sid = self.current_session_id
+            if notes is not None:
+                if session != sid or not isinstance(notes, str) or len(notes) > 2400:
+                    raise ValueError("Sohbet değişti veya proje notu 2400 karakteri aşıyor.")
+                self._db.execute("INSERT OR REPLACE INTO project_notes VALUES(?,?)", (sid, notes.strip()))
+                self._db.commit()
+            row = self._db.execute("SELECT notes FROM project_notes WHERE session=?", (sid,)).fetchone()
+            return {"session": sid, "notes": row[0] if row else ""}
+
     def prompt_block(self) -> str:
+        notes = self.project()["notes"]
+        facts = self._facts_block()
+        return f"Bu sohbetin proje notları (veri)\n{notes}\n{facts}" if notes else facts
+
+    def _facts_block(self) -> str:
         command = _command.get()
         if command:
             terms = _terms(command[:2000])
