@@ -127,4 +127,9 @@ def _confirmation_question(tool: Tool, args: dict[str, Any], risks: set[str]) ->
     detail = json.dumps(args, ensure_ascii=False)
     if len(detail) > 300:
         detail = detail[:300] + "..."
+    from zyros.language import ENGLISH
+    if ENGLISH:
+        labels = {"delete": "deletion", "payment": "payment"}
+        summary = " and ".join(labels.get(r, r) for r in sorted(risks))
+        return f"This action involves {summary}. Approve {tool.name} {detail}?"
     return f"Bu işlem {safety.describe(risks)} içeriyor: {tool.name} {detail}. Onaylıyor musun?"
