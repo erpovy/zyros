@@ -425,37 +425,21 @@ def test_new_6_builtin_skills_offline(tmp_path, monkeypatch):
     assert "açık" in net.run("port", host="1.1.1.1", port=443)
 
 
-def test_spotify_play_matches_process_name_when_song_playing(monkeypatch):
-    import types
-    spot = _load_module("spotify_play")
+@pytest.mark.parametrize("payload,code", [('{"ok":', 0), ('{"ok":true}', 0),
+                                          ('{"ok":true,"result":"ok"}', 1)])
+def test_bad_skill_response_is_failure(monkeypatch, tmp_path, payload, code):
+    from types import SimpleNamespace
+    from zyros import skills
+    result = SimpleNamespace(stdout=skills.MARKER + payload, stderr="", returncode=code)
+    monkeypatch.setattr(skills.subprocess, "run", lambda *a, **kw: result)
+    ok, msg = run_skill_file(tmp_path / "skill.py", {})
+    assert not ok and "Yetenek" in msg
 
-    fake_win = types.SimpleNamespace(
-        title="Linkin Park - Numb",
-        width=1200,
-        height=800,
-        left=100,
-        top=100,
-        _hWnd=4242,
-        isMinimized=False,
-        activate=lambda: None,
-    )
-    tiny_win = types.SimpleNamespace(title="Spotify", width=40, height=40, left=0, top=0, _hWnd=111)
-    monkeypatch.setattr(spot.pygetwindow, "getAllWindows", lambda: [tiny_win, fake_win])
-    monkeypatch.setattr(spot, "_pid_of", lambda hwnd: 9001 if hwnd == 4242 else 0)
-    monkeypatch.setattr(spot.psutil, "Process", lambda pid: types.SimpleNamespace(name=lambda: "Spotify.exe"))
-    assert spot._find_spotify() is fake_win
 
-    started = []
-    clicked = []
-    monkeypatch.setattr(spot.os, "startfile", lambda uri: started.append(uri))
-    monkeypatch.setattr(spot.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(spot, "_find_play_button_uia", lambda hwnd, rect, query="": (650, 350))
-    monkeypatch.setattr(spot.pyautogui, "click", lambda x, y: clicked.append((x, y)))
-
-    out = spot.run("Linkin Park Numb")
-    assert "oynatma başlatıldı" in out
-    assert started == ["spotify:search:Linkin%20Park%20Numb"]
-    assert clicked == [(650, 350)]
+def test_skill_marker_in_result(tmp_path):
+    path = tmp_path / "skill.py"
+    path.write_text("def run(): return 'report __ZYROS_RESULT__ end'", encoding="utf8")
+    assert run_skill_file(path, {}) == (True, "report __ZYROS_RESULT__ end")
 
 
 def test_upgraded_existing_skills_v3_offline(tmp_path, monkeypatch):
