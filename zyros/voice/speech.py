@@ -435,6 +435,8 @@ def prepare_audio(samples: np.ndarray) -> np.ndarray:
     x = np.asarray(samples, dtype=np.float32).reshape(-1)
     if x.size == 0:
         return x
+    if not np.isfinite(x).all():
+        x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
     x = x - float(np.mean(x))
     peak = float(np.max(np.abs(x)))
     rms = float(np.sqrt(np.mean(x * x)))
@@ -554,11 +556,12 @@ class Recognizer:
                 log.warning("ASR CUDA çalıştırma hatası (%s); CPU int8'e geçiliyor.", exc)
                 from faster_whisper import WhisperModel
                 threads = min(8, os.cpu_count() or 4)
-                self.device = "cpu"
-                self.model = WhisperModel(
+                fallback = WhisperModel(
                     str(self.model_dir), device="cpu", compute_type="int8",
                     cpu_threads=threads, local_files_only=True,
                 )
+                self.model = fallback
+                self.device = "cpu"
                 raw_parts, parts = _run_transcribe()
         raw_full = " ".join(raw_parts).strip()
         full = " ".join(parts).strip()
@@ -885,7 +888,10 @@ class Speaker:
     def say(self, text: str, on_level=None) -> None:
         """Metni cümle cümle seslendirir; stop() ile kesilebilir. on_level(0..1) HUD animasyonu içindir."""
         import sounddevice as sd
+        turn = self._turn
         with self._lock:
+            if turn is not self._turn:
+                return
             self._stop.clear()
             self.speaking.set()
             self._say_locked(sd, text, on_level)
@@ -917,8 +923,21 @@ class Speaker:
                 playing.result()
 
     def _play(self, sd, audio: np.ndarray, rate: int, on_level) -> None:
-        block = rate // 20
-        with sd.OutputStream(samplerate=rate, channels=1, dtype="int16") as stream:
+        if rate <= 0 or not len(audio):
+            raise ValueError("Boş veya geçersiz konuşma sesi.")
+        try:
+            output = sd.OutputStream(samplerate=rate, channels=1, dtype="int16")
+        except sd.PortAudioError:
+            native = int(sd.query_devices(kind="output")["default_samplerate"])
+            if native == rate or native <= 0 or self._stop.is_set():
+                raise
+            count = max(1, round(len(audio) * native / rate))
+            audio = np.interp(np.arange(count) * rate / native,
+                              np.arange(len(audio)), audio.reshape(-1)).astype(np.int16)
+            rate = native
+            output = sd.OutputStream(samplerate=rate, channels=1, dtype="int16")
+        block = max(1, rate // 20)
+        with output as stream:
             for start in range(0, len(audio), block):
                 if self._stop.is_set():
                     stream.abort()

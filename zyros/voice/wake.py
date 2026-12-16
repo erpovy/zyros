@@ -26,9 +26,10 @@ def split_wake(text: str, wake_words: tuple[str, ...], threshold: float = 0.80) 
     Başta hitap ön ekleri varsa ('hey efendim zyros ...') en fazla 2 ön ek atlanır;
     Türkçe ekler, kesme işaretli ekler ('Zyros'tan') ve ikiye bölünen heceler ('Zay ros') de yakalanır.
     """
-    original_words = text.split()
+    original_words = text.strip(" …–—.,!?").split()
     words = [normalize(w) for w in original_words]
-    wakes = [normalize(w) for w in wake_words]
+    wakes = sorted({" ".join(normalize(w).split()) for w in wake_words if normalize(w)},
+                   key=len, reverse=True)
     prefixes = 0
     while prefixes < 2 and prefixes + 1 < len(words) and words[prefixes] in _WAKE_PREFIXES:
         prefixes += 1
@@ -39,6 +40,15 @@ def split_wake(text: str, wake_words: tuple[str, ...], threshold: float = 0.80) 
         word = words[i]
         if not word:
             continue
+        for wake in wakes:
+            size = len(wake.split())
+            end = i + size
+            if end > len(words):
+                continue
+            pieces = re.split(r"[,:;!?，：]+", original_words[end - 1], maxsplit=1)
+            last, attached = pieces[0], pieces[1] if len(pieces) > 1 else ""
+            if " ".join(words[i:end-1] + [normalize(last)]) == wake:
+                return True, " ".join([attached, *original_words[end:]]).strip(" ,.!?:;")
         cands = [word]
         if "'" in raw_tok or "’" in raw_tok:
             stem = normalize(re.split(r"['’]", raw_tok, maxsplit=1)[0])
@@ -50,7 +60,7 @@ def split_wake(text: str, wake_words: tuple[str, ...], threshold: float = 0.80) 
             if stripped:
                 cands.append(stripped)
         if any(difflib.SequenceMatcher(None, cand, wake).ratio() >= threshold
-               for cand in cands for wake in wakes):
+               for cand in cands for wake in wakes if " " not in wake):
             rest = " ".join(original_words[i + 1:]).strip(" ,.!?:;")
             return True, rest
 
@@ -58,7 +68,7 @@ def split_wake(text: str, wake_words: tuple[str, ...], threshold: float = 0.80) 
             w1, w2 = words[i], words[i + 1]
             if 1 <= len(w1) <= 5 and 1 <= len(w2) <= 5 and " " not in w1 and " " not in w2:
                 joined = w1 + w2
-                if any(difflib.SequenceMatcher(None, joined, wake).ratio() >= max(threshold, 0.85) for wake in wakes):
+                if any(difflib.SequenceMatcher(None, joined, wake).ratio() >= max(threshold, 0.85) for wake in wakes if " " not in wake):
                     rest = " ".join(original_words[i + 2:]).strip(" ,.!?:;")
                     return True, rest
     return False, ""
@@ -76,8 +86,8 @@ def is_yes(text: str) -> bool | None:
     words = set(phrase.split())
     yes = bool(words & {normalize(w) for w in YES})
     no = bool(words & {normalize(w) for w in NO})
-    if yes and not no:
-        return True
-    if no:
+    if no or words & {"degil", "etme", "onaylamiyorum", "hayir", "vazgectim", "bekle"}:
         return False
+    if yes and words <= YES | {"lutfen", "et", "ediyorum", "devam", "bunu"}:
+        return True
     return None

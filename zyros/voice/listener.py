@@ -109,6 +109,10 @@ def resample_chunk_to_16k(frame: np.ndarray, src_rate: int) -> np.ndarray:
 def _mixdown_mono(indata: np.ndarray) -> np.ndarray:
     """Çok kanallı girişi aktif kanalları kaybetmeden monoya birleştirir."""
     arr = np.asarray(indata, dtype=np.float32)
+    if not arr.size:
+        return np.empty(0, dtype=np.float32)
+    if not np.isfinite(arr).all():
+        arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
     if arr.ndim == 1:
         return arr.copy()
     if arr.shape[1] == 1:
@@ -117,7 +121,11 @@ def _mixdown_mono(indata: np.ndarray) -> np.ndarray:
     active = peaks > 1e-7
     if np.any(active) and not np.all(active):
         return arr[:, active].mean(axis=1).astype(np.float32)
-    return arr.mean(axis=1).astype(np.float32)
+    mono = arr.mean(axis=1)
+    # Some stereo interfaces expose the same microphone in opposite polarity.
+    if arr.shape[1] == 2 and np.max(np.abs(mono)) < 0.02 * peaks.max():
+        return arr[:, int(peaks.argmax())].copy()
+    return mono
 
 
 def current_mic_device() -> str:
@@ -510,9 +518,13 @@ class Listener:
         except TypeError:
             return Segmenter()
 
+    def _invalidate_segments(self) -> None:
+        self._segments = queue.Queue(maxsize=4)
+
     def set_device(self, device_name: str) -> None:
         self._device_name = device_name.strip()
         self._reopen.set()
+        self._invalidate_segments()
 
     def reload_model(self, model_dir: Path) -> str:
         return self.recognizer.reload(model_dir)
@@ -526,14 +538,19 @@ class Listener:
             log.debug("Dikte olayı gönderilemedi", exc_info=True)
 
     def start(self) -> None:
+        if self._running.is_set():
+            return
+        self._invalidate_segments()
+        self._running = threading.Event()
         self._running.set()
-        threading.Thread(target=self._capture, name="mic", daemon=True).start()
-        threading.Thread(target=self._transcribe, name="asr", daemon=True).start()
+        threading.Thread(target=self._capture, args=(self._running,), name="mic", daemon=True).start()
+        threading.Thread(target=self._transcribe, args=(self._running,), name="asr", daemon=True).start()
 
     def stop(self) -> None:
         self._running.clear()
 
-    def _capture(self) -> None:
+    def _capture(self, running: threading.Event | None = None) -> None:
+        running = running or self._running
         import sounddevice as sd
         segmenter = self._make_segmenter()
         was_muted = False
@@ -547,10 +564,20 @@ class Listener:
         def callback(indata, _frames, _time, status) -> None:
             if status:
                 log.debug("mikrofon: %s", status)
+            if not running.is_set():
+                return
+            frame = _mixdown_mono(indata)
+            if not frame.size:
+                return
             try:
-                self._audio.put_nowait(_mixdown_mono(indata))
+                self._audio.put_nowait(frame)
             except queue.Full:
-                pass
+                # Keep latency bounded if capture processing falls behind.
+                try:
+                    self._audio.get_nowait()
+                    self._audio.put_nowait(frame)
+                except (queue.Empty, queue.Full):
+                    pass
 
         candidates = resolve_mic_candidates(self._device_name)
         cand_idx = 0
@@ -558,7 +585,8 @@ class Listener:
         open_failures = 0
         error_notified = False
 
-        while self._running.is_set():
+        while running.is_set():
+            segmenter.reset()
             if self._reopen.is_set():
                 self._reopen.clear()
                 candidates = resolve_mic_candidates(self._device_name)
@@ -579,16 +607,17 @@ class Listener:
                 self.active_mic = dev_label
                 self.mic_error = ""
                 with stream:
-                    opened_at = time.monotonic()
-                    got_frame = False
+                    last_frame = time.monotonic()
                     got_nonzero = False
                     zero_frames = 0
                     pcm_buf = np.zeros(0, dtype=np.float32)
-                    while self._running.is_set() and not self._reopen.is_set():
+                    while running.is_set() and not self._reopen.is_set():
                         try:
                             raw_frame = self._audio.get(timeout=0.5)
                         except queue.Empty:
-                            if not got_frame and (time.monotonic() - opened_at) >= DEAD_STREAM_SECONDS and len(candidates) > 1:
+                            if time.monotonic() - last_frame >= DEAD_STREAM_SECONDS:
+                                if len(candidates) == 1:
+                                    candidates = resolve_mic_candidates(self._device_name)
                                 next_idx = (cand_idx + 1) % len(candidates)
                                 next_label = candidates[next_idx][2]
                                 log.warning("Mikrofon '%s' veri akışı vermedi; '%s' deneniyor.", dev_label, next_label)
@@ -596,7 +625,11 @@ class Listener:
                                 cand_idx = next_idx
                                 break
                             continue
-                        got_frame = True
+                        if not raw_frame.size:
+                            continue
+                        if self._reopen.is_set() or not running.is_set():
+                            break
+                        last_frame = time.monotonic()
                         if self._vad_reload.is_set():
                             self._vad_reload.clear()
                             segmenter = self._make_segmenter()
@@ -604,6 +637,7 @@ class Listener:
                             if segmenter.active:
                                 self._emit({"phase": "idle"})
                             if not was_muted:
+                                self._invalidate_segments()
                                 self.on_level(0.0)
                                 was_muted = True
                             segmenter.reset()
@@ -634,7 +668,7 @@ class Listener:
                         if resampled.size == 0:
                             continue
                         pcm_buf = resampled if pcm_buf.size == 0 else np.concatenate([pcm_buf, resampled])
-                        while pcm_buf.size >= FRAME:
+                        while pcm_buf.size >= FRAME and not self._reopen.is_set() and running.is_set():
                             frame = pcm_buf[:FRAME]
                             pcm_buf = pcm_buf[FRAME:]
                             if dialogue.profile.echo:
@@ -644,7 +678,7 @@ class Listener:
                             segment = segmenter.feed(frame)
                             if not was_active and segmenter.active:
                                 self._emit({"phase": "listening"})
-                            elif segment is not None:
+                            elif segment is not None and not self._reopen.is_set():
                                 try:
                                     self._segments.put_nowait(segment)
                                 except queue.Full:
@@ -682,15 +716,22 @@ class Listener:
                 else:
                     time.sleep(3)
 
-    def _transcribe(self) -> None:
-        while self._running.is_set():
+    def _transcribe(self, running: threading.Event | None = None) -> None:
+        running = running or self._running
+        while running.is_set():
             try:
-                segment = self._segments.get(timeout=0.5)
+                segments = self._segments
+                segment = segments.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
+                if self.is_muted() or segments is not self._segments or not running.is_set():
+                    continue
                 started = time.monotonic()
                 text = self.recognizer.transcribe(segment)
+                if self.is_muted() or segments is not self._segments or not running.is_set():
+                    self._emit({"phase": "idle"})
+                    continue
                 if text:
                     dialogue.timings.recognition(started)
             except Exception:
@@ -698,7 +739,11 @@ class Listener:
                 self._emit({"phase": "idle"})
                 continue
             if text:
-                self.on_text(text)
+                try:
+                    self.on_text(text)
+                except Exception:
+                    log.exception("Sesli komut işlenemedi")
+                    self._emit({"phase": "idle"})
             else:
                 self._emit({"phase": "idle"})
 
