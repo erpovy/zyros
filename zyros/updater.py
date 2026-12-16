@@ -282,38 +282,75 @@ if ([IO.Path]::GetDirectoryName($work) -ne $root -or
     [IO.Path]::GetFileName($work) -notmatch '^\.zyros-stage-[a-z0-9_]+$' -or
     ([IO.File]::GetAttributes($work) -band [IO.FileAttributes]::ReparsePoint)) { exit 1 }
 $exe = [IO.Path]::Combine($root, 'Zyros.exe')
+$live = [IO.Path]::Combine($root, '_internal')
+$saved = [IO.Path]::Combine($work, 'saved')
+$savedExe = [IO.Path]::Combine($work, 'saved.exe')
+function Confirm-ZyrosVersion {
+    $start = [Diagnostics.ProcessStartInfo]::new($exe, '--version')
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $probe = [Diagnostics.Process]::Start($start)
+    try {
+        $output = $probe.StandardOutput.ReadToEndAsync()
+        if (!$probe.WaitForExit(30000)) {
+            $probe.Kill()
+            $probe.WaitForExit()
+            throw 'Version check timed out'
+        }
+        if ($probe.ExitCode -ne 0 -or !$output.Wait(2000) -or
+            $output.Result.Trim() -cne "Zyros $env:ZYROS_UPDATE_VERSION") {
+            throw 'Unexpected Zyros version'
+        }
+    } finally { $probe.Dispose() }
+}
 $parent = Get-Process -Id ([int]$env:ZYROS_UPDATE_PID) -ErrorAction SilentlyContinue
 if ($parent -and !$parent.WaitForExit(120000)) { exit 1 }
+$env:ZYROS_UPDATE_RESULT = 'failed'
 try {
     if ($env:ZYROS_UPDATE_SETUP) {
-        $hash = (Get-FileHash -LiteralPath $env:ZYROS_UPDATE_SETUP -Algorithm SHA256).Hash
-        if ($hash -ne $env:ZYROS_UPDATE_HASH) { throw 'Setup SHA-256' }
-        $argsText = '/SILENT /NORESTART /DIR="{0}"' -f $root
-        $installer = [Diagnostics.Process]::Start($env:ZYROS_UPDATE_SETUP, $argsText)
-        $installer.WaitForExit()
-        if ($installer.ExitCode -ne 0) { throw "Setup: $($installer.ExitCode)" }
-    } else {
-        $live = [IO.Path]::Combine($root, '_internal')
-        $incoming = [IO.Path]::Combine($work, 'app', '_internal')
-        $saved = [IO.Path]::Combine($work, 'saved')
-        $savedExe = [IO.Path]::Combine($work, 'saved.exe')
-        [IO.Directory]::Move($live, $saved)
+        $stream = [IO.File]::OpenRead($env:ZYROS_UPDATE_SETUP)
         try {
-            [IO.Directory]::Move($incoming, $live)
-            [IO.File]::Replace([IO.Path]::Combine($work, 'app', 'Zyros.exe'), $exe, $savedExe)
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+            finally { $sha.Dispose() }
+        } finally { $stream.Dispose() }
+        if ($hash -ne $env:ZYROS_UPDATE_HASH) { throw 'Setup SHA-256' }
+    }
+    [IO.Directory]::Move($live, $saved)
+    try {
+        [IO.File]::Move($exe, $savedExe)
+        try {
+            if ($env:ZYROS_UPDATE_SETUP) {
+                $argsText = '/SILENT /NORESTART /DIR="{0}"' -f $root
+                $installer = [Diagnostics.Process]::Start($env:ZYROS_UPDATE_SETUP, $argsText)
+                $installer.WaitForExit()
+                if ($installer.ExitCode -ne 0) { throw "Setup: $($installer.ExitCode)" }
+            } else {
+                [IO.Directory]::Move([IO.Path]::Combine($work, 'app', '_internal'), $live)
+                [IO.File]::Move([IO.Path]::Combine($work, 'app', 'Zyros.exe'), $exe)
+            }
+            Confirm-ZyrosVersion
         } catch {
-            if ([IO.Directory]::Exists($live)) { [IO.Directory]::Move($live, $incoming) }
-            [IO.Directory]::Move($saved, $live)
-            if (![IO.File]::Exists($exe)) { [IO.File]::Move($savedExe, $exe) }
+            if ([IO.File]::Exists($exe)) { [IO.File]::Move($exe, [IO.Path]::Combine($work, 'failed.exe')) }
+            [IO.File]::Move($savedExe, $exe)
             throw
         }
+    } catch {
+        if ([IO.Directory]::Exists($live)) { [IO.Directory]::Move($live, [IO.Path]::Combine($work, 'failed')) }
+        [IO.Directory]::Move($saved, $live)
+        throw
     }
+    $env:ZYROS_UPDATE_RESULT = 'verified'
     if ($env:ZYROS_UPDATE_OLD) { [IO.File]::Delete($env:ZYROS_UPDATE_OLD) }
     [IO.Directory]::Delete($work, $true)
 } catch {
     [IO.File]::WriteAllText([IO.Path]::Combine($work, 'error.txt'), $_.ToString())
 } finally {
-    [Diagnostics.Process]::Start($exe)
+    if ($env:ZYROS_UPDATE_RESULT -eq 'verified' -or
+        (![IO.File]::Exists($savedExe) -and ![IO.Directory]::Exists($saved))) {
+        [Diagnostics.Process]::Start($exe)
+    }
 }
 """
 
@@ -321,12 +358,20 @@ try {
 def _schedule_update(package: Path, pid: int, *, rollback: bool = False) -> None:
     if not package.is_file() or not package.stat().st_size:
         raise ValueError("Güncelleme paketi yok veya boş.")
+    setup = package.suffix.lower() == ".exe"
+    if rollback:
+        match = _BACKUP_NAME.fullmatch(package.name)
+    else:
+        pattern = r"ZyrosSetup-(\d+\.\d+\.\d+)\.exe" if setup else r"Zyros-(\d+\.\d+\.\d+)-win-x64\.zip"
+        match = re.fullmatch(pattern, package.name, re.I)
+    if not match:
+        raise ValueError("Geçersiz güncelleme paketi adı veya sürümü.")
+    version = match[1]
     _check_local(package)
     if any(d.resolve().is_relative_to(ROOT / "_internal") for d in (settings.data_dir, settings.skills_dir)):
         raise RuntimeError("Kullanıcı verileri _internal içindeyken güncelleme yapılamaz.")
     work = Path(tempfile.mkdtemp(prefix=".zyros-stage-", dir=ROOT))
     try:
-        setup = package.suffix.lower() == ".exe"
         if setup:
             setup_hash = _sha256(package)
         else:
@@ -348,6 +393,7 @@ def _schedule_update(package: Path, pid: int, *, rollback: bool = False) -> None
         env = dict(
             os.environ, ZYROS_UPDATE_ROOT=str(ROOT), ZYROS_UPDATE_WORK=str(work),
             ZYROS_UPDATE_PID=str(int(pid)), ZYROS_UPDATE_OLD=old,
+            ZYROS_UPDATE_VERSION=version,
             ZYROS_UPDATE_SETUP=str(package.resolve(strict=True)) if setup else "",
             ZYROS_UPDATE_HASH=setup_hash if setup else "",
             PYINSTALLER_RESET_ENVIRONMENT="1",

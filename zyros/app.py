@@ -18,7 +18,7 @@ from zyros import prefs, vault
 from zyros.brain.base import TASK_CANCELLED_REPLY, Brain, FailedReply, UnconfiguredBrain
 from zyros.config import settings
 from zyros.inputlock import ESC_PRESSES, InputLock
-from zyros.memory import Memory
+from zyros.memory import Memory, memory_context
 from zyros.permissions import Permissions, READ_ACTIONS
 from zyros.tasks import Job, TaskCenter, failure, register_workflow, validate_steps
 from zyros.skills import BUILTIN_SKILLS_DIR, SkillManager
@@ -414,6 +414,12 @@ class Zyros:
             except Exception:
                 log.debug("Bağımlılık kontrolü atlandı", exc_info=True)
         if stopped and stopped.wait(1.3):
+            return
+        result = os.environ.pop("ZYROS_UPDATE_RESULT", "")
+        if result in ("verified", "failed"):
+            from zyros.version import __version__
+            self.ui("update_result", {"verified": result == "verified", "version": __version__})
+            # Aynı oturumda başarısız olan veya geri alınan sürümü tekrar önerme.
             return
         try:
             from zyros import updater
@@ -1290,10 +1296,11 @@ class Zyros:
                     prompt_text = f"{command}\n\n{prep.text_block}"
                 prefix = self.routing.prefix()
                 applied = self._apply_mode(prefix + self.awareness.context(command) + prompt_text)
-                reply = self.routing.respond(
-                    self.brain, self.brain_choice, command, applied, task_emit,
-                    images=prep.images_b64 if prep else None, attachments=bool(attachments),
-                    cancel_event=cancel_ev, cloud_prompt=self._apply_mode(prefix + command))
+                with memory_context(command):
+                    reply = self.routing.respond(
+                        self.brain, self.brain_choice, command, applied, task_emit,
+                        images=prep.images_b64 if prep else None, attachments=bool(attachments),
+                        cancel_event=cancel_ev, cloud_prompt=self._apply_mode(prefix + command))
             self.awareness.voice_token()
             self.ui("latency", {"ms": round((time.monotonic() - t0) * 1000)})
             self.input_lock.release()

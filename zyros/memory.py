@@ -4,12 +4,34 @@ from __future__ import annotations
 import re
 import sqlite3
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
+from heapq import nlargest
 from pathlib import Path
 from typing import Any
 
 from zyros.tools.registry import Registry, Tool, schema
 
 MAX_FACTS_IN_PROMPT = 60
+_command = ContextVar("memory_command", default="")
+
+
+@contextmanager
+def memory_context(command: str):
+    token = _command.set(command)
+    try:
+        yield
+    finally:
+        _command.reset(token)
+
+
+def _terms(text: str) -> set[str]:
+    normalized = text.casefold().replace("i\u0307", "i").replace("ı", "i")
+    return set(re.findall(r"[^\W_]{3,}", normalized)) - {
+        "bir", "için", "ile", "ben", "bana", "nasıl", "nasil", "hangi", "devam", "yap",
+    }
+
+
 MEMORY_CATEGORIES = ("genel", "tercih", "kisi", "proje", "konum", "aliskanlik")
 
 _QUESTION_RE = re.compile(r"(\?|\b(mi|mı|mu|mü|ne|kim|nerede|nasıl|neden|niçin|kaç|hangi)\b)", re.IGNORECASE)
@@ -416,14 +438,32 @@ class Memory:
         ]
 
     def prompt_block(self) -> str:
-        items = self.facts_detailed()
+        command = _command.get()
+        if command:
+            terms = _terms(command[:2000])
+            # Eski eşleşmeleri de tara. Eşit puanda güncel bilgiler önce gelir.
+            def rank(row):
+                matches = len(terms & _terms(row[1]))
+                return (matches, row[2] == "tercih" or row[3] in ("isim", "aktif_proje"), row[4], row[0])
+
+            with self._lock:
+                rows = self._db.execute("SELECT id,substr(text,1,500),category,slot_key,COALESCE(updated,created,'') FROM facts")
+                best = nlargest(12, rows, key=rank)
+            items = [dict(id=r[0], text=r[1], category=r[2]) for r in best]
+        else:
+            items = self.facts_detailed()
         if not items:
             return "Henüz kullanıcı hakkında kayıtlı bilgi yok."
         lines = []
-        for item in reversed(items):
+        remaining = 3000
+        for item in items if command else reversed(items):
             cat = item.get("category") or "genel"
             tag = f"#{item['id']}" if cat == "genel" else f"#{item['id']} · {cat}"
-            lines.append(f"- [{tag}] {item['text']}")
+            line = f"- [{tag}] {item['text']}"
+            if command and len(line) > remaining:
+                continue
+            lines.append(line)
+            remaining -= len(line) + 1
         return "\n".join(lines)
 
     def close(self) -> None:

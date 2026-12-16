@@ -82,6 +82,25 @@ class HudApi:
     def task_action(self, action, task_id="", event_id=0):
         return self._zyros.task_action(action, task_id, int(event_id))
 
+    def diagnostics(self):
+        """Yalnızca yerel ölçümler. Günlük, dosya yolu veya görev metni aktarılmaz."""
+        import shutil
+        import psutil
+        from zyros import updater
+
+        process = psutil.Process()
+        counts = {}
+        for row in self._zyros.task_action("list"):
+            state = row["status"]
+            counts[state] = counts.get(state, 0) + 1
+        return {
+            "version": __version__, "packaged": IS_FROZEN, "tasks": counts,
+            "memory_mb": round(process.memory_info().rss / 2**20),
+            "ram_percent": psutil.virtual_memory().percent,
+            "free_gb": round(shutil.disk_usage(settings.data_dir).free / 2**30, 1),
+            "rollback": updater.rollback_info()["message"],
+        }
+
     def permissions_view(self):
         return self._zyros.permissions.view(self._zyros.registry)
 

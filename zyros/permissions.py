@@ -8,7 +8,7 @@ from pathlib import Path
 from zyros.tools.registry import Tool
 
 READ_ACTIONS = {
-    "skill_excel_islem": {"analyze"},
+    "skill_excel_islem": {"analyze", "audit"},
     "skill_word_belge": set(),
     "skill_eposta_asistan": {"inbox"},
     "skill_toplanti_asistan": {"transcribe", "tasks"},

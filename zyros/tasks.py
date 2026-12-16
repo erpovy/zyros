@@ -81,7 +81,9 @@ class TaskCenter:
                 CREATE INDEX IF NOT EXISTS events_job ON events(job);
             """)
             db.execute("""UPDATE jobs SET status = 'interrupted',
-                result = 'Uygulama kapandı. Devam etmeden önce son adımın sonucunu kontrol edin.'
+                result = CASE WHEN retryable=0 AND steps!='[]' THEN
+                    'Son işlemin sonucu belirsiz. Tekrarı önlemek için devam kapatıldı. İşlem sonucunu kontrol edin.'
+                    ELSE 'Uygulama kapandı. Devam etmeden önce son adımın sonucunu kontrol edin.' END
                 WHERE status IN ('running','queued')""")
 
     @contextmanager
@@ -194,17 +196,26 @@ class TaskCenter:
                     return "paused", f"{i} adım tamamlandı."
             step = steps[i]
             progress(i + 1, len(steps), step["tool"])
-            result = registry.execute(step["tool"], step["args"], confirm)
+            self._local.next_cursor = i + 1
+            self._local.committed = False
+            try:
+                result = registry.execute(step["tool"], step["args"], confirm)
+            finally:
+                self._local.next_cursor = None
             if failure(result):
                 return ("cancelled" if cancel.is_set() else "failed"), f"{i+1}. adım • {result}"
+            if self._local.committed:
+                continue
             with self.db() as db:
-                db.execute("UPDATE jobs SET cursor=? WHERE id=?", (i+1, self.current))
+                # Kayıt kancası olmayan araçlar veya olay kaydı hatası.
+                db.execute("UPDATE jobs SET cursor=?,retryable=1 WHERE id=? AND cursor=?",
+                           (i+1, self.current, i))
         return "done", f"{len(steps)} adım tamamlandı."
 
     def before_tool(self, name, args, mutating=True):
         if not self.current:
             return None
-        if mutating and not self.in_workflow:
+        if mutating:
             # Kesinti tam araç çağrısı sırasında olsa bile aynı komutu baştan yürütme.
             with self.db() as db:
                 db.execute("UPDATE jobs SET retryable=0 WHERE id=?", (self.current,))
@@ -212,12 +223,15 @@ class TaskCenter:
             snapshot = _snapshot(name, args)
         except (OSError, TypeError, ValueError, KeyError):
             snapshot = None
-        return time.monotonic(), snapshot
+        # İç içe araçlar dış adımı tamamlamış sayılmamalı.
+        cursor = getattr(self._local, "next_cursor", None)
+        self._local.next_cursor = None
+        return time.monotonic(), snapshot, cursor
 
     def after_tool(self, name, result, start):
         if not start:
             return
-        started, snapshot = start
+        started, snapshot, cursor = start
         ok = not failure(result)
         detail = "" if ok else result[:300]
         dest = original = digest = backup = None
@@ -233,11 +247,18 @@ class TaskCenter:
             db.execute("""INSERT INTO events(job,tool,ok,elapsed,detail,dest,original,digest,backup)
                            VALUES(?,?,?,?,?,?,?,?,?)""",
                        (self.current, name, ok, time.monotonic()-started, detail, dest, original, digest, backup))
+            if cursor is not None:
+                # Olay ve ilerleme aynı işlemde kalıcı olur.
+                db.execute("UPDATE jobs SET cursor=?,retryable=1 WHERE id=? AND cursor=?",
+                           (cursor if ok else cursor - 1, self.current, cursor - 1))
+        if cursor is not None:
+            self._local.committed = True
 
     def undo(self, event_id, session):
         with self._undo_lock, self.db() as db:
             row = db.execute("""SELECT e.* FROM events e JOIN jobs j ON e.job=j.id
-                WHERE e.id=? AND j.session=? AND e.undone=0 AND e.digest IS NOT NULL""",
+                WHERE e.id=? AND j.session=? AND j.status NOT IN ('running','queued')
+                AND e.undone=0 AND e.digest IS NOT NULL""",
                              (event_id, session)).fetchone()
             if not row:
                 raise ValueError("Geri alınabilecek işlem bulunamadı.")

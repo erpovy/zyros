@@ -32,6 +32,7 @@ PROFILES = {
 _CLOUD = ("gemini", "claude")
 _RATES = tuple(f"{provider}_{side}" for provider in _CLOUD for side in ("input", "output"))
 _DEFAULTS = {"mode": "manual", "profile": "default", "adaptive": False, "idle_minutes": 0,
+             "cloud_min_words": 0,
              **dict.fromkeys(_RATES)}
 _PRIVATE = re.compile(
     r"\b(?:gizli|ozel|kisisel|yerel|cevrimdisi|bulut\w* (?:gonderme|kullanma)|offline|private|"
@@ -48,7 +49,8 @@ _COMPLEX = re.compile(
 )
 
 
-def choose_route(choice: str, command: str, mode: str, attachments: bool = False) -> tuple[str, str]:
+def choose_route(choice: str, command: str, mode: str, attachments: bool = False,
+                 cloud_min_words: int = 0) -> tuple[str, str]:
     """Hiçbir seçim kullanıcı tarafından seçilmemiş bir bulut sağlayıcısına yükseltilmez."""
     if mode == "manual":
         return choice, "Elle seçilen model"
@@ -57,7 +59,10 @@ def choose_route(choice: str, command: str, mode: str, attachments: bool = False
     norm = " ".join(normalize(command).split())
     if attachments or _PRIVATE.search(norm) or _SENSITIVE_PATTERN.search(command):
         return "local", "Ek veya hassas içerik"
-    if _COMPLEX.search(norm) or len(norm.split()) >= 30:
+    count = len(norm.split())
+    if count < cloud_min_words:
+        return "local", "Bulut için belirlenen kelime eşiğinin altında"
+    if _COMPLEX.search(norm) or count >= 30:
         return choice, "Kapsamlı görev"
     return "local", "Kısa görev"
 
@@ -72,6 +77,8 @@ def _validated(data: dict) -> dict:
         raise ValueError("Uyarlama seçimi geçersiz.")
     if type(out["idle_minutes"]) is not int or not 0 <= out["idle_minutes"] <= 1440:
         raise ValueError("Boşta kalma süresi 0 ile 1440 dakika arasında olmalı.")
+    if type(out["cloud_min_words"]) is not int or not 0 <= out["cloud_min_words"] <= 500:
+        raise ValueError("Bulut eşiği 0 ile 500 kelime arasında olmalı.")
     for name in _RATES:
         value = out[name]
         if value is not None and (type(value) not in (int, float) or not 0 <= value <= 1_000_000):
@@ -319,7 +326,8 @@ class RoutingManager:
             self._last = {}
             start = time.monotonic()
             mode = self._config["mode"]
-            provider, reason = choose_route(choice, command, mode, attachments or bool(images))
+            provider, reason = choose_route(choice, command, mode, attachments or bool(images),
+                                            self._config["cloud_min_words"])
             target = None
             try:
                 if cancel_event and cancel_event.is_set():
