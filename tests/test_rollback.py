@@ -1,11 +1,16 @@
 from dataclasses import replace
+import os
 from pathlib import Path
-from unittest.mock import Mock
+import subprocess
+import sys
+from unittest.mock import MagicMock, Mock
 from zipfile import ZipFile
 
 import pytest
 
 from zyros import updater
+
+_REAL_POPEN = subprocess.Popen
 
 
 @pytest.fixture
@@ -53,6 +58,7 @@ def test_update_and_rollback_only_package_the_application(app, tmp_path, monkeyp
     launched = updater.subprocess.Popen.call_args
     env = launched.kwargs["env"]
     assert env["ZYROS_UPDATE_PID"] == "12345"
+    assert env["ZYROS_UPDATE_VERSION"] == "2.0.0"
     assert env["ZYROS_UPDATE_ROOT"] == str(app)
     assert env["ZYROS_UPDATE_SETUP"] == (str(package) if kind == "exe" else "")
     assert str(app) not in " ".join(launched.args[0])
@@ -72,6 +78,7 @@ def test_update_and_rollback_only_package_the_application(app, tmp_path, monkeyp
     env = updater.subprocess.Popen.call_args.kwargs["env"]
     assert not env["ZYROS_UPDATE_SETUP"]
     assert env["ZYROS_UPDATE_OLD"] == str(backup) and backup.is_file()
+    assert env["ZYROS_UPDATE_VERSION"] == "1.2.3"
     stage = Path(env["ZYROS_UPDATE_WORK"]) / "app"
     assert stage.parent.parent == app
     assert (stage / "Zyros.exe").read_bytes() == b"old app"
@@ -119,7 +126,7 @@ def test_launch_failure_preserves_last_working_backup(app, tmp_path, monkeypatch
 
 
 def test_incomplete_or_unsafe_zip_is_not_applied(app, tmp_path):
-    package = tmp_path / "bad.zip"
+    package = tmp_path / "Zyros-2.0.0-win-x64.zip"
     with ZipFile(package, "w") as archive:
         archive.writestr("Zyros.exe", b"exe")
     with pytest.raises(ValueError):
@@ -161,8 +168,70 @@ def test_frozen_download_requires_matching_checksum(app, monkeypatch):
     info["sha256_url"] = "https://example.invalid/SHA256SUMS.txt"
     client = Mock()
     client.get.return_value.text = "0" * 64 + " *ZyrosSetup-1.0.0.exe"
-    monkeypatch.setattr(updater.httpx.Client, "__enter__", lambda self: client)
+    factory = MagicMock()
+    factory.return_value.__enter__.return_value = client
+    monkeypatch.setattr(updater.httpx, "Client", factory)
     monkeypatch.setattr(updater.downloads, "_stream_to_part", lambda c, u, path, **kw: path.write_bytes(b"payload"))
     with pytest.raises(ValueError, match="SHA-256"):
         updater.download_update(info)
     assert not list((app / "data" / "updates").iterdir())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows update helper")
+@pytest.mark.parametrize("kind", ["zip", "exe"])
+@pytest.mark.parametrize("reported", ["2.0.0", "9.9.9"])
+def test_windows_helper_verifies_version_before_commit(app, tmp_path, monkeypatch, kind, reported):
+    updater.launch_update_installer(_package(tmp_path, kind), current_pid=2147483647)
+    call = subprocess.Popen.call_args
+    monkeypatch.setattr(subprocess, "Popen", _REAL_POPEN)
+    env = dict(call.kwargs["env"], TEST_PYTHON=sys.executable)
+    work = Path(env["ZYROS_UPDATE_WORK"])
+    # Exercise the real filesystem transaction in a temporary installation.
+    # Substitute the installer, probe executable and UI restart only.
+    script = updater._APPLY.replace(
+        "($exe, '--version')",
+        f"""($env:TEST_PYTHON, '-c "print(''Zyros {reported}'')"')""",
+    ).replace("[Diagnostics.Process]::Start($exe)", "Write-Output $env:ZYROS_UPDATE_RESULT")
+    start = script.index("$installer = ")
+    end = script.index("} else {", start)
+    script = script[:start] + """
+        [IO.Directory]::CreateDirectory([IO.Path]::Combine($live, 'lib'))
+        [IO.File]::WriteAllText([IO.Path]::Combine($live, 'lib', 'runtime.dll'), 'new dll')
+        [IO.File]::WriteAllText($exe, 'new app')
+    """ + script[end:]
+    result = subprocess.run(
+        [*call.args[0][:-1], script], cwd=app, env=env, capture_output=True,
+        timeout=50, creationflags=updater.NO_WINDOW,
+    )
+    assert result.returncode == 0, result.stderr
+    if reported == "2.0.0":
+        assert b"verified" in result.stdout
+        assert not work.exists(), (work / "error.txt").read_text()
+        expected = b"new"
+    else:
+        assert b"failed" in result.stdout
+        assert "Unexpected Zyros version" in (work / "error.txt").read_text()
+        expected = b"old"
+    assert (app / "Zyros.exe").read_bytes() == expected + b" app"
+    assert (app / "_internal/lib/runtime.dll").read_bytes() == expected + b" dll"
+    assert (app / "data/db").read_bytes() == b"user data"
+
+
+@pytest.mark.parametrize("result", ["verified", "failed"])
+def test_restart_reports_result_once_before_next_update_check(monkeypatch, result):
+    from zyros import app as application
+    from zyros.version import __version__
+
+    client = Mock(force_setup=False, _stopped=None)
+    monkeypatch.setattr(application.prefs, "load", lambda: {"setup_completed": True})
+    check = Mock(return_value={"available": False})
+    monkeypatch.setattr(updater, "check_for_update", check)
+    monkeypatch.setenv("ZYROS_UPDATE_RESULT", result)
+    application.Zyros._bg_setup_and_update(client)
+    client.ui.assert_called_once_with("update_result", {
+        "verified": result == "verified", "version": __version__,
+    })
+    check.assert_not_called()
+    application.Zyros._bg_setup_and_update(client)
+    check.assert_called_once_with()
+    client.ui.assert_called_once()

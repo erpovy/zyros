@@ -2168,6 +2168,16 @@ def test_speaking_orb_shapes_and_tool_mapping():
         assert target in hud_js
 
 
+def test_zonos_probe_without_optional_proxy_support(monkeypatch):
+    from zyros.voice import speech
+
+    def missing_proxy(*args, **kwargs):
+        raise ImportError("socksio")
+
+    monkeypatch.setattr(speech.httpx, "get", missing_proxy)
+    assert speech.zonos_server_alive() is False
+
+
 def test_piper_voice_download_and_portable_discovery(tmp_path, monkeypatch):
     from dataclasses import replace
     from pathlib import Path

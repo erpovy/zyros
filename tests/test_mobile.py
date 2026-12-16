@@ -3,6 +3,9 @@ import datetime as dt
 import hashlib
 import http.client
 import json
+import os
+import io
+from types import SimpleNamespace
 import ssl
 from urllib.parse import urlsplit
 
@@ -11,13 +14,59 @@ import pytest
 from zyros import mobile
 
 
+class MemoryTransport:
+    """Test-only HTTPS transport with real TLS records and no network sockets."""
+
+    def __init__(self, server, context):
+        self.server = server
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        self.client = context.wrap_bio(incoming, outgoing, server_hostname="127.0.0.1")
+        self.peer = server.context.wrap_bio(outgoing, incoming, server_side=True)
+        pending = [self.client, self.peer]
+        for _ in range(10):
+            for side in pending.copy():
+                try:
+                    side.do_handshake()
+                    pending.remove(side)
+                except ssl.SSLWantReadError:
+                    pass
+            if not pending:
+                break
+        assert not pending
+        assert hashlib.sha256(self.client.getpeercert(True)).digest().hex(":").upper() == server.fingerprint
+        self.request = io.BytesIO()
+
+    def sendall(self, data):
+        self.client.write(data)
+        remaining = len(data)
+        while remaining:
+            remaining -= self.request.write(self.peer.read(remaining))
+
+    def makefile(self, *args):
+        self.request.seek(0)
+        channel = SimpleNamespace(makefile=lambda *a: self.request, sendall=self.peer.write,
+                                  settimeout=lambda timeout: None)
+        self.server.finish_request(channel, ("127.0.0.1", 0))
+        result = io.BytesIO()
+        try:
+            while True:
+                result.write(self.client.read())
+        except ssl.SSLWantReadError:
+            result.seek(0)
+            return result
+
+    def close(self):
+        pass
+
+
 class Client:
     def __init__(self, desktop):
         url = urlsplit(desktop["url"])
         assert url.hostname == "127.0.0.1"
         self.authority = url.netloc
         self.origin = desktop["url"]
-        pem = ssl.get_server_certificate((url.hostname, url.port), timeout=3)
+        self.server = desktop.get("_test_server")
+        pem = self.server.test_pem if self.server else ssl.get_server_certificate((url.hostname, url.port), timeout=3)
         fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).digest().hex(":").upper()
         assert fingerprint == desktop["fingerprint"]
         self.context = ssl.create_default_context(cadata=pem)
@@ -25,6 +74,8 @@ class Client:
 
     def request(self, path="/api", data=None, **headers):
         conn = http.client.HTTPSConnection(self.authority, context=self.context, timeout=3)
+        if self.server:
+            conn.sock = MemoryTransport(self.server, self.context)
         try:
             if data is None:
                 conn.request("GET", path, headers=headers)
@@ -61,6 +112,16 @@ def app(tmp_path, monkeypatch):
 
     results = {}
     bridge = mobile.MobileBridge(tmp_path, submit, results.get)
+    # İsteğe bağlı izole test hattı. TLS, parmak izi, HTTP ve eşleştirme
+    # kontrolleri aynıdır. CI varsayılan olarak gerçek dinleyiciyi sınar.
+    if os.getenv("ZYROS_TEST_MEMORY_TLS") == "1":
+        original = ssl.SSLContext.load_cert_chain
+
+        def capture_cert(context, path, **kwargs):
+            original(context, path, **kwargs)
+            context.test_pem = path.read_text("ascii").split("-----END ENCRYPTED PRIVATE KEY-----")[-1].strip()
+
+        monkeypatch.setattr(ssl.SSLContext, "load_cert_chain", capture_cert)
     try:
         yield bridge, jobs, results
     finally:
@@ -71,6 +132,9 @@ def start(bridge):
     desktop = bridge.action("start", {"host": "127.0.0.1"})
     assert desktop["ok"] and desktop["active"]
     assert desktop["qr"].startswith("data:image/png;base64,")
+    if os.getenv("ZYROS_TEST_MEMORY_TLS") == "1":
+        desktop["_test_server"] = bridge._server
+        bridge._server.test_pem = bridge._server.context.test_pem
     return desktop, Client(desktop)
 
 
