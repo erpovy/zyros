@@ -81,6 +81,10 @@ from zyros import app, mobile, skills
 from zyros.config import settings
 from zyros.store import SkillStore
 import openpyxl, pypdf, imaplib
+import runpy
+for name in ("ekran_kayit_ocr", "tarayici_asistan", "akilli_yedek"):
+    module = runpy.run_path(str(skills.BUILTIN_SKILLS_DIR / name / "skill.py"))
+    assert callable(module["run"]), name
 z = app.Zyros(lambda *args: None, voice=False)
 try:
     pack = skills.SkillManager(settings.skills_dir, z.registry, z.confirm, builtin_root=skills.BUILTIN_SKILLS_DIR)
