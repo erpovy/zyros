@@ -15,7 +15,7 @@ READ_ACTIONS = {
     "skill_github_proje": {"status"},
     "skill_kod_incele": {"analyze", "explain"},
     "skill_tarayici_asistan": {"tabs", "research"},
-    "skill_akilli_yedek": {"preview", "list"},
+    "skill_akilli_yedek": {"preview", "list", "verify"},
     "skill_medya_donustur": set(),
     "skill_ag_tanilama": {"status", "quality"},
     "skill_akilli_ev": {"status"},

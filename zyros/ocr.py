@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,6 +37,7 @@ class OcrLine:
 
 
 _PS_OCR = r"""
+$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
@@ -90,13 +92,14 @@ $lines = @(foreach ($line in $res.Lines) {
 
 
 def _clean(text: str) -> str:
-    return " ".join(FILLER.sub(" ", text.casefold().replace("'", " ").replace('"', " ")).split())
+    normalized = text.casefold().replace("i\u0307", "i").replace("'", " ").replace('"', " ")
+    return " ".join(FILLER.sub(" ", normalized).replace("ı", "i").split())
 
 
 def _as_list(val: Any) -> list[Any]:
     if val is None:
         return []
-    return [val] if isinstance(val, dict) else list(val)
+    return [val] if isinstance(val, dict) else val if isinstance(val, list) else []
 
 
 def parse_ocr_payload(
@@ -106,7 +109,9 @@ def parse_ocr_payload(
 ) -> list[OcrLine]:
     """PowerShell OCR JSON çıktısını ekran koordinatlı OcrLine listesine dönüştürür."""
     try:
-        data = json.loads(raw_json)
+        data = json.loads(raw_json.lstrip("\ufeff"))
+        if not isinstance(data, dict):
+            return []
     except ValueError:
         return []
     ox, oy = origin
@@ -120,8 +125,11 @@ def parse_ocr_payload(
             if not isinstance(wd, dict):
                 continue
             wtext = str(wd.get("t") or "").strip()
-            x, y, w, h = int(wd.get("x", 0)), int(wd.get("y", 0)), int(wd.get("w", 0)), int(wd.get("h", 0))
-            if not wtext or w <= 0 or h <= 0:
+            try:
+                x, y, w, h = (int(wd[key]) for key in ("x", "y", "w", "h"))
+            except (KeyError, ValueError, TypeError, OverflowError):
+                continue
+            if not wtext or min(x, y) < 0 or w <= 0 or h <= 0:
                 continue
             l = ox + round(x * sx)
             t = oy + round(y * sy)
@@ -157,26 +165,42 @@ def recognize_image(
         work.thumbnail((MAX_OCR_DIM, MAX_OCR_DIM))
     else:
         work = image
-    ocr_w, ocr_h = work.size
-    scale = (sw / max(ocr_w, 1), sh / max(ocr_h, 1))
+    from PIL import ImageOps
+    deadline = time.monotonic() + timeout
     tmp_path = ""
     try:
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
             tmp_path = tf.name
-        work.save(tmp_path, format="PNG")
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_OCR],
-            env={**os.environ, "ZYROS_OCR_IMG": tmp_path},
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, creationflags=NO_WINDOW,
-        )
-        if proc.returncode != 0:
-            log.debug("OCR PowerShell hatası (%s): %s", proc.returncode, (proc.stderr or "")[:300])
-            return []
-        for line in reversed((proc.stdout or "").splitlines()):
-            s = line.strip()
-            if s.startswith("{"):
-                return parse_ocr_payload(s, origin=origin, scale=scale)
+        for attempt in range(2):
+            if attempt:
+                work = ImageOps.autocontrast(work.convert("L")).convert("RGB")
+                if max(work.size) <= MAX_OCR_DIM // 2:
+                    work = work.resize((work.width * 2, work.height * 2))
+            work.save(tmp_path, format="PNG")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_OCR],
+                env={**os.environ, "ZYROS_OCR_IMG": tmp_path},
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=remaining, creationflags=NO_WINDOW,
+            )
+            if proc.returncode != 0:
+                log.debug("OCR PowerShell hatası (%s): %s", proc.returncode, (proc.stderr or "")[:300])
+                continue
+            for line in reversed((proc.stdout or "").splitlines()):
+                raw = line.strip().lstrip("\ufeff")
+                if not raw.startswith("{"):
+                    continue
+                if "no_language" in raw and '"error"' in raw:
+                    log.warning("Windows OCR dili bulunamadı.")
+                    return []
+                lines = parse_ocr_payload(raw, origin, (sw / work.width, sh / work.height))
+                if lines:
+                    return lines
+                break
+        log.debug("OCR iki denemede okunabilir metin döndürmedi.")
         return []
     except Exception:  # noqa: BLE001
         log.debug("OCR çalıştırılamadı", exc_info=True)
@@ -196,6 +220,7 @@ def find_text(lines: list[OcrLine], target: str) -> tuple[str, tuple[int, int, i
         return None
     best: tuple[str, tuple[int, int, int, int]] | None = None
     best_score = (0, -10**9, -10**9)
+    best_boxes = set()
     for line in lines:
         candidates: list[tuple[str, tuple[int, int, int, int]]] = []
         if line.words:
@@ -225,16 +250,23 @@ def find_text(lines: list[OcrLine], target: str) -> tuple[str, tuple[int, int, i
                 continue
             if clean == goal:
                 tier = 3
-            elif re.search(rf"\b{re.escape(goal)}\b", clean) or clean.startswith(goal):
+            elif re.search(rf"\b{re.escape(goal)}\b", clean):
                 tier = 2
-            elif goal in clean or clean in goal:
-                tier = 1
             else:
                 continue
             score = (tier, -abs(len(clean) - len(goal)), -area)
+            if score[:2] > best_score[:2]:
+                best_boxes.clear()
+            if score[:2] >= best_score[:2]:
+                best_boxes.add(rect)
             if score > best_score:
                 best = (txt, rect)
                 best_score = score
+    if best is None:
+        return None
+    left, top, right, bottom = best[1]
+    if any(r <= left or l >= right or b <= top or t >= bottom for l, t, r, b in best_boxes):
+        return None
     return best
 
 
