@@ -1690,6 +1690,10 @@
 
   for (const b of document.querySelectorAll(".macro")) {
     b.onclick = () => {
+      if (b.dataset.macro && pendingAttachments.length) {
+        toast(document.documentElement.lang === "en" ? "Send or remove attachments first." : "Önce ekleri gönder veya kaldır.");
+        return;
+      }
       if (b.dataset.macro) submitCommand(b.dataset.macro);
       else if (b.dataset.prefill) {
         $("text").value = b.dataset.prefill;
