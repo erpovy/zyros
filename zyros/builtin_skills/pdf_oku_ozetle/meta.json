@@ -9,8 +9,8 @@
       },
       "action": {
         "type": "string",
-        "enum": ["read", "info", "search"],
-        "description": "read: metin çıkar, info: meta/istatistik, search: içinde ara"
+        "enum": ["read", "info", "search", "pages"],
+        "description": "read metin çıkarır, info belge bilgisini verir, search arar, pages ise query ile eşleşen PDF sayfalarını ve metin kesitlerini listeler."
       },
       "query": {
         "type": "string",
@@ -37,5 +37,5 @@
   },
   "risks": [],
   "mutating": false,
-  "version": 3
+  "version": 4
 }

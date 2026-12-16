@@ -288,6 +288,27 @@ def run(
 
     act = (action or "read").strip().lower()
     limit = max(1000, min(int(max_chars or 8000), 25000))
+    if act == "pages":
+        import pypdf
+        needle = " ".join(query.split())
+        if p.suffix.lower() != ".pdf" or not needle:
+            return "HATA: PDF dosyası ve arama metni gerekli."
+        try:
+            reader = pypdf.PdfReader(str(p))
+            start = max(1, int(page_start or 1))
+            end = min(len(reader.pages), int(page_end or len(reader.pages)))
+            if end < start or end - start >= 500:
+                return "HATA: En fazla 500 sayfalık geçerli bir aralık seçin."
+            pattern = re.compile(re.escape(needle), re.IGNORECASE)
+            hits = []
+            for number in range(start, end + 1):
+                line = " ".join((reader.pages[number - 1].extract_text() or "").split())
+                match = pattern.search(line)
+                if match:
+                    hits.append(f"Sayfa {number} · " + line[max(0, match.start()-55):match.start()+125])
+            return (f"{len(hits)} sayfada eşleşme bulundu.\n" + "\n".join(hits))[:limit]
+        except (OSError, ValueError, pypdf.errors.PyPdfError) as exc:
+            return f"HATA: PDF okunamadı ({exc})."
     try:
         text, meta = _extract_document(p, page_start, page_end, sheet)
     except ValueError as exc:
