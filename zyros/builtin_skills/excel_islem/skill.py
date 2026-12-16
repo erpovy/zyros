@@ -39,6 +39,33 @@ def _summary(ws):
     return "\n".join(lines) + "\nİlk 40 sütun incelendi. Formüller hesaba katılmadı."
 
 
+def _audit(book):
+    if sum(ws.max_row * ws.max_column for ws in book.worksheets) > 1_000_000:
+        return "HATA: Denetim sınırı bir milyon hücre."
+    issues = []
+    count = 0
+    for ws in book.worksheets:
+        headers = set()
+        for row in ws.iter_rows():
+            for cell in row:
+                value = str(cell.value or "").strip().casefold()
+                reason = ""
+                if cell.data_type == "e":
+                    reason = "Excel hatası " + value.upper()
+                elif cell.data_type == "f" and "#ref!" in value:
+                    reason = "Olası bozuk başvuru"
+                elif cell.row == 1 and value:
+                    if value in headers:
+                        reason = "Yinelenen başlık"
+                    headers.add(value)
+                if reason:
+                    count += 1
+                    if count <= 50:
+                        issues.append(f"{ws.title}!{cell.coordinate} · {reason}")
+    return "\n".join([f"{len(book.worksheets)} sayfa · {count} bulgu (en fazla 50 gösterilir).",
+                      "İlk satır başlık kabul edildi. Formüller hesaplanmadı.", *issues])
+
+
 def _chart(ws, cells, kind):
     left, first, right, last = range_boundaries(cells)
     if not all((left, first, right, last)) or not (left < right <= ws.max_column and first < last <= ws.max_row):
@@ -54,10 +81,10 @@ def _chart(ws, cells, kind):
 
 def run(action: str = "", path: str = "", destination: str = "", sheet: str = "",
         rows: list | None = None, cells: dict | None = None, area: str = "", chart: str = "bar") -> str:
-    if action not in ("analyze", "create", "edit", "formula", "chart"):
+    if action not in ("analyze", "audit", "create", "edit", "formula", "chart"):
         return "HATA: Geçersiz işlem."
     src, out = Path(path).expanduser(), Path(destination).expanduser()
-    if action != "analyze" and (out.suffix.lower() != ".xlsx" or out.exists()):
+    if action not in ("analyze", "audit") and (out.suffix.lower() != ".xlsx" or out.exists()):
         return "HATA: destination için yeni bir .xlsx yolu verin."
     try:
         if action == "create":
@@ -84,6 +111,8 @@ def run(action: str = "", path: str = "", destination: str = "", sheet: str = ""
                 if sum(f.file_size for f in zf.infolist()) > 96 * 1024**2:
                     return "HATA: Çalışma kitabı çok büyük."
             wb = load_workbook(src)
+            if action == "audit":
+                return _audit(wb)
             ws = wb[sheet] if sheet else wb.active
             if action == "analyze":
                 return _summary(ws)

@@ -3,7 +3,7 @@
   "parameters": {
     "type": "object",
     "properties": {
-      "action": {"type":"string","enum":["analyze","create","edit","formula","chart"]},
+      "action": {"type":"string","enum":["analyze","audit","create","edit","formula","chart"],"description":"audit tüm sayfalarda hata hücrelerini, bozuk başvuruları ve yinelenen başlıkları arar."},
       "path": {"type":"string"},
       "destination": {"type":"string","description":"Yeni .xlsx"},
       "sheet": {"type":"string"},
@@ -16,5 +16,5 @@
   },
   "risks": [],
   "mutating": true,
-  "version": 1
+  "version": 2
 }
