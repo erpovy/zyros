@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html as html_lib
 import os
+import posixpath
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
@@ -22,20 +23,33 @@ def _read_docx(path: Path) -> str:
         ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
         blocks: list[str] = []
         root = ET.fromstring(zf.read("word/document.xml"))
-        body = root.find("w:body", ns) or root
+        def paragraph_text(element):
+            parts = []
+            for node in element.iter():
+                if node.tag == "{" + ns["w"] + "}t":
+                    parts.append(node.text or "")
+                elif node.tag == "{" + ns["w"] + "}tab":
+                    parts.append("\t")
+                elif node.tag in ("{" + ns["w"] + "}br", "{" + ns["w"] + "}cr"):
+                    parts.append("\n")
+            return "".join(parts).strip()
+
+        body = root.find("w:body", ns)
+        if body is None:
+            raise ValueError("DOCX gövdesi bulunamadı.")
         for child in body:
             tag = child.tag.rsplit("}", 1)[-1]
             if tag == "p":
-                line = "".join(t.text for t in child.findall(".//w:t", ns) if t.text).strip()
+                line = paragraph_text(child)
                 if line:
                     blocks.append(line)
             elif tag == "tbl":
                 for tr in child.findall(".//w:tr", ns):
                     cells = [
-                        "".join(t.text for t in tc.findall(".//w:t", ns) if t.text).strip()
+                        paragraph_text(tc)
                         for tc in tr.findall("./w:tc", ns)
                     ]
-                    row_txt = " | ".join(c for c in cells if c)
+                    row_txt = " | ".join(cells)
                     if row_txt:
                         blocks.append(row_txt)
         for extra in sorted(n for n in names if re.match(r"^word/(header|footer)\d*\.xml$", n)):
@@ -49,16 +63,26 @@ def _read_docx(path: Path) -> str:
 def _read_xlsx(path: Path, sheet_filter: str = "") -> str:
     with zipfile.ZipFile(path) as zf:
         names = set(zf.namelist())
-        sheets = sorted(n for n in names if re.match(r"^xl/worksheets/sheet\d+\.xml$", n))
-        if not sheets:
-            return "HATA: Geçerli XLSX çalışma kitabı değil."
-        sheet_names: list[str] = []
+        sheets = sorted((n for n in names if re.fullmatch(r"xl/worksheets/sheet[0-9]+[.]xml", n)),
+                        key=lambda name: int(Path(name).stem[5:]))
+        sheet_names = []
         if "xl/workbook.xml" in names:
-            try:
-                wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
-                sheet_names = [el.attrib.get("name", "") for el in wb_root.iter() if el.tag.endswith("}sheet")]
-            except Exception:
-                sheet_names = []
+            book = ET.fromstring(zf.read("xl/workbook.xml"))
+            entries = [el for el in book.iter() if el.tag.endswith("}sheet")]
+            sheet_names = [el.get("name", "") for el in entries]
+            if "xl/_rels/workbook.xml.rels" in names:
+                rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+                targets = {rel.get("Id"): posixpath.normpath(posixpath.join("xl", rel.get("Target", ""))).lstrip("/")
+                           for rel in rels if rel.get("Type", "").endswith("/worksheet")}
+                pairs = []
+                for entry in entries:
+                    key = next((v for k, v in entry.attrib.items() if k.endswith("}id")), None)
+                    if key in targets:
+                        pairs.append((entry.get("name", ""), targets[key]))
+                sheet_names = [name for name, _ in pairs]
+                sheets = [target for _, target in pairs]
+        if not sheets:
+            raise ValueError("Geçerli XLSX çalışma sayfası bulunamadı.")
         shared: list[str] = []
         if "xl/sharedStrings.xml" in names:
             sroot = ET.fromstring(zf.read("xl/sharedStrings.xml"))
@@ -67,10 +91,12 @@ def _read_xlsx(path: Path, sheet_filter: str = "") -> str:
 
         sf = (sheet_filter or "").strip().lower()
         out: list[str] = []
+        matched = False
         for idx, sname in enumerate(sheets, 1):
             label = sheet_names[idx - 1] if idx - 1 < len(sheet_names) and sheet_names[idx - 1] else f"Sayfa {idx}"
-            if sf and sf not in label.lower() and sf != str(idx):
+            if sf and sf != label.lower() and sf != str(idx):
                 continue
+            matched = True
             root = ET.fromstring(zf.read(sname))
             rows_txt: list[str] = []
             for row in root.iter():
@@ -90,12 +116,21 @@ def _read_xlsx(path: Path, sheet_filter: str = "") -> str:
                             val = shared[int(raw_v)]
                         else:
                             val = raw_v
-                    if val:
-                        vals.append(val)
-                if vals:
+                    address = re.fullmatch(r"([A-Z]{1,3})[0-9]+", cell.get("r", ""))
+                    if address:
+                        column = 0
+                        for letter in address[1]:
+                            column = column * 26 + ord(letter) - 64
+                        if column > 16384:
+                            raise ValueError("Geçersiz Excel sütunu.")
+                        vals.extend([""] * (column - 1 - len(vals)))
+                    vals.append(val)
+                if any(vals):
                     rows_txt.append(" | ".join(vals))
             if rows_txt:
                 out.append(f"[{label}]\n" + "\n".join(rows_txt))
+        if sf and not matched:
+            raise ValueError("Excel sayfası bulunamadı.")
         return "\n\n".join(out) if out else "XLSX dosyası boş."
 
 
@@ -213,7 +248,10 @@ def _read_pdf_fallback(path: Path) -> str:
         decoded = None
         for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
             try:
-                decoded = zlib.decompress(stream_data, wbits)
+                decoder = zlib.decompressobj(wbits)
+                decoded = decoder.decompress(stream_data, 16 * 1024**2)
+                if decoder.unconsumed_tail:
+                    raise ValueError("PDF kurtarma sınırı aşıldı.")
                 break
             except zlib.error:
                 continue
@@ -224,29 +262,44 @@ def _read_pdf_fallback(path: Path) -> str:
     return "\n".join(c for c in chunks if c)
 
 
+def _page_range(total, start, end):
+    start, end = start or 1, end or total
+    if not 1 <= start <= end <= total:
+        raise ValueError(f"Geçersiz sayfa aralığı. PDF toplam {total} sayfa.")
+    return range(start, end + 1)
+
+
 def _read_pdf(path: Path, page_start: int = 0, page_end: int = 0) -> tuple[str, dict[str, str]]:
-    meta: dict[str, str] = {}
+    import pypdf
     try:
-        import pypdf  # type: ignore
         reader = pypdf.PdfReader(str(path))
-        total = len(reader.pages)
-        meta["pages"] = str(total)
-        if reader.metadata:
-            if reader.metadata.title:
-                meta["title"] = str(reader.metadata.title)
-            if reader.metadata.author:
-                meta["author"] = str(reader.metadata.author)
-        start = max(1, int(page_start or 0)) - 1 if page_start and page_start > 0 else 0
-        end = min(total, int(page_end or 0)) if page_end and page_end > 0 else total
-        pages = [(reader.pages[i].extract_text() or "").strip() for i in range(start, max(start, end))]
-        text = "\n\n".join(p for p in pages if p)
+    except pypdf.errors.PdfReadError as exc:
+        # Raw streams have no dependable page boundaries.
+        if page_start or page_end or path.stat().st_size > 16 * 1024**2:
+            raise ValueError("PDF sayfaları okunamadı.") from exc
+        raw = _read_pdf_fallback(path)
+        if not raw:
+            raise ValueError("PDF okunamadı.") from exc
+        return "[Kısmi metin kurtarma, sayfa sırası doğrulanamadı]\n" + raw, {}
+    if reader.is_encrypted and not reader.decrypt(""):
+        raise ValueError("Parola korumalı PDF açılamadı.")
+    total = len(reader.pages)
+    numbers = _page_range(total, page_start, page_end)
+    meta = {"pages": str(total)}
+    if reader.metadata:
+        for key in ("title", "author"):
+            value = getattr(reader.metadata, key, None)
+            if value:
+                meta[key] = str(value)
+    pages = []
+    for number in numbers:
+        try:
+            text = (reader.pages[number - 1].extract_text() or "").strip()
+        except Exception as exc:
+            raise ValueError(f"PDF sayfa {number} okunamadı.") from exc
         if text:
-            return text, meta
-    except ImportError:
-        pass
-    except Exception:
-        pass
-    return _read_pdf_fallback(path), meta
+            pages.append(text)
+    return "\n\n".join(pages), meta
 
 
 def _extract_document(p: Path, page_start: int, page_end: int, sheet: str) -> tuple[str, dict[str, str]]:
@@ -287,7 +340,13 @@ def run(
         return f"HATA: Dosya bulunamadı: {p}"
 
     act = (action or "read").strip().lower()
-    limit = max(1000, min(int(max_chars or 8000), 25000))
+    try:
+        limit = max(1000, min(int(max_chars or 8000), 25000))
+        page_start, page_end = int(page_start or 0), int(page_end or 0)
+    except (ValueError, TypeError):
+        return "HATA: Sayfa ve karakter sınırları tam sayı olmalı."
+    if min(page_start, page_end) < 0:
+        return "HATA: Sayfa numarası negatif olamaz."
     if act == "pages":
         import pypdf
         needle = " ".join(query.split())
@@ -295,26 +354,27 @@ def run(
             return "HATA: PDF dosyası ve arama metni gerekli."
         try:
             reader = pypdf.PdfReader(str(p))
-            start = max(1, int(page_start or 1))
-            end = min(len(reader.pages), int(page_end or len(reader.pages)))
-            if end < start or end - start >= 500:
+            if reader.is_encrypted and not reader.decrypt(""):
+                return "HATA: Parola korumalı PDF açılamadı."
+            numbers = _page_range(len(reader.pages), page_start, page_end)
+            if len(numbers) > 500:
                 return "HATA: En fazla 500 sayfalık geçerli bir aralık seçin."
             pattern = re.compile(re.escape(needle), re.IGNORECASE)
             hits = []
-            for number in range(start, end + 1):
+            for number in numbers:
                 line = " ".join((reader.pages[number - 1].extract_text() or "").split())
                 match = pattern.search(line)
                 if match:
                     hits.append(f"Sayfa {number} · " + line[max(0, match.start()-55):match.start()+125])
             return (f"{len(hits)} sayfada eşleşme bulundu.\n" + "\n".join(hits))[:limit]
-        except (OSError, ValueError, pypdf.errors.PyPdfError) as exc:
+        except Exception as exc:
             return f"HATA: PDF okunamadı ({exc})."
     try:
         text, meta = _extract_document(p, page_start, page_end, sheet)
-    except ValueError as exc:
-        return f"HATA: {exc} PDF, DOCX, XLSX, PPTX, EPUB, ODT, RTF veya metin dosyası verin."
+    except Exception as exc:
+        return f"HATA: Belge okunamadı ({exc})."
 
-    if p.suffix.lower() == ".pdf" and not text.strip():
+    if p.suffix.lower() == ".pdf" and not text.strip() and act != "info":
         return (f"PDF dosyasından metin çıkarılamadı ({p.name}). "
                 "Belge taranmış görüntü (OCR gerektiren) veya özel sıkıştırmalı olabilir.")
 
