@@ -1,7 +1,10 @@
 """Pillow tabanlı görsel dönüştürme, boyutlandırma, hedef KB sıkıştırma, kırpma, filtre, filigran, renk paleti ve PDF."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from functools import wraps
 import io
+import math
 import os
 from pathlib import Path
 
@@ -22,19 +25,43 @@ def _default_dest(src: Path, suffix: str = "", ext: str = "") -> Path:
     return src.with_name(f"{src.stem}_islenmis{out_ext}")
 
 
-def _save_image(im: Image.Image, dest: Path, quality: int = 85) -> None:
+@contextmanager
+def _new_file(dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
+    stream = dest.open("xb")
+    try:
+        with stream:
+            yield stream
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+
+
+def _image_errors(fn):
+    @wraps(fn)
+    def checked(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except FileExistsError as exc:
+            return f"HATA: Dosya zaten var, üzerine yazılmadı: {exc.filename}"
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            return f"HATA: Görsel işlenemedi: {exc}"
+    return checked
+
+
+def _save_image(im: Image.Image, dest: Path, quality: int = 85) -> None:
     ext = dest.suffix.lower()
-    if ext in (".jpg", ".jpeg"):
-        if im.mode in ("RGBA", "LA", "P"):
-            im = im.convert("RGB")
-        im.save(dest, format="JPEG", quality=quality, optimize=True)
-    elif ext == ".webp":
-        im.save(dest, format="WEBP", quality=quality)
-    elif ext == ".ico":
-        im.save(dest, format="ICO", sizes=[(256, 256), (128, 128), (64, 64), (32, 32), (16, 16)])
-    else:
-        im.save(dest, optimize=True)
+    if ext not in IMG_EXTS:
+        raise ValueError(f"Desteklenmeyen uzantı: {ext}")
+    with _new_file(dest) as stream:
+        if ext in (".jpg", ".jpeg"):
+            im.convert("RGB").save(stream, format="JPEG", quality=quality, optimize=True)
+        elif ext == ".webp":
+            im.save(stream, format="WEBP", quality=quality)
+        elif ext == ".ico":
+            im.save(stream, format="ICO", sizes=[(n, n) for n in (256, 128, 64, 32, 16)])
+        else:
+            im.save(stream, format=Image.registered_extensions()[ext], optimize=True)
 
 
 def _compress_to_kb(im: Image.Image, dest: Path, max_kb: int) -> tuple[int, int]:
@@ -52,12 +79,10 @@ def _compress_to_kb(im: Image.Image, dest: Path, max_kb: int) -> tuple[int, int]
         else:
             hi = mid - 1
     if not best_bytes:
-        buf = io.BytesIO()
-        work.save(buf, format=fmt, quality=15, optimize=True)
-        best_bytes, best_q = buf.getvalue(), 15
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(best_bytes)
-    return max(1, len(best_bytes) // 1024), best_q
+        raise ValueError(f"{max_kb} KB sınırına ulaşılamadı. Boyutları küçültün veya sınırı artırın.")
+    with _new_file(dest) as stream:
+        stream.write(best_bytes)
+    return (len(best_bytes) + 1023) // 1024, best_q
 
 
 def _color_palette(im: Image.Image, n: int) -> str:
@@ -89,6 +114,7 @@ def _apply_watermark(im: Image.Image, text: str) -> Image.Image:
     return Image.alpha_composite(base, overlay)
 
 
+@_image_errors
 def run(
     action: str,
     source: str,
@@ -106,6 +132,8 @@ def run(
     colors: int = 5,
 ) -> str:
     act = (action or "").strip().lower()
+    if not source.strip():
+        return "HATA: Kaynak yolu boş olamaz."
     src = _resolve(source)
     if not src.exists():
         return f"HATA: Kaynak bulunamadı: {src}"
@@ -117,7 +145,9 @@ def run(
             files = sorted(p for p in src.iterdir() if p.is_file() and p.suffix.lower() in IMG_EXTS)
             if not files:
                 return f"HATA: {src} içinde görsel bulunamadı."
-            for p in files[:100]:
+            if len(files) > 100:
+                return "HATA: PDF için en fazla 100 görsel seçin. Dosya oluşturulmadı."
+            for p in files:
                 with Image.open(p) as im:
                     imgs.append(ImageOps.exif_transpose(im).convert("RGB"))
             dest = _resolve(destination) if destination.strip() else src / f"{src.name}.pdf"
@@ -125,8 +155,10 @@ def run(
             with Image.open(src) as im:
                 imgs.append(ImageOps.exif_transpose(im).convert("RGB"))
             dest = _resolve(destination) if destination.strip() else src.with_suffix(".pdf")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        imgs[0].save(dest, format="PDF", save_all=True, append_images=imgs[1:])
+        if dest.suffix.lower() != ".pdf":
+            return "HATA: PDF çıktısı için .pdf uzantısı gerekli."
+        with _new_file(dest) as stream:
+            imgs[0].save(stream, format="PDF", save_all=True, append_images=imgs[1:])
         return f"PDF oluşturuldu ({len(imgs)} sayfa): {dest}"
 
     if act == "batch":
@@ -134,19 +166,34 @@ def run(
             return "HATA: batch için source bir klasör olmalıdır."
         target_fmt = (format or "webp").strip().lower().lstrip(".")
         out_dir = _resolve(destination) if destination.strip() else (src / "cikti")
+        if "." + target_fmt not in IMG_EXTS:
+            return "HATA: Geçersiz çıktı biçimi."
         out_dir.mkdir(parents=True, exist_ok=True)
+        failures = []
         cnt = 0
         for p in sorted(src.iterdir()):
             if not p.is_file() or p.suffix.lower() not in IMG_EXTS:
                 continue
-            with Image.open(p) as im:
-                work = ImageOps.exif_transpose(im)
-                if width or height:
-                    w = width or int(work.width * (height / work.height))
-                    h = height or int(work.height * (width / work.width))
-                    work = work.resize((max(1, w), max(1, h)), Image.Resampling.LANCZOS)
-                _save_image(work, out_dir / f"{p.stem}.{target_fmt}", quality=qual)
-                cnt += 1
+            try:
+                with Image.open(p) as im:
+                    work = ImageOps.exif_transpose(im)
+                    if width or height:
+                        w = width or int(work.width * (height / work.height))
+                        h = height or int(work.height * (width / work.width))
+                        work = work.resize((max(1, w), max(1, h)), Image.Resampling.LANCZOS)
+                    dest = out_dir / f"{p.stem}.{target_fmt}"
+                    number = 1
+                    while os.path.lexists(dest):
+                        dest = out_dir / f"{p.stem}_{number}.{target_fmt}"
+                        number += 1
+                    _save_image(work, dest, quality=qual)
+                    cnt += 1
+            except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                failures.append(f"{p.name}: {exc}")
+        if failures:
+            return f"HATA: {cnt} görsel kaydedildi, {len(failures)} başarısız. {out_dir} — " + " | ".join(failures[:5])
+        if not cnt:
+            return "HATA: İşlenecek görsel bulunamadı."
         return f"Toplu işleme tamamlandı ({cnt} görsel): {out_dir}"
 
     if not src.is_file():
@@ -192,6 +239,8 @@ def run(
                 ext = "." + ext
             dest = _resolve(destination) if destination.strip() else _default_dest(src, "_sikistirilmis", ext)
             if max_kb and max_kb > 0:
+                if dest.suffix.lower() not in (".jpg", ".jpeg", ".webp"):
+                    return "HATA: KB hedefi için JPEG veya WebP seçin."
                 out_kb, used_q = _compress_to_kb(im, dest, int(max_kb))
                 return f"Sıkıştırıldı ({out_kb} KB, kalite {used_q}): {dest}"
             _save_image(im, dest, quality=qual)
@@ -203,7 +252,11 @@ def run(
                 return "HATA: Geçerli ratio belirtin (ör. '1:1', '16:9', '9:16')."
             rw_s, _, rh_s = ratio.partition(":")
             rw, rh = float(rw_s), float(rh_s)
+            if not (rw > 0 and rh > 0 and math.isfinite(rw) and math.isfinite(rh)):
+                return "HATA: Kırpma oranı pozitif ve sonlu olmalıdır."
             target_r = rw / rh
+            if not 1 / im.height <= target_r <= im.width:
+                return "HATA: Kırpma oranı bir pikselden küçük sonuç verir."
             cur_r = im.width / im.height
             if cur_r > target_r:
                 nw = int(im.height * target_r)
