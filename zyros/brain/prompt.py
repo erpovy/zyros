@@ -42,7 +42,9 @@ KULLANICI HAKKINDA BİLDİKLERİN
 
 
 def system_prompt(facts: str) -> str:
-    return PERSONA.format(name=settings.name, user=getpass.getuser(),
+    from zyros.language import ENGLISH
+    persona = PERSONA.replace("akıcı Türkçe konuş", "akıcı İngilizce konuş. Always answer in English unless explicitly asked otherwise") if ENGLISH else PERSONA
+    return persona.format(name=settings.name, user=getpass.getuser(),
                           os=f"{platform.system()} {platform.release()}", facts=facts)
 
 
