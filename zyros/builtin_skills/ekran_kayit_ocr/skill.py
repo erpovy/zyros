@@ -4,19 +4,22 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import datetime as dt
+from functools import wraps
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
-from PIL import Image, ImageDraw, ImageFont, ImageGrab
+from PIL import Image, ImageDraw, ImageFont, ImageGrab, ImageOps
 import pygetwindow
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_OCR_DIM = 2400
 
 _PS_OCR = r"""
+$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
@@ -84,21 +87,41 @@ def _run_ocr_on_image(im: Image.Image) -> str:
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
         tmp_path = Path(tf.name)
     try:
-        im.save(tmp_path, format="PNG")
-        env = {**os.environ, "ZYROS_OCR_IMG": str(tmp_path)}
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_OCR],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=25, creationflags=NO_WINDOW, env=env,
-        )
-        raw = (proc.stdout or "").strip()
-        if not raw:
-            return f"HATA: OCR çıktısı alınamadı: {(proc.stderr or '')[:200]}"
-        data = json.loads(raw)
-        if data.get("error"):
-            return f"HATA: Windows OCR dili bulunamadı ({data['error']})."
-        lines = [str(ln).strip() for ln in (data.get("lines") or []) if str(ln).strip()]
-        return "\n".join(lines) if lines else "Görselde okunabilir metin bulunamadı."
+        deadline = time.monotonic() + 25
+        for attempt in range(2):
+            if attempt:
+                im = ImageOps.autocontrast(im.convert("L")).convert("RGB")
+                if max(im.size) <= MAX_OCR_DIM // 2:
+                    im = im.resize((im.width * 2, im.height * 2))
+            im.save(tmp_path, format="PNG")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "HATA: OCR zaman aşımına uğradı."
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_OCR],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=remaining, creationflags=NO_WINDOW,
+                env={**os.environ, "ZYROS_OCR_IMG": str(tmp_path)},
+            )
+            try:
+                data = json.loads((proc.stdout or "").strip().lstrip("\ufeff"))
+            except ValueError:
+                data = None
+            if proc.returncode or not isinstance(data, dict):
+                if attempt:
+                    return "HATA: Windows OCR yanıtı alınamadı."
+                continue
+            if data.get("error"):
+                return "HATA: Windows OCR dili bulunamadı."
+            lines = data.get("lines")
+            if isinstance(lines, str):
+                lines = [lines]
+            if not isinstance(lines, list):
+                return "HATA: Geçersiz OCR sonucu."
+            result = "\n".join(line.strip() for line in lines if isinstance(line, str) and line.strip())
+            if result:
+                return result
+        return "Görselde okunabilir metin bulunamadı."
     finally:
         tmp_path.unlink(missing_ok=True)
 
@@ -120,9 +143,38 @@ def _monitors() -> list[tuple[int, int, int, int]]:
         user32.EnumDisplayMonitors(0, 0, cb, 0)
     except Exception:
         pass
-    return rects or [(0, 0, 1920, 1080)]
+    return rects
 
 
+def _save(image, out):
+    fmt = Image.registered_extensions().get(out.suffix.lower())
+    if fmt not in {"PNG", "JPEG", "WEBP", "BMP", "TIFF"}:
+        raise ValueError("Geçerli bir görsel uzantısı gerekli.")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    stream = out.open("xb")
+    try:
+        with stream:
+            image.save(stream, format=fmt)
+    except BaseException:
+        out.unlink(missing_ok=True)
+        raise
+
+
+def _screen_errors(fn):
+    @wraps(fn)
+    def checked(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except FileExistsError:
+            return "HATA: Hedef dosya zaten var. Yeni bir ad seçin."
+        except subprocess.TimeoutExpired:
+            return "HATA: OCR zaman aşımına uğradı."
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            return f"HATA: Ekran işlemi tamamlanamadı ({exc})."
+    return checked
+
+
+@_screen_errors
 def run(
     action: str,
     title: str = "",
@@ -159,14 +211,18 @@ def run(
         q = (title or "").strip().lower()
         win = None
         if q:
-            for w in pygetwindow.getAllWindows():
-                if w.title and q in w.title.lower() and "zyros" not in w.title.lower():
-                    win = w
-                    break
+            matches = [w for w in pygetwindow.getAllWindows()
+                       if w.title and q in w.title.lower() and "zyros" not in w.title.lower()]
+            matches = [w for w in matches if w.title.lower() == q] or matches
+            if len(matches) > 1:
+                return "HATA: Birden çok pencere eşleşti. Tam başlığı belirtin."
+            win = matches[0] if matches else None
         else:
             win = pygetwindow.getActiveWindow()
         if not win:
             return f"HATA: '{title}' içeren pencere bulunamadı."
+        if win.isMinimized or win.width <= 0 or win.height <= 0:
+            return "HATA: Pencere görünür değil."
         bbox = (
             int(win.left),
             int(win.top),
@@ -174,27 +230,26 @@ def run(
             int(win.top + max(1, win.height)),
         )
         shot = ImageGrab.grab(bbox=bbox, all_screens=True)
-        out = _resolve(destination) if destination.strip() else (_screens_dir() / f"pencere-{dt.datetime.now():%Y%m%d-%H%M%S}.png")
-        out.parent.mkdir(parents=True, exist_ok=True)
-        shot.save(out)
+        out = _resolve(destination) if destination.strip() else (_screens_dir() / f"pencere-{dt.datetime.now():%Y%m%d-%H%M%S-%f}.png")
+        _save(shot, out)
         return f"Pencere yakalandı ('{win.title}'): {out}"
 
     if act == "capture_region":
         if x is None or y is None or width <= 0 or height <= 0:
             return "HATA: capture_region için x, y, width ve height verilmelidir."
         shot = ImageGrab.grab(bbox=(int(x), int(y), int(x) + int(width), int(y) + int(height)), all_screens=True)
-        out = _resolve(destination) if destination.strip() else (_screens_dir() / f"bolge-{dt.datetime.now():%Y%m%d-%H%M%S}.png")
-        out.parent.mkdir(parents=True, exist_ok=True)
-        shot.save(out)
+        out = _resolve(destination) if destination.strip() else (_screens_dir() / f"bolge-{dt.datetime.now():%Y%m%d-%H%M%S-%f}.png")
+        _save(shot, out)
         return f"Bölge yakalandı ({width}x{height}): {out}"
 
     if act == "capture_monitor":
         mons = _monitors()
-        idx = max(0, min(int(monitor or 1) - 1, len(mons) - 1))
+        idx = int(monitor) - 1
+        if not 0 <= idx < len(mons):
+            return f"HATA: Geçersiz monitör. Algılanan ekran sayısı: {len(mons)}"
         shot = ImageGrab.grab(bbox=mons[idx], all_screens=True)
-        out = _resolve(destination) if destination.strip() else (_screens_dir() / f"ekran{idx + 1}-{dt.datetime.now():%Y%m%d-%H%M%S}.png")
-        out.parent.mkdir(parents=True, exist_ok=True)
-        shot.save(out)
+        out = _resolve(destination) if destination.strip() else (_screens_dir() / f"ekran{idx + 1}-{dt.datetime.now():%Y%m%d-%H%M%S-%f}.png")
+        _save(shot, out)
         return f"Monitör {idx + 1} yakalandı: {out}"
 
     if act == "annotate":
@@ -208,7 +263,9 @@ def run(
         with Image.open(p) as opened:
             im = opened.convert("RGB")
             draw = ImageDraw.Draw(im)
-            box = [int(x), int(y), int(x) + int(width), int(y) + int(height)]
+            if x < 0 or y < 0 or x + width > im.width or y + height > im.height:
+                return "HATA: İşaretleme alanı görsel sınırlarını aşıyor."
+            box = [x, y, x + width - 1, y + height - 1]
             draw.rectangle(box, outline=(255, 59, 48), width=3)
             if label and label.strip():
                 font = ImageFont.load_default()
@@ -216,12 +273,13 @@ def run(
                 draw.rectangle([int(x), ty, int(x) + len(label) * 7 + 8, ty + 14], fill=(255, 59, 48))
                 draw.text((int(x) + 4, ty + 2), label.strip(), fill=(255, 255, 255), font=font)
             out = _resolve(destination) if destination.strip() else p.with_name(f"{p.stem}_isaretli.png")
-            out.parent.mkdir(parents=True, exist_ok=True)
-            im.save(out)
+            _save(im, out)
         return f"Görsel işaretlendi: {out}"
 
     if act == "pixel_color":
-        if x is None or y is None:
+        if (x is None) != (y is None):
+            return "HATA: x ve y birlikte belirtilmeli."
+        if x is None:
             pt = wintypes.POINT()
             ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
             px, py = int(pt.x), int(pt.y)
