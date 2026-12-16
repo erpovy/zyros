@@ -121,7 +121,8 @@
       if (job.result) log.append(elem("div", job.result, "task-result"));
       for (const event of job.events) {
         const line = elem("div", "", "lab-row task-event");
-        const title = event.tool + " · " + secs(event.elapsed) + (event.detail ? " · " + event.detail : "");
+        const prefix = event.step_no ? event.step_no + ". adım · " : "";
+        const title = prefix + event.tool + " · " + secs(event.elapsed) + (event.detail ? " · " + event.detail : "");
         line.append(elem("span", title, event.ok ? "lab-muted" : "error"));
         if (event.undone) line.append(elem("span", "Geri alındı", "success"));
         else if (event.reversible && !active(job)) line.append(button("Geri al", () => act(job, "undo", event)));
@@ -130,6 +131,8 @@
       card.append(log);
     }
     const actions = elem("div", "", "lab-row");
+    if (job.steps.length && retry(job) && !job.retryable)
+      card.append(elem("div", "Tekrarı önlemek için devam kapalı. Son işlemi kontrol edin.", "lab-muted"));
     if (active(job) && !job.pause && (job.steps.length || (job.status === "queued" && job.retryable)))
       actions.append(button("Duraklat", () => act(job, "pause")));
     if (retry(job) && job.retryable)
