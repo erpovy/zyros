@@ -13,6 +13,14 @@ log = logging.getLogger(__name__)
 MAX_RESULT_CHARS = 12000
 
 
+class TransientFailure(str):
+    """Yalnızca açıkça izin verilen okuma araçlarının geçici istisnaları."""
+
+
+class ReadResult(str):
+    """Dosya veya sayfa metni, hata mesajıyla başlayabilir."""
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
@@ -30,6 +38,7 @@ class Tool:
     # True ise sistem, dosya, ayar veya uygulama durumunu değiştirir ("Önce Planla" modunda onay bekler).
     mutating: bool = False
     permission_key: str = ""
+    read_errors: tuple[type[Exception], ...] = ()
 
 
 def schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -55,6 +64,7 @@ class Registry:
         self.policy_check: Callable[[Tool, dict[str, Any]], str | None] | None = None
         self.before_tool: Callable | None = None
         self.after_tool: Callable | None = None
+        self.cancelled: Callable[[], bool] | None = None
 
     def add(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
@@ -104,22 +114,29 @@ class Registry:
             question = _confirmation_question(tool, args, risks)
             if not confirm(question):
                 return f"Kullanıcı {safety.describe(risks)} işlemini ONAYLAMADI. İşlem yapılmadı."
+        if self.cancelled and self.cancelled():
+            return "HATA: Görev durduruldu."
         if tool.uses_input and self.on_input:
             self.on_input()
         token = self.before_tool(name, args) if self.before_tool else None
         try:
             result = tool.func(**args)
             text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
+            if tool.read_errors:
+                text = ReadResult(text)
         except Exception as exc:  # araç hatası modele geri bildirilir, döngü durmaz
             log.exception("Araç hatası: %s", name)
             text = f"HATA ({type(exc).__name__}): {exc}"
+            if isinstance(exc, tool.read_errors) and not (tool.mutating or tool.uses_input or risks):
+                text = TransientFailure(text)
         if self.after_tool:
             try:
                 self.after_tool(name, args, text, token)
             except Exception:
                 log.exception("Araç sonucu kaydedilemedi: %s", name)
         if len(text) > MAX_RESULT_CHARS:
-            text = text[:MAX_RESULT_CHARS] + f"\n...[{len(text) - MAX_RESULT_CHARS} karakter kesildi]"
+            clipped = text[:MAX_RESULT_CHARS] + f"\n...[{len(text) - MAX_RESULT_CHARS} karakter kesildi]"
+            text = type(text)(clipped) if isinstance(text, (ReadResult, TransientFailure)) else clipped
         return text
 
 

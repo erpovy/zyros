@@ -284,6 +284,9 @@ def read_file(path: str) -> str:
 
 
 def write_file(path: str, content: str, append: bool = False) -> str:
+    if not isinstance(content, str) or not isinstance(append, bool):
+        raise ValueError("Metin ve geçerli bir ekleme seçeneği gerekli.")
+    content.encode("utf-8")  # Kodlama hatasında mevcut dosyayı kesme.
     p = Path(os.path.expandvars(os.path.expanduser(path)))
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("a" if append else "w", encoding="utf-8") as f:
@@ -460,6 +463,7 @@ def _active_window_risk(_args: dict[str, Any]) -> set[str]:
 
 
 def register(reg: Registry) -> None:
+    local_errors = (TimeoutError, BlockingIOError, ConnectionError)
     s, str_, int_ = schema, {"type": "string"}, {"type": "integer"}
     tools = [
         Tool("run_powershell", "Windows PowerShell komutu çalıştırır ve çıktısını döndürür. Sistem ayarları, süreçler, ağ, kurulum gibi her iş için kullan.",
@@ -472,9 +476,10 @@ def register(reg: Registry) -> None:
              s({"url": str_}), open_url, scan_args=True, uses_input=True, mutating=True),
         Tool("web_search", "İnternette arama yapar; başlık, adres ve özet döndürür.",
              s({"query": str_, "max_results": int_}, ["query"]), web_search),
-        Tool("fetch_page", "Bir web sayfasının düz metnini getirir.", s({"url": str_}), fetch_page),
-        Tool("list_dir", "Klasör içeriğini listeler.", s({"path": str_}), list_dir),
-        Tool("read_file", "Metin dosyası okur.", s({"path": str_}), read_file),
+        Tool("fetch_page", "Bir web sayfasının düz metnini getirir.", s({"url": str_}), fetch_page,
+             read_errors=(httpx.TimeoutException, httpx.NetworkError)),
+        Tool("list_dir", "Klasör içeriğini listeler.", s({"path": str_}), list_dir, read_errors=local_errors),
+        Tool("read_file", "Metin dosyası okur.", s({"path": str_}), read_file, read_errors=local_errors),
         Tool("write_file", "Metin dosyası yazar veya sonuna ekler.",
              s({"path": str_, "content": str_, "append": {"type": "boolean"}}, ["path", "content"]), write_file,
              dynamic_risks=_overwrite_risk, mutating=True),
