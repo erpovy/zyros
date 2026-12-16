@@ -21,12 +21,15 @@ RELS = """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/r
 def _new(title, text):
     document = xml.Element(W + "document", nsmap={"w": NS})
     body = xml.SubElement(document, W + "body")
-    for line in ([title] if title else []) + text.splitlines():
+    for line in ([title] if title else []) + text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         p = xml.SubElement(body, W + "p")
         r = xml.SubElement(p, W + "r")
-        node = xml.SubElement(r, W + "t")
-        node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-        node.text = line
+        for index, part in enumerate(line.split("\t")):
+            if index:
+                xml.SubElement(r, W + "tab")
+            node = xml.SubElement(r, W + "t")
+            node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+            node.text = part
     return document
 
 
@@ -68,7 +71,7 @@ def run(action: str = "", destination: str = "", path: str = "", text: str = "",
                 size = size or 11
                 new.writestr("[Content_Types].xml", CONTENT_TYPES)
                 new.writestr("_rels/.rels", RELS)
-            elif action == "format" and (size or color or bold is not None):
+            elif (action == "format" and (size or color or bold is not None)) or (action == "append" and text.strip()):
                 source = Path(path).expanduser()
                 if source.suffix.lower() != ".docx" or not source.is_file():
                     return "HATA: Kaynak .docx bulunamadı."
@@ -77,15 +80,36 @@ def run(action: str = "", destination: str = "", path: str = "", text: str = "",
                         return "HATA: Belge çok büyük."
                     parser = xml.XMLParser(resolve_entities=False, no_network=True)
                     doc = xml.fromstring(old.read("word/document.xml"), parser)
+                    body = doc.find(W + "body")
+                    if doc.tag != W + "document" or body is None or doc.getroottree().docinfo.doctype:
+                        return "HATA: Geçersiz DOCX gövdesi."
+                    if len(set(old.namelist())) != len(old.namelist()):
+                        return "HATA: DOCX paketinde yinelenen dosyalar var."
+                    if action == "append":
+                        extra = _new(title, text)
+                        _style(extra, bool(title), size, color, bold)
+                        section = body.find(W + "sectPr")
+                        index = body.index(section) if section is not None else len(body)
+                        body[index:index] = list(extra.find(W + "body"))
                     for f in old.infolist():
                         if f.filename != "word/document.xml":
                             new.writestr(f.filename, old.read(f))
             else:
-                return "HATA: create için metin, format için boyut, renk veya kalınlık gerekli."
-            _style(doc, action == "create" and bool(title), size, color, bold)
+                return "HATA: create/append için metin, format için boyut, renk veya kalınlık gerekli."
+            if action != "append":
+                _style(doc, action == "create" and bool(title), size, color, bold)
             new.writestr("word/document.xml", xml.tostring(doc, encoding="UTF-8", xml_declaration=True))
-        with out.open("xb") as stream:
-            stream.write(buf.getbuffer())
+        with ZipFile(buf) as package:
+            if package.testzip() is not None:
+                raise ValueError("Çıktı paketi doğrulanamadı.")
+        stream = out.open("xb")
+        try:
+            with stream:
+                if stream.write(buf.getbuffer()) != buf.getbuffer().nbytes:
+                    raise OSError("Eksik yazma")
+        except BaseException:
+            out.unlink(missing_ok=True)
+            raise
         return f"Word belgesi kaydedildi • {out}"
     except Exception as exc:
         return f"HATA: Belge kaydedilemedi ({exc})."

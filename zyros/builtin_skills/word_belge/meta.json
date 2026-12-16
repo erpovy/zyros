@@ -1,9 +1,9 @@
 {
-  "description": "Başlıklı Word belgesi oluşturur veya DOCX gövdesini yeni kopyada biçimlendirir.",
+  "description": "Başlıklı Word belgesi oluşturur, append ile sona metin ekler veya DOCX gövdesini yeni kopyada biçimlendirir.",
   "parameters": {
     "type": "object",
     "properties": {
-      "action": {"type":"string","enum":["create","format"]},
+      "action": {"type":"string","enum":["create","append","format"]},
       "destination": {"type":"string","description":"Yeni .docx"},
       "path": {"type":"string"},
       "text": {"type":"string"},
@@ -16,5 +16,5 @@
   },
   "risks": [],
   "mutating": true,
-  "version": 1
+  "version": 2
 }
