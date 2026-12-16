@@ -342,3 +342,150 @@ def test_small_local_catalog_can_retrieve_any_schema_and_still_checks_permission
     brain._call = call
     assert brain.respond("deneme", lambda *args: None) == "Tamam"
     assert len(stages) == 2 and not ran
+
+
+def test_linked_file_steps_and_reverse_undo(desktop, tmp_path):
+    z = desktop._zyros
+    src, dst = tmp_path / "ürün.txt", tmp_path / "son.txt"
+    job = z.dispatch("Dosya", [
+        {"tool": "write_file", "args": {"path": str(src), "content": "HATA: örnek\nsatır"}},
+        {"tool": "move_path", "from_step": 1, "args": {"destination": str(dst)}},
+        {"tool": "read_file", "from_step": 2},
+    ])
+    row = finished(desktop, job)
+    assert row["status"] == "done" and row["cursor"] == 3
+    assert [event["step_no"] for event in row["events"]] == [1, 2, 3]
+    assert dst.read_text(encoding="utf-8") == "HATA: örnek\nsatır"
+    move, write = row["events"][1], row["events"][0]
+    desktop.task_action("undo", job, move["id"])
+    desktop.task_action("undo", job, write["id"])
+    assert not src.exists() and not dst.exists()
+    assert next(tmp_path.glob(".zyros-undo-*")).read_text(encoding="utf-8").startswith("HATA:")
+
+
+@pytest.mark.parametrize("ref", [True, 0, -1, 2, 3, "1", None, 1.5])
+def test_invalid_dependency_rejected_before_any_work(desktop, tmp_path, ref):
+    path = tmp_path / "never.txt"
+    with pytest.raises(ValueError):
+        desktop._zyros.dispatch("Plan", [
+            {"tool": "write_file", "args": {"path": str(path), "content": "x"}},
+            {"tool": "read_file", "from_step": ref}])
+    assert not path.exists() and not desktop.task_action("list")
+
+
+def test_restart_checks_output_and_scopes_status(desktop, tmp_path):
+    z = desktop._zyros
+    sid = z.memory.current_session_id
+    target = tmp_path / "önce.txt"
+    desktop.permission_set("read_file", "deny")
+    job = z.dispatch("Devam", [
+        {"tool": "write_file", "args": {"path": str(target), "content": "gizli", "append": True}},
+        {"tool": "read_file", "from_step": 1}])
+    assert finished(desktop, job)["cursor"] == 1
+    z.center = TaskCenter(tmp_path)
+    register_workflow(z.registry, z.dispatch, lambda job_id="": z.center.workflow_status(sid, job_id))
+    summary = json.loads(z.registry.execute("workflow_status", {}, z.confirm))
+    assert summary["id"] == job and summary["next_tool"] == "read_file" and summary["resumable"]
+    assert "gizli" not in str(summary) and failure(z.center.workflow_status(sid + 1, job))
+    desktop.permission_set("read_file", "allow")
+    target.write_bytes(b"changed")
+    desktop.task_action("resume", job)
+    row = finished(desktop, job)
+    assert row["status"] == "failed" and "değişmiş" in row["result"]
+    target.write_bytes(b"gizli")
+    desktop.task_action("resume", job)
+    assert finished(desktop, job)["status"] == "done"
+    assert target.read_bytes() == b"gizli"
+
+
+@pytest.mark.parametrize("errors,expected", [(1, "done"), (2, "done"), (3, "failed")])
+def test_bounded_read_retry_and_log(desktop, errors, expected):
+    z = desktop._zyros
+    calls = []
+    def read(path):
+        calls.append(path)
+        if len(calls) <= errors:
+            raise TimeoutError("geçici")
+        return "HATA: " + "a" * 13000
+    z.registry.add(replace(z.registry.get("read_file"), func=read))
+    job = z.dispatch("Oku", [{"tool": "read_file", "args": {"path": "a"}}])
+    row = finished(desktop, job)
+    assert row["status"] == expected and len(calls) == min(3, errors + 1)
+    assert [e["step_no"] for e in row["events"]] == [1] * len(calls)
+    assert row["cursor"] == int(expected == "done")
+
+
+def test_permanent_error_has_no_automatic_retry(desktop, tmp_path):
+    job = desktop._zyros.dispatch("Oku", [{"tool": "read_file", "args": {"path": str(tmp_path / "missing")}}])
+    row = finished(desktop, job)
+    assert len(row["events"]) == 1 and row["status"] == "failed" and row["retryable"]
+
+
+@pytest.mark.parametrize("raise_error", [True, False])
+def test_wrong_or_uncertain_write_stops_plan(desktop, tmp_path, raise_error):
+    z = desktop._zyros
+    def broken(path, content):
+        Path(path).write_bytes(b"partial")
+        if raise_error:
+            raise TimeoutError()
+        return "Başarılı"
+    z.registry.add(replace(z.registry.get("write_file"), func=broken))
+    job = z.dispatch("Yaz", [
+        {"tool": "write_file", "args": {"path": str(tmp_path / "a"), "content": "ok"}},
+        {"tool": "read_file", "from_step": 1}])
+    row = finished(desktop, job)
+    assert row["status"] == "failed" and row["cursor"] == 0 and not row["retryable"]
+    assert len(row["events"]) == 1 and not row["events"][0]["ok"]
+    with pytest.raises(ValueError):
+        desktop.task_action("resume", job)
+
+
+def test_cancel_while_confirming_does_not_write(desktop, tmp_path):
+    z = desktop._zyros
+    target = tmp_path / "a"
+    target.write_bytes(b"original")
+    z.confirm = lambda q: z._task_cancel.set() or True
+    job = z.dispatch("Yaz", [{"tool": "write_file", "args": {"path": str(target), "content": "new"}}])
+    assert finished(desktop, job)["status"] == "cancelled"
+    assert target.read_bytes() == b"original"
+
+
+def test_invalid_write_preserves_existing_content(desktop, tmp_path):
+    target = tmp_path / "a"
+    target.write_bytes(b"ok")
+    args = {"path": str(target), "content": None}
+    with pytest.raises(ValueError):
+        desktop._zyros.dispatch("Yaz", [{"tool": "write_file", "args": args}])
+    with pytest.raises(ValueError):
+        system.write_file(**args)
+    assert target.read_bytes() == b"ok"
+
+
+def test_pause_between_web_attempts(desktop):
+    import httpx
+    z = desktop._zyros
+    calls = []
+    def fetch(url):
+        calls.append(url)
+        if len(calls) == 1:
+            assert z.center.pause(z.center.current)
+            raise httpx.ReadTimeout("geçici")
+        return "Tamam"
+    z.registry.add(replace(z.registry.get("fetch_page"), func=fetch))
+    job = z.dispatch("Sayfa", [{"tool": "fetch_page", "args": {"url": "https://example.org"}}])
+    assert finished(desktop, job)["status"] == "paused" and len(calls) == 1
+    desktop.task_action("resume", job)
+    assert finished(desktop, job)["status"] == "done" and len(calls) == 2
+
+
+def test_journal_failure_blocks_next_step(desktop, monkeypatch, tmp_path):
+    z = desktop._zyros
+    def broken(*args):
+        raise OSError("disk")
+    monkeypatch.setattr(z.center, "after_tool", broken)
+    job = z.dispatch("Kayıt", [
+        {"tool": "write_file", "args": {"path": str(tmp_path / name), "content": "x"}}
+        for name in ("a", "b")])
+    row = finished(desktop, job)
+    assert row["status"] == "failed" and not row["retryable"] and row["cursor"] == 0
+    assert (tmp_path / "a").exists() and not (tmp_path / "b").exists()
