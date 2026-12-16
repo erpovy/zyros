@@ -1,9 +1,9 @@
 {
-  "description": "XLSX oluşturur, hücre/formül düzenler, grafik ekler veya sütunları analiz eder. Yeni kopya yazar.",
+  "description": "XLSX oluşturur, append ile seçili sayfanın sonuna rows satırlarını ekler, hücre/formül düzenler, grafik ekler veya sütunları analiz eder. Yeni kopya yazar.",
   "parameters": {
     "type": "object",
     "properties": {
-      "action": {"type":"string","enum":["analyze","audit","create","edit","formula","chart"],"description":"audit tüm sayfalarda hata hücrelerini, bozuk başvuruları ve yinelenen başlıkları arar."},
+      "action": {"type":"string","enum":["analyze","audit","create","append","edit","formula","chart"],"description":"audit tüm sayfalarda hata hücrelerini, bozuk başvuruları ve yinelenen başlıkları arar."},
       "path": {"type":"string"},
       "destination": {"type":"string","description":"Yeni .xlsx"},
       "sheet": {"type":"string"},
@@ -16,5 +16,5 @@
   },
   "risks": [],
   "mutating": true,
-  "version": 2
+  "version": 3
 }

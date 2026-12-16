@@ -1,6 +1,7 @@
 """XLSX üzerinde güvenli metin, sınırlı formül, grafik ve sayısal özet."""
 from io import BytesIO
 from pathlib import Path
+import math
 import re
 from zipfile import ZipFile
 
@@ -14,6 +15,18 @@ FUNCTIONS = {"SUM", "AVERAGE", "MIN", "MAX", "IF", "COUNT", "COUNTA", "ROUND", "
 CELL = r"\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6}"
 
 
+def _literal(cell, value):
+    if isinstance(value, str) and len(value) > 32767:
+        raise ValueError(f"{cell.coordinate}: metin 32767 karakteri aşıyor.")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{cell.coordinate}: geçersiz sayı.")
+    if isinstance(value, int) and abs(value) >= 10**15:
+        raise ValueError(f"{cell.coordinate}: 15 basamaktan uzun tam sayıyı metin olarak girin.")
+    cell.value = value
+    if isinstance(value, str):
+        cell.data_type = "s"
+
+
 def _formula(value):
     if not isinstance(value, str) or not value.startswith("=") or not 1 < len(value) <= 1024:
         raise ValueError("Formül = ile başlamalı.")
@@ -22,6 +35,10 @@ def _formula(value):
             raise ValueError("Desteklenmeyen işlev. " + ", ".join(sorted(FUNCTIONS)))
         if token.subtype == "RANGE" and not re.fullmatch(f"{CELL}(:{CELL})?", token.value.upper()):
             raise ValueError("Yalnızca aynı sayfadaki hücreler ve aralıklar kullanılabilir.")
+        if token.subtype == "RANGE":
+            left, first, right, last = range_boundaries(token.value.upper())
+            if max(left, right) > 16384 or max(first, last) > 1048576:
+                raise ValueError("Formül Excel sınırları dışında hücre içeriyor.")
     return value
 
 
@@ -81,28 +98,18 @@ def _chart(ws, cells, kind):
 
 def run(action: str = "", path: str = "", destination: str = "", sheet: str = "",
         rows: list | None = None, cells: dict | None = None, area: str = "", chart: str = "bar") -> str:
-    if action not in ("analyze", "audit", "create", "edit", "formula", "chart"):
+    if action not in ("analyze", "audit", "create", "append", "edit", "formula", "chart"):
         return "HATA: Geçersiz işlem."
     src, out = Path(path).expanduser(), Path(destination).expanduser()
     if action not in ("analyze", "audit") and (out.suffix.lower() != ".xlsx" or out.exists()):
         return "HATA: destination için yeni bir .xlsx yolu verin."
     try:
         if action == "create":
-            if not isinstance(rows, list) or not rows or not all(isinstance(row, list) for row in rows):
-                return "HATA: rows bir satır listesi olmalı."
-            if len(rows) > 1048576 or any(len(row) > 16384 for row in rows):
-                return "HATA: Excel satır veya sütun sınırı aşıldı."
+            if len(sheet) > 31:
+                return "HATA: Sayfa adı en fazla 31 karakter olabilir."
             wb = Workbook()
             ws = wb.active
             ws.title = sheet or "Veriler"
-            for i, row in enumerate(rows, 1):
-                for j, value in enumerate(row, 1):
-                    dest = ws.cell(i, j, value)
-                    if isinstance(value, str):
-                        dest.data_type = "s"
-                    if i == 1:
-                        dest.font = Font(bold=True, color="FFFFFF")
-                        dest.fill = PatternFill("solid", fgColor="155E75")
             ws.freeze_panes = "A2"
         else:
             if src.suffix.lower() != ".xlsx" or not src.is_file():
@@ -110,12 +117,30 @@ def run(action: str = "", path: str = "", destination: str = "", sheet: str = ""
             with ZipFile(src) as zf:
                 if sum(f.file_size for f in zf.infolist()) > 96 * 1024**2:
                     return "HATA: Çalışma kitabı çok büyük."
-            wb = load_workbook(src)
+            wb = load_workbook(src, rich_text=True)
             if action == "audit":
                 return _audit(wb)
+            if sheet and sheet not in wb.sheetnames:
+                return "HATA: Sayfa bulunamadı. Mevcut sayfalar: " + ", ".join(wb.sheetnames[:20])
             ws = wb[sheet] if sheet else wb.active
             if action == "analyze":
                 return _summary(ws)
+        if action in ("create", "append"):
+            if not isinstance(rows, list) or not rows or not all(isinstance(row, list) and row for row in rows):
+                return "HATA: rows boş olmayan satırlardan oluşmalı."
+            offset = 0 if action == "create" else ws.max_row
+            if offset == 1 and ws.max_column == 1 and ws["A1"].value is None:
+                offset = 0
+            if offset + len(rows) > 1048576 or any(len(row) > 16384 for row in rows):
+                return "HATA: Excel satır veya sütun sınırı aşıldı."
+            for i, row in enumerate(rows, offset + 1):
+                for j, value in enumerate(row, 1):
+                    dest = ws.cell(i, j)
+                    _literal(dest, value)
+                    if i == 1 and action == "create":
+                        dest.font = Font(bold=True, color="FFFFFF")
+                        dest.fill = PatternFill("solid", fgColor="155E75")
+        else:
             if action == "chart":
                 _chart(ws, area or ws.dimensions, chart)
             else:
@@ -127,13 +152,23 @@ def run(action: str = "", path: str = "", destination: str = "", sheet: str = ""
                     target = ws[address]
                     if target.column > 16384:
                         return "HATA: Excel sütun sınırı aşıldı."
-                    target.value = _formula(value) if action == "formula" else value
-                    if action == "edit" and isinstance(value, str):
-                        target.data_type = "s"
+                    if action == "formula":
+                        target.value = _formula(value)
+                    else:
+                        _literal(target, value)
         buf = BytesIO()
         wb.save(buf)
-        with out.open("xb") as stream:
-            stream.write(buf.getbuffer())
+        with ZipFile(buf) as package:
+            if package.testzip() is not None:
+                raise ValueError("Çıktı paketi doğrulanamadı.")
+        stream = out.open("xb")
+        try:
+            with stream:
+                if stream.write(buf.getbuffer()) != buf.getbuffer().nbytes:
+                    raise OSError("Eksik yazma")
+        except BaseException:
+            out.unlink(missing_ok=True)
+            raise
         return f"Excel dosyası kaydedildi • {out}" + (" • Formül Excel'de hesaplanır." if action == "formula" else "")
     except Exception as exc:
         return f"HATA: Excel işlemi başarısız ({exc})."
