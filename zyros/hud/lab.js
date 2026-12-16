@@ -4,6 +4,7 @@
   const modal = $("lab");
   const pages = Object.create(null);
   const links = [
+    ["studio", "Çalışma alanı", "sparkle"],
     ["tasks", "Görevler", "pending"], ["automation", "İş akışları", "terminal"],
     ["knowledge", "Bilgi tabanı", "file"], ["awareness", "Ekran ve ses", "eye"],
     ["routing", "Model seçimi", "brain"], ["store", "Yetenek mağazası", "sparkle"],
@@ -40,7 +41,7 @@
     };
     return el;
   }
-  async function open(id = "tasks") {
+  async function open(id = "studio") {
     if (!pages[id] || !$("approval").hidden || !$("setup-modal").hidden || !$("settings").hidden) return;
     clearTimeout(timer);
     note("");

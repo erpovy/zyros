@@ -227,6 +227,8 @@
           <div class="row">
             <span id="latency-badge" class="mono-sm muted" hidden></span>
             <span id="hotkey-text" class="mono-sm muted"></span>
+            <button type="button" class="text-btn compact-only" id="mini-clock" title="25 dakika odaklan · tekrar basarak durdur">25:00</button>
+            <button type="button" class="text-btn compact-only" id="mini-jobs">Görevler</button>
             <button id="expand-toggle" type="button" class="text-btn compact-only" title="Tam Kokpit Görünümüne Dön">Kokpiti Aç ↗</button>
           </div>
         </div>
@@ -656,7 +658,7 @@
         </label>
         <button type="button" id="create-shortcut" class="btn-secondary"><span class="label-lg">Masaüstüne Zyros kısayolu oluştur</span></button>
         <div class="row sys-actions">
-          <span id="app-version" class="mono-sm muted">Zyros v2.1.0</span>
+          <span id="app-version" class="mono-sm muted">Zyros v3.0.0</span>
           <div class="row">
             <button type="button" id="open-setup-btn" class="btn-secondary"><span class="label-lg">Bağımlılık Kurulum Ekranı</span></button>
             <button type="button" id="check-update-btn" class="btn-secondary"><span class="label-lg">Güncellemeleri Denetle</span></button>
@@ -717,6 +719,7 @@
   </header>
   <nav aria-label="Görev merkezi bölümleri"></nav>
   <div class="lab-content">
+    <section id="lab-studio" class="lab-page" hidden></section>
     <section id="lab-tasks" class="lab-page" hidden>
       <div class="lab-row">
         <h3>Bu sohbetteki görevler</h3>
@@ -765,6 +768,7 @@
 <script src="flux-loader.js"></script>
 <script src="hud.js"></script>
 <script src="lab.js"></script>
+<script src="studio.js"></script>
 <script src="knowledge.js"></script>
 <script src="mobile.js"></script>
 <script src="automation.js"></script>

@@ -49,6 +49,11 @@
           <label>Yanıt profili<select name="profile"></select></label>
         </div>
         <p data-mode class="lab-muted"></p>
+        <div class="rt-grid">
+          <label>Aylık bulut token sınırı<input name="monthly_tokens" type="number" min="0" max="10000000000" required></label>
+          <label>Aylık USD sınırı<input name="monthly_usd" type="number" min="0" max="1000000" step="any" required></label>
+        </div>
+        <p class="lab-muted">0 sınırı kapatır. Sınır sonraki çağrıyı durdurur. Son istek limiti aşabilir. USD hesabı yalnızca tarifesi girilmiş çağrıları kapsar.</p>
         <label>Otomatik seçimde bulut için en az kelime
           <input type="number" name="cloud_min_words" min="0" max="500" step="1" required>
         </label>

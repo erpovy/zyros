@@ -103,6 +103,7 @@
     replace_selection: "Seçili metni değiştir",
   };
   const SLASH_COMMANDS = [
+    { cmd: "/merkez", desc: "Çalışma alanını aç", action: () => window.ZyrosLab.open("studio") },
     { cmd: "/görevler", desc: "Görev merkezini aç", action: () => window.ZyrosLab.open("tasks") },
     { cmd: "/belgeler", desc: "Bilgi tabanında ara", action: () => window.ZyrosLab.open("knowledge") },
     { cmd: "/mağaza", desc: "Yetenek mağazasını aç", action: () => window.ZyrosLab.open("store") },
@@ -1376,6 +1377,10 @@
       if (near) scrollToBottom(true);
       $("subline").textContent = d.text;
       if (!d.streamed) orb?.sayText(d.text, { who: "ai" });
+    },
+    open_page: async (d) => {
+      if (document.body.dataset.compact === "1") await api("set_compact_mode", false);
+      window.ZyrosLab.open(d.page);
     },
     log: (d) => addSys(d.text),
     tool: (d) => {
