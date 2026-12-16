@@ -228,6 +228,7 @@ class Zyros:
         self.mobile = MobileBridge(settings.data_dir, self.submit, self.center.status)
         self.registry.before_tool = self._before_tool
         self.registry.after_tool = self._record_tool
+        self.registry.cancelled = lambda: bool(self.center.current and self._task_cancel.is_set())
 
     # --- başlatma --------------------------------------------------------
 
@@ -249,7 +250,8 @@ class Zyros:
         self.knowledge.register(self.registry)
         self.awareness.register(self.registry)
         self.automation.register(self.registry)
-        register_workflow(self.registry, self.dispatch)
+        register_workflow(self.registry, self.dispatch,
+                          lambda job_id="": self.center.workflow_status(self.memory.current_session_id, job_id))
         skills = SkillManager(settings.skills_dir, self.registry, self.confirm, builtin_root=BUILTIN_SKILLS_DIR)
         self.skills = skills
         from zyros.store import SkillStore

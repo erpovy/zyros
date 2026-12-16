@@ -15,7 +15,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from zyros.tools.registry import Registry, Tool, schema
+from zyros.tools.registry import ReadResult, Registry, Tool, TransientFailure, schema
+
+FILE_OUTPUTS = {"write_file", "move_path", "skill_word_belge", "skill_excel_islem", "skill_eposta_asistan"}
+FILE_INPUTS = {"read_file": "path", "move_path": "source"}
 
 
 @dataclass
@@ -26,6 +29,8 @@ class Job:
 
 
 def failure(result: str) -> bool:
+    if isinstance(result, ReadResult):
+        return False
     text = result.lstrip().casefold().replace("i\u0307", "i")
     return (text.startswith(("hata:", "hata (", "error:", "plan_modu_engeli", "yetenek hata", "başarısız",
                              "silinemedi:", "bulunamadı:", "test başarısız"))
@@ -34,7 +39,7 @@ def failure(result: str) -> bool:
 
 
 def _path(value: str) -> Path:
-    return Path(os.path.expandvars(value)).expanduser().absolute()
+    return Path(os.path.expandvars(os.path.expanduser(value))).absolute()
 
 
 def _hash(path: Path) -> str:
@@ -56,6 +61,8 @@ def _snapshot(name: str, args: dict) -> tuple[Path, Path | None, bytes | None] |
             return dest, original, None
     if name == "write_file":
         dest = _path(args["path"])
+        if not os.path.lexists(dest):
+            return dest, None, None
         if dest.is_file() and not dest.is_symlink() and dest.stat().st_size <= 2_000_000:
             return dest, None, dest.read_bytes()
     if name in ("skill_word_belge", "skill_excel_islem", "skill_eposta_asistan") and args.get("destination"):
@@ -84,6 +91,8 @@ class TaskCenter:
                     original TEXT, digest TEXT, backup BLOB, undone INTEGER DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS events_job ON events(job);
             """)
+            if "step_no" not in {row["name"] for row in db.execute("PRAGMA table_info(events)")}:
+                db.execute("ALTER TABLE events ADD COLUMN step_no INTEGER")
             db.execute("""UPDATE jobs SET status = 'interrupted',
                 result = CASE WHEN retryable=0 AND steps!='[]' THEN
                     'Son işlemin sonucu belirsiz. Tekrarı önlemek için devam kapatıldı. İşlem sonucunu kontrol edin.'
@@ -172,6 +181,21 @@ class TaskCenter:
             row = db.execute("SELECT status,result FROM jobs WHERE id=?", (job_id,)).fetchone()
             return dict(row) if row else None
 
+    def workflow_status(self, session, job_id=""):
+        """Sohbet bağlamına yalnızca plan özeti girer, dosya içerikleri girmez."""
+        with self.db() as db:
+            row = db.execute("""SELECT id,title,status,cursor,steps,retryable FROM jobs
+                WHERE session=? AND steps!='[]' AND (?='' OR id=?) ORDER BY created DESC LIMIT 1""",
+                (session, job_id, job_id)).fetchone()
+        if not row:
+            return "HATA: Bu sohbette eşleşen iş akışı yok."
+        tools = [step["tool"] for step in json.loads(row["steps"])]
+        pos = row["cursor"]
+        return dict(id=row["id"], title=row["title"], status=row["status"], completed=pos,
+                    total=len(tools), next_tool=tools[pos] if pos < len(tools) else None,
+                    resumable=bool(row["retryable"] and row["status"] in
+                                   ("paused", "interrupted", "failed", "cancelled")))
+
     def history(self, session):
         with self.db() as db:
             rows = db.execute("""SELECT * FROM jobs WHERE session=?
@@ -186,34 +210,69 @@ class TaskCenter:
                 job["usage"] = json.loads(job["usage"])
                 job["steps"] = [s["tool"] for s in json.loads(job["steps"])]
                 job["events"] = [dict(event) for event in db.execute("""
-                    SELECT id,tool,ok,elapsed,detail,undone,digest IS NOT NULL AS reversible
+                    SELECT id,tool,step_no,ok,elapsed,detail,undone,digest IS NOT NULL AS reversible
                     FROM events WHERE job=? ORDER BY id""", (row["id"],))]
                 jobs.append(job)
         return jobs
 
+    def _step_args(self, step):
+        if "from_step" not in step:
+            return step["args"]
+        with self.db() as db:
+            row = db.execute("""SELECT dest,digest FROM events WHERE job=? AND step_no=?
+                AND ok=1 AND undone=0 AND digest IS NOT NULL ORDER BY id DESC LIMIT 1""",
+                (self.current, step["from_step"])).fetchone()
+        if not row:
+            raise ValueError("Önceki adımın doğrulanmış dosya çıktısı yok.")
+        path = Path(row["dest"])
+        if path.is_symlink() or not path.is_file() or _hash(path) != row["digest"]:
+            raise ValueError("Önceki adımın dosyası değişmiş veya taşınmış.")
+        return {**step["args"], FILE_INPUTS[step["tool"]]: str(path)}
+
     def run_steps(self, steps, cursor, registry, confirm, cancel, progress):
-        for i in range(cursor, len(steps)):
+        i, attempt = cursor, 0
+        while i < len(steps):
             if cancel.is_set():
                 return "cancelled", "Görev durduruldu."
             with self.db() as db:
                 if db.execute("SELECT pause FROM jobs WHERE id=?", (self.current,)).fetchone()[0]:
                     return "paused", f"{i} adım tamamlandı."
             step = steps[i]
-            progress(i + 1, len(steps), step["tool"])
+            try:
+                args = self._step_args(step)
+            except (OSError, ValueError) as exc:
+                return "failed", f"{i+1}. adım • {exc}"
+            label = step["tool"] + (f" · deneme {attempt + 1}/3" if attempt else "")
+            progress(i + 1, len(steps), label)
+            if cancel.is_set():
+                return "cancelled", "Görev durduruldu."
             self._local.next_cursor = i + 1
             self._local.committed = False
+            self._local.verification_error = ""
+            self._local.started = False
             try:
-                result = registry.execute(step["tool"], step["args"], confirm)
+                result = registry.execute(step["tool"], args, confirm)
             finally:
                 self._local.next_cursor = None
+            if self._local.verification_error:
+                return "failed", f"{i+1}. adım • {self._local.verification_error}"
+            if self._local.started and not self._local.committed:
+                return "failed", f"{i+1}. adım kaydedilemedi. İşlem sonucunu kontrol edin."
+            if isinstance(result, TransientFailure) and attempt < 2:
+                attempt += 1
+                if cancel.wait(0.25 * attempt):
+                    return "cancelled", "Görev durduruldu."
+                continue
             if failure(result):
                 return ("cancelled" if cancel.is_set() else "failed"), f"{i+1}. adım • {result}"
+            attempt = 0
+            i += 1
             if self._local.committed:
                 continue
             with self.db() as db:
-                # Kayıt kancası olmayan araçlar veya olay kaydı hatası.
+                # Kayıt kancası olmayan araçlar.
                 db.execute("UPDATE jobs SET cursor=?,retryable=1 WHERE id=? AND cursor=?",
-                           (i+1, self.current, i))
+                           (i, self.current, i-1))
         return "done", f"{len(steps)} adım tamamlandı."
 
     def before_tool(self, name, args, mutating=True):
@@ -230,31 +289,44 @@ class TaskCenter:
         # İç içe araçlar dış adımı tamamlamış sayılmamalı.
         cursor = getattr(self._local, "next_cursor", None)
         self._local.next_cursor = None
-        return time.monotonic(), snapshot, cursor
+        if cursor is not None:
+            self._local.started = True
+        expected = None
+        if snapshot and name == "write_file" and isinstance(args.get("content"), str):
+            prefix = (snapshot[2] or b"") if args.get("append") else b""
+            payload = args["content"].replace("\n", os.linesep).encode("utf-8")
+            expected = hashlib.sha256(prefix + payload).hexdigest()
+        return time.monotonic(), snapshot, cursor, expected
 
     def after_tool(self, name, result, start):
         if not start:
             return
-        started, snapshot, cursor = start
+        started, snapshot, cursor, expected = start
         ok = not failure(result)
         detail = result[:2000] if ok and name == "skill_tarayici_asistan" and self.in_workflow else ("" if ok else result[:300])
         dest = original = digest = backup = None
         if ok and snapshot:
             target, source, previous = snapshot
-            if target.is_file() and not target.is_symlink():
+            if target.is_file() and not target.is_symlink() and not (source and os.path.lexists(source)):
                 digest = _hash(target)
                 dest = str(target)
                 original = str(source) if source else None
                 backup = previous
                 detail = dest
+            if name in ("write_file", "move_path") and (not digest or (expected and digest != expected)):
+                ok = False
+                dest = original = digest = backup = None
+                detail = "Dosya çıktısı doğrulanamadı. Sonucu kontrol edin."
+                if cursor is not None:
+                    self._local.verification_error = detail
         with self.db() as db:
-            db.execute("""INSERT INTO events(job,tool,ok,elapsed,detail,dest,original,digest,backup)
-                           VALUES(?,?,?,?,?,?,?,?,?)""",
-                       (self.current, name, ok, time.monotonic()-started, detail, dest, original, digest, backup))
-            if cursor is not None:
-                # Olay ve ilerleme aynı işlemde kalıcı olur.
+            db.execute("""INSERT INTO events(job,tool,ok,elapsed,detail,dest,original,digest,backup,step_no)
+                           VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                       (self.current, name, ok, time.monotonic()-started, detail, dest, original, digest, backup, cursor))
+            if cursor is not None and ok:
+                # Hatalı bir yazma işleminde before_tool tarafından konan engeli kaldırma.
                 db.execute("UPDATE jobs SET cursor=?,retryable=1 WHERE id=? AND cursor=?",
-                           (cursor if ok else cursor - 1, self.current, cursor - 1))
+                           (cursor, self.current, cursor - 1))
         if cursor is not None:
             self._local.committed = True
 
@@ -305,17 +377,40 @@ def validate_steps(steps: list[dict], registry: Registry):
         if tool is None or name in ("run_workflow", "manage_automations"):
             raise ValueError(f"Geçersiz iş akışı aracı ({name}).")
         args = step.get("args", {})
-        if any(key not in args for key in tool.parameters.get("required", [])):
+        item = {"tool": name, "args": args}
+        supplied = set(args)
+        if "from_step" in step:
+            ref = step["from_step"]
+            key = FILE_INPUTS.get(name)
+            if (not key or key in args or type(ref) is not int or not 1 <= ref <= len(parsed)
+                    or parsed[ref - 1]["tool"] not in FILE_OUTPUTS):
+                raise ValueError(f"{len(parsed)+1}. adım için geçersiz dosya bağlantısı.")
+            supplied.add(key)
+            item["from_step"] = ref
+        if any(key not in supplied for key in tool.parameters.get("required", [])):
             raise ValueError(f"{name} parametreleri eksik.")
-        parsed.append({"tool": name, "args": args})
+        if name in ("read_file", "move_path", "write_file", "list_dir", "fetch_page"):
+            props = tool.parameters["properties"]
+            for key, value in args.items():
+                kind = props.get(key, {}).get("type")
+                if (not kind or (kind == "boolean" and not isinstance(value, bool))
+                        or (kind == "string" and (not isinstance(value, str) or (key != "content" and not value.strip())))):
+                    raise ValueError(f"{len(parsed)+1}. adımda geçersiz parametre ({key}).")
+        parsed.append(item)
     encoded = json.dumps(parsed, ensure_ascii=False, allow_nan=False)
     if len(encoded) > 512_000:
         raise ValueError("Adımlar çok büyük.")
     return json.loads(encoded)
 
 
-def register_workflow(registry, dispatch):
-    step = schema({"tool": {"type": "string"}, "args": {"type": "object"}})
+def register_workflow(registry, dispatch, status=None):
+    step = schema({"tool": {"type": "string"}, "args": {"type": "object"},
+                   "from_step": {"type": "integer", "minimum": 1,
+                                 "description": "Önceki dosya çıktısını read_file.path veya move_path.source olarak kullan."}},
+                  ["tool", "args"])
+    if status:
+        registry.add(Tool("workflow_status", "Bu sohbetteki son veya belirtilen iş akışının ilerlemesini getirir.",
+                          schema({"job_id": {"type": "string"}}, []), status))
 
     def schedule(title, steps):
         job_id = dispatch(title, steps)
