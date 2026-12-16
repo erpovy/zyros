@@ -1,191 +1,100 @@
 <p align="center">
-  <img src="zyros/hud/zyros-logo.svg" alt="Zyros" width="260">
+  <img src="zyros/hud/zyros-logo.svg" width="220" alt="Zyros">
 </p>
 
-# Zyros
+<h1 align="center">A voice assistant for Windows that can work with your files</h1>
 
-### 3.0 çalışma alanı
+<p align="center">
+  Run a local model, review actions before they happen, and turn repeated tasks into workflows.
+</p>
 
-Saatten veya `/merkez` ile açılır. Sesli kullanımda “Zyros çalışma alanını aç” veya “Zyros görevleri aç” diyebilirsin. Mini görünümde 25 dakikalık sayaca tekrar basarak sıfırlayabilirsin.
+<p align="center">
+  <a href="https://github.com/erpovy/zyros/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/erpovy/zyros?color=edbd64&label=Windows%20x64"></a>
+  <a href="https://github.com/erpovy/zyros/actions/workflows/windows-release.yml"><img alt="Windows build" src="https://github.com/erpovy/zyros/actions/workflows/windows-release.yml/badge.svg"></a>
+  <a href="https://github.com/erpovy/zyros/releases"><img alt="Release downloads" src="https://img.shields.io/github/downloads/erpovy/zyros/total?color=438579"></a>
+  <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-438579"></a>
+</p>
 
-- Proje notları sohbetle saklanır ve o sohbetin model bağlamına girer. Gizli bilgi ekleme. Planla sekmesinde adımları göndermeden önce incele.
-- Dosyalar sekmesinde en fazla 6 dosya (her biri 50 MB) seçip incelemeyi başlat. İki dosya aynı anda okunabilir. Ek onay gerektiren işlemler arka planda reddedilir. Görsel içerik için yerel görsel model gerekir. Model yoksa yalnızca piksel dağılımından tahmin yapılır. Sonuçlar geçicidir. Word raporuna aktarılabilir.
-- Web sekmesi en fazla beş sorgu gönderir. Gmail, Google Takvim ve Outlook seçenekleri tarayıcıda taslak açar. Bilgiler URL içinde iletilir ve geçmişte kalabilir. Gönderme ve kaydetme sağlayıcının ekranında yapılır.
-- Model seçimindeki aylık sınırlar yerel sayaç, bildirilen token ve girilen fiyatlara dayanır. Devam eden istek sınırı aşabilir. Bu değerler sağlayıcı faturası yerine geçmez.
-- Görünüm sekmesinden kartları ve dört yerleşik temayı seçebilirsin. Ekran izleme isteğe bağlıdır.
+<p align="center">
+  <b><a href="https://github.com/erpovy/zyros/releases/latest">Download for Windows</a></b> ·
+  <a href="#first-run">First run</a> ·
+  <a href="README.tr.md">Türkçe</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
+</p>
 
-Windows bilgisayarını sesle yöneten, görevleri araçlarla gerçekten yapan ve kendine yeni yetenekler yazabilen kişisel yapay zekâ asistanı.
+![Illustrated workflow showing two spreadsheet reviews and a Word report](workspace.svg)
 
-## Başlatma
+## Try a real task
 
-- `baslat.bat`: HUD penceresi + mikrofon + ses. (Başka bir bilgisayarda `.venv` yoksa veya uyumsuzsa Python 3.10+ ile `.venv` ortamını otomatik oluşturup `requirements.txt` paketlerini kurar.)
-- `.venv\Scripts\python.exe -m zyros --text`: yalnız terminalde yazılı sohbet (test için).
-- `.venv\Scripts\python.exe -m zyros --no-voice`: pencere açılır, mikrofon ve ses kapalı.
+Suppose a supplier sends you two Excel catalogs. Before combining them, you want to catch duplicate headings and broken references.
 
-### Başka bilgisayarda çalıştırma
+1. Open **Workspace** with **Ctrl+Shift+J** and select **Files**.
+2. Choose the spreadsheets, review the planned checks and start the background review. Zyros can inspect two files at once, with up to six selected per batch.
+3. Expand each result, then choose **Word report** to save the findings. Your original spreadsheets stay untouched.
 
-1. Hedef bilgisayarda **Python 3.10+** (önerilen 3.11) kurulu olduğundan emin olun.
-2. Proje klasöründe `baslat.bat` dosyasını çalıştırın; `.venv` otomatik oluşturulup bağımlılıklar kurulur. (Eski bilgisayardan kopyalanan `.venv` klasörünü taşımayın.)
-3. `E:\QairaData` modelleri bu bilgisayarda yoksa Zyros yine de açılır; sağ üstteki **Ayarlar** simgesinden **Gemini** API anahtarı girebilir veya o bilgisayardaki yerel `.gguf` model dosyasını seçebilirsiniz.
+## First run
 
-### Model İndirme Bağlantıları
+Download the **Setup EXE** for an installed copy or extract the **win-x64 ZIP** for a portable copy. Compare the file hash with `SHA256SUMS.txt` on the same release page. The Windows binaries are currently unsigned.
 
-| Bileşen | Ne işe yarar | İndirme bağlantısı | Not |
-|---|---|---|---|
-| **Gemini API Anahtarı** | İndirmesiz bulut beyin | https://aistudio.google.com/apikey | Ücretsiz anahtarı **Ayarlar → Gemini** alanına yapıştır. |
-| **Gemma 4 E4B (GGUF + mmproj)** | Çevrimdışı yerel beyin | https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF | `Q4_K_M.gguf` + görsel destek için `mmproj*.gguf` birlikte indirilir. |
-| **llama.cpp (`llama-server.exe`)** | Yerel model sunucusu | https://github.com/ggml-org/llama.cpp/releases | Windows CUDA/Vulkan sürümünü indirip `ZYROS_LLAMA_SERVER` ile göster. |
-| **Whisper Small** | Ses tanıma (hızlı) | https://huggingface.co/Systran/faster-whisper-small | Klasör içeriğini (`model.bin` dahil) `ZYROS_ASR_DIR` içine koy. |
-| **Whisper Large-v3-Turbo** | Ses tanıma (yüksek doğruluk) | https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2 | Türkçe doğruluğu en yüksek model. |
-| **Piper Türkçe Sesleri** | Çevrimdışı Türkçe konuşma | https://huggingface.co/rhasspy/piper-voices/tree/main/tr/tr_TR | Seçilen sesin `.onnx` ve `.onnx.json` dosyaları birlikte indirilmelidir. |
-| **ZONOS3-Mini** | Doğal Türkçe TTS (isteğe bağlı) | https://huggingface.co/Zyphra/ZONOS3-Mini | Kurulum için `scripts/setup_zonos3.ps1` kullanılabilir. |
+**Language availability** · English support starts with version 3.2. The 3.0 packages have a Turkish interface. In 3.2, open **Settings → Language / Dil**, choose English or Türkçe and restart. Windows language detection is the default. Some advanced panels, skills and status messages remain in Turkish.
 
-## Kullanım
+| You want to… | Set up |
+| --- | --- |
+| Work offline | Install llama-server and choose a compatible GGUF model. Add its matching vision projector for image understanding. |
+| Start without a local model | Choose Gemini in Settings and provide your own API key. Prompts go to the provider. |
+| Use English voice controls | Install multilingual Whisper and Piper Lessac (EN). Choose Piper as the voice engine. |
+| Type without a microphone | Run with `--no-voice`. |
 
-- **"Zyros, …"** diyerek komut ver. Örnekler: "Zyros, Spotify'ı aç", "Zyros sesi yüzde 30 yap", "Zyros masaüstündeki pdf'leri Belgeler'e taşı".
-- Yalnızca **"Zyros"** dersen "Efendim?" der ve sonraki cümleni dinler.
-- Zyros yanıt verdikten sonra 10 saniye boyunca uyandırma kelimesine gerek kalmadan dinlemeye devam eder.
-- **Ctrl+Alt+Z**: konuşmayı keser ve dinlemeye başlar.
-- **"dur" / "sus" / "iptal et"** (yazılı/dinlerken), **Ctrl+Alt+Z** veya HUD **İptal/Durdur** düğmesi: hem konuşmayı hem de o an çalışan görevi/model yanıtını iptal eder. **"yeni konuşma"**: konuşma geçmişini sıfırlar. (Zyros konuşurken yankıyı önlemek için mikrofon kapatılır; konuşmayı sesin ortasında kesmek için Ctrl+Alt+Z veya HUD düğmesini kullan.)
-- HUD'daki yazı kutusundan yazarak da komut verebilirsin.
-- **Önce Planla** modu yalnızca istemle değil araç düzeyinde de kilitlidir: sistem/dosya değiştiren araçlar sen planı onaylayana kadar engellenir.
-- **Ayarlar → Sistem ve başlangıç** altından pencere kapatılınca sistem tepsisine küçültme ve Windows açılışında otomatik başlatma açılabilir; ZONOS3-Mini seçiliyse kurulu sunucu (`zonos3-server.exe`) otomatik başlatılır.
+Try **“Zyros, open tasks”** or **“Zyros, open the workspace.”** Use **Ctrl+Alt+Z** to interrupt. Type `/workspace`, `/tasks` or `/workflows` for shortcuts.
 
-## Görev merkezi
+## What can it do?
 
-Üst çubuktaki saat simgesini kullan, **Ctrl+Shift+J** tuşlarına bas veya sohbete `/görevler` yaz.
+| Feature | How it works |
+| --- | --- |
+| Project memory | Keep notes per chat. Notes become part of that chat’s model context. |
+| Document review | Search PDF pages, inspect spreadsheets, preview documents and export findings. |
+| Desktop automation | Build reusable workflows, review task history and undo supported file operations. |
+| Screen context | Use Windows OCR or a vision model. Continuous screen assistance is opt-in. |
+| Mail and calendar | Open drafts in Gmail, Google Calendar or Outlook. You review and send or save. |
+| Model routing | Choose a model, configure routing and track monthly cloud usage. An in-flight request can exceed a limit. |
 
-| Bölüm | Ne yapabilirsin? |
-|---|---|
-| Görevler | Geçerli sohbetteki son 100 kaydı, adımları, süreyi ve varsa tahmini ücreti gör. Sıradaki işleri iptal et, çok adımlı akışları adımlar arasında duraklat ve devam ettir. |
-| İş akışları (`/akış`) | Yeni dosya, dosya değişikliği, saat, uygulama açılışı veya sistem eşiği seç. Gün, saat ve dosya adına göre koşul ekle. Gece yedeği ve fatura ayırma şablonlarıyla başlayabilirsin. |
-| Bilgi tabanı (`/belgeler`) | Sadece seçtiğin klasörleri dizine ekle. Belge, kod ve metin içeren PDF sonuçlarındaki kaynak yoluna, sayfaya veya bölüme bak. Değişikliklerden sonra dizini yenile. |
-| Ekran ve ses | Oturum için pencere bağlamını, yerel OCR ve hata açıklamasını aç. “Burada ne yapabilirim?” veya “Ekrandaki hatayı açıkla” diye sor. Piper ses profilini, hızını ve yankı azaltmayı ayarla. |
-| Model seçimi | İş, oyun, tasarım, yazılım veya kişisel profili seç. Donanım önerilerini incele, uyarlamayı ve boşta kalınca modeli bellekten çıkarmayı ayarla. Fiyatları milyon token başına USD girersen görev ücreti tahmin edilir. |
-| Yetenek mağazası (`/mağaza`) | 46 yerleşik yeteneği ara, devre dışı bırak veya aç. Yerel ZIP paketinin kodunu, izinlerini ve sürümünü incele. Daha yeni sürümü kur veya kayıtlı sürüme dön. |
-| Mobil kontrol | Güvendiğin yerel ağdaki telefonla tek kullanımlık kod üzerinden eşleş. Görevleri bilgisayarda onayla. Sonucu paylaşmak ayrıca onay ister. Seçtiğin günlük notlarını iki yönde aktar. |
-| İzinler ve sürüm | Araç, MCP bağlantısı ve uygulama için sor, izin ver veya engelle seçeneklerini kullan. Uygulama içi güncelleme sırasında yedek alınmışsa önceki sürüme dönebilirsin. |
+### What leaves your PC?
 
-Windows paketinde güncelleme veya geri alma sonrasında Zyros, `Zyros.exe --version` çıktısını beklenen sürümle karşılaştırır. Komut 30 saniyede tamamlanmazsa, hata verirse veya sürüm eşleşmezse önceki `Zyros.exe` ve `_internal` klasörünü geri yüklemeyi dener. Bu kontrol arayüzün açılmasını sınamaz. Sonuç yeniden açılışta gösterilir.
+Local inference can run without an API key after setup. Cloud models, web searches, connected tools and model downloads use the network. Mail and calendar drafts put form fields in URLs that can remain in browser history. Avoid sensitive data in drafts and notes. Review permissions before enabling third-party tools. Read the [security guide](SECURITY.md).
 
-### Hafıza ve yarım kalan işler
+## Run from source
 
-- Zyros, modele yanıt hazırlarken eski kayıtlar dahil komutla ortak sözcükleri olan bilgileri öne çıkarır. Eşitlikte tercihlere, isme ve etkin projeye öncelik verir. Her komutta en fazla 12 kayıt ve toplam 3.000 karakter kullanır. Bu sınır kayıtları silmez.
-- Bir adımın sonucu ve ilerleme bilgisi birlikte kaydedilir. Dosya yazma gibi bir işlem sırasında uygulama kapanır ve sonuç kaydedilemezse aynı işlemin tekrarlanmasını önlemek için **Devam et** kapatılır. İşlemin sonucunu kontrol edip kalan adımları yeni bir görev olarak başlatabilirsin.
-
-- Otomasyonlar Zyros açıkken çalışır. Rutin öğrenme kapalı başlar. Açarsan sık tekrarlanan destekli adımları sayar ve önerir. Öneri ancak kaydedince otomasyona dönüşür.
-- Bir kesintiden sonra akışı açıp son işlemi kontrol et. **Devam et** ilk tamamlanmamış adımdan başlar. Ekli komutlar ve değişiklik yapan bir aracı başlatmış sohbet komutları otomatik tekrara uygun değildir.
-- Sonuç ve işlemler alanından tek dosya taşımalarını ve en fazla 2 MB olan dosyaların üzerine yazma işlemlerini geri alabilirsin. Sonradan değiştirilen dosya korunur. Gözcülerin toplu taşıma kaydına İş akışları bölümünden ulaşabilirsin.
-- Görevler ve geri alma için gereken önceki dosya içerikleri yerel veri klasöründe `tasks.sqlite3` içinde saklanır. Sohbeti silmek ilgili görev kayıtlarını da siler. Kurulu sürüm varsayılan olarak `%LOCALAPPDATA%\Zyros\data`, taşınabilir sürüm uygulamanın yanındaki `data` klasörünü kullanır.
-- Sürüm geri alma uygulama dosyalarını kapsar. Model, veri, ayar ve kullanıcı yeteneklerini korur. Windows'un kurulum bilgileri son yüklenen kurulum paketinin sürümünü gösterebilir.
-
-### Gizlilik ve bağlantılar
-
-- Elle seçimde istekler seçili modele gider. Bulut modeline ekler, konuşma geçmişi, bellek ve araç sonuçları ulaşabilir. Otomatik seçimde ekler ve hassas olarak algılanan istekler yerelde kalır. Algılama yanılabilir. Özel belgeler için **Yalnızca yerel model** seçeneğini kullan. İnternet kullanan araçların izinlerini ayrıca yönet.
-- Ekran yardımının canlı izleme ve modelle bağlam paylaşma izinleri oturum sonunda sıfırlanır. Sohbette çağrılan ekran araçlarının izinlerini ayrıca ayarla. Ekran çevirisi, onayınla OCR metnini Google Çeviri'ye gönderir.
-- Mobil erişim kapalı başlar. Telefonun tarayıcısındaki geçici HTTPS sertifikasının SHA-256 parmak izini masaüstündekiyle karşılaştır. Doğrulayamıyorsan oturumu kapat. Eşleşme kodu iki dakika, bağlantı otuz dakika geçerlidir.
-- Yetenek ZIP'i en fazla 1 MB olabilir. `meta.json` ve `skill.py` dosyalarını doğrudan köke veya yetenek adını taşıyan bir klasöre koy. Güncellemelerde `version` tam sayısını artır. Yetenek kodu ayrı bir Python sürecinde kullanıcı yetkileriyle çalışır. Yalnızca kaynağına güvendiğin kodu kur.
-
-### Yeni yetenekler
-
-| Kullanım | Gereken bileşenler ve kapsam |
-|---|---|
-| Excel ve Word | XLSX analizi, formül ve grafikler, DOCX oluşturma ve biçimlendirme. Düzenlenen dosyalar yeni kopyaya yazılır. |
-| E-posta ve toplantı | EML taslağı oluşturma, yerel EML veya salt okunur IMAP özeti. Yerel Whisper ile kayıt dökümü ve metinden görev çıkarma. Mikrofon kaydı için katılımcıların izni gerekir. |
-| GitHub ve kod inceleme | Git ile durum, hazırlanmış değişiklikleri commit etme ve push. GitHub CLI ile mevcut uzak etiketten sürüm yayımlama. Python kodunu çalıştırmadan inceleme ve hata açıklama. |
-| Tarayıcı | Web araması ve adres açma. Sekme listesi, sayfa okuma ve boş metin alanlarına yazma için mevcut bir yerel WebDriver oturumu gerekir. Form gönderilmez. |
-| Yedek ve kopya dosyalar | İçerik değiştiğinde yeni bir ZIP yedeği oluşturma ve geri yükleme. Yinelenen dosyaları önizleme, ayrı klasöre taşıma ve geri alma. |
-| Medya ve ekran çevirisi | Ses ve video kesme, sıkıştırma ve dönüştürmede FFmpeg komutu yoksa paket içindeki PyAV kullanılır. Görsellerde ve ekran bölgelerinde Windows OCR kullanılır. |
-| Ağ ve oyun | Ağ bağdaştırıcısı sayaçları ve bağlantı kalitesi. Seçilen oyun işleminin önceliğini geçici yükseltme ve eski değere dönme. |
-| Akıllı ev ve 3B baskı | Home Assistant durumları ve onayla ışık, fan veya anahtar kontrolü. STL boyut, alan, hacim analizi ve OctoPrint durum sorgusu. |
-
-İsteğe bağlı bağlantıların değişkenlerini `.env.example` içinde bulabilirsin. Kimlik bilgilerini sohbete veya sürüm kontrolüne ekleme.
-
-## Ekranı görme
-
-- `list_screen_elements`: Windows UI Automation ile penceredeki tıklanabilir/yazılabilir öğeleri (`düğme`, `sekme`, `metin kutusu`, `bağlantı`) kesin `(x, y)` koordinatlarıyla anında listeler.
-- `read_screen_text`: Windows'un yerleşik çevrimdışı OCR motoruyla (`Windows.Media.Ocr`) ekrandaki yazıları birebir metin ve koordinat olarak okur; görsel desteği olmayan yerel modellerde de çalışır.
-- `locate_on_screen`: sırasıyla UIA adı, OCR metni, Set-of-Mark numaralı kutular ve gerekirse 2 aşamalı yakınlaştırmalı görüntü algılama (`box_2d` crop & zoom) ile hedef koordinatı bulur.
-- `look_at_screen`: ekran görüntüsü alıp görsel durumu sorar veya tıklama sonrası doğrular. Varsayılan alan Zyros dışındaki en öndeki penceredir (`area: "screen"` tüm ekran). Zyros'un kendi penceresi yakalamaya girmez. Görsel modeller (Gemini, Claude veya `mmproj-*.gguf` bulunan yerel model) JPEG ile hızlandırılır.
-
-## Yerel model seçimi
-
-**Ayarlar → Yerel model** listesi `E:\QairaData\models` ve `E:\QairaData\EXMODELS` klasörlerindeki `.gguf`
-modellerini gösterir (klasörler `ZYROS_MODEL_DIRS` ile değiştirilebilir, `;` ile ayrılır). Başka bir yerdeki model
-**Dosya seç…** ile eklenir. Seçim `data/prefs.json`'a kaydedilir; model değişince llama-server yeni modelle yeniden
-başlar. `--fit` modelin GPU belleğine sığmayan kısmını RAM'e koyar. Araç çağırmayı destekleyen modeller
-(Qwen 3, Qwen 2.5, Llama 3.x, Gemma, Phi-4) en iyi sonucu verir.
-
-## Ekran kilidi
-
-Zyros fare, klavye veya pencere odağıyla iş yaparken (uygulama/adres açma, yazma, tuşa basma, tıklama,
-pencere değiştirme ve bunları kullanan öğrenilmiş yetenekler) senin fiziksel fare ve klavyen geçici olarak
-kilitlenir; böylece araya girip işi bozamazsın. Zyros'un kendi tuş ve tıklamaları çalışmaya devam eder.
-
-- Görev bitince, onay sorulurken veya son ekran işleminden 2 dakika sonra kilit kendiliğinden açılır.
-- Acil durumda **Esc'ye art arda 3 kez** bas; kilit açılır ve o görev boyunca yeniden kilitlenmez.
-- Ctrl+Alt+Del her zaman çalışır. Yönetici izni gerekmez.
-
-## Onay kuralı
-
-Silme ve ödeme işlemleri onayın olmadan çalışmaz. Zyros soruyu sesli sorar. "Evet" ya da "hayır" diyerek veya HUD'daki düğmeyle yanıt verebilirsin. 45 saniye içinde yanıt gelmezse işlem iptal edilir.
-
-- Dosya silme, dosyaları geri dönüşüm kutusuna gönderir; kalıcı olarak silmez.
-- PowerShell ve Python komutları, web adresleri ve yazdırılan metinler silme/ödeme işaretleri için taranır (`zyros/safety.py`).
-- Öğrenilmiş bir yeteneğin kodunda silme veya ödeme adımı varsa, kaydedilmeden önce ve her çalıştırmada onay istenir.
-
-MCP araçları ilk kullanımda onay ister. Sunucu yapılandırması değişirse önceki araç izni yeni bağlantıya aktarılmaz. Uygulama kuralları adla açma, odaklanma ve etkin pencereyle etkileşimi kapsar. Betik ve sistem komutu izinlerini ayrıca ayarla. Hassas işlemlerdeki zorunlu onaylar araç izninden bağımsızdır.
-
-## Kendini geliştirme
-
-1. **Hafıza** (`data/zyros.db`): Zyros, ona kendinden veya tercihlerinden bahsettiğinde bunu kendiliğinden kaydeder ve sonraki konuşmalarda kullanır.
-2. **Yetenek üretme** (`skills/`): Mevcut araçlarla yapamadığı bir işle karşılaşınca:
-   1. Gerekirse paket kurar (`install_package`).
-   2. Kendi Python kodunu yazar (`create_skill`).
-   3. Kodu ayrı bir süreçte dener; test başarısız olursa kodu düzeltip tekrar dener.
-   4. Çalışan kodu `skill_<ad>` adıyla kalıcı bir araç olarak kaydeder.
-
-   Yetenekleri güncellerken eski sürüm `skills/.history/` klasörüne yedeklenir. Zyros kendi çekirdek kodunu değiştirmez.
-
-## Beyin
-
-| Seçenek | Ne zaman | Not |
-|---|---|---|
-| Claude (`claude-opus-5-5`) | Yalnızca `ZYROS_BRAIN=claude` ile | En akıllı seçenek; kendi kodunu yazmada en başarılısı. Kullanım başına ücretlidir. |
-| Gemini 4 Hydrogen | HUD'da **Ayarlar** → Gemini, anahtarı orada gir | Ücretsiz katmanda çalışır (hız sınırlı). Yerelden hızlı ve akıllı; internet ister. Ücretsiz katmanda istemler Google tarafından ürün geliştirmede kullanılabilir. |
-| Yerel model (varsayılan gemma-4 E4B) | Varsayılan; **Ayarlar**'dan istediğin `.gguf` modeli seç | Ücretsiz ve çevrimdışı çalışır. Daha yavaştır (yanıt başına yaklaşık 7–40 sn) ve karmaşık işlerde daha zayıftır. |
-
-Varsayılan beyin ücretsiz yerel modeldir. HUD'daki **Ayarlar** düğmesiyle yerel ve Gemini arasında geçiş yapılır; seçim `data/prefs.json`'a, Gemini anahtarı Windows Kimlik Bilgisi Yöneticisi'ne ("Zyros" adıyla) kaydedilir, `.env`'e yazılmaz. Claude ancak `.env` içinde `ZYROS_BRAIN=claude` yazılırsa kullanılır. Ayarlar için `.env.example` dosyasına bak.
-
-Model ve ses dosyaları Qaira'dan (`E:\QairaData`) okunur, kopyalanmaz:
-- **Yerel model:** llama.cpp ve gemma-4.
-- **Konuşma tanıma:** faster-whisper small.
-- **Ses:** Piper Fahrettin.
-
-## Geliştirme
-
-Windows'ta testleri çalıştırmak için
+On Windows x64 with Python 3.11, open PowerShell in the repository root.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock.txt
+.\.venv\Scripts\python.exe -m zyros --no-voice
 ```
 
-PyInstaller ve Inno Setup 6 kuruluysa aşağıdaki komut testleri çalıştırır, uygulamayı derler ve paket kontrollerini yapar. `scripts/verify_release.py` EXE içindeki modülleri kaynak kodla, ZIP içindeki dosyaları derleme çıktısıyla karşılaştırır. Kurulum EXE'si, taşınabilir ZIP ve SHA-256 listesi `dist/release/v<sürüm>/` altında oluşur. Inno Setup yoksa sadece taşınabilir paket ve doğrulama listesi üretilir.
+Remove `--no-voice` when you are ready to configure speech. The [contributor guide](CONTRIBUTING.md) covers tests and packaging.
 
-```powershell
-.\scripts\build_release.ps1 -Versioned
+### Architecture
+
+```mermaid
+flowchart LR
+  A[Voice or keyboard] --> B[Desktop workspace]
+  B --> C[Task queue]
+  C --> D[Model router]
+  D --> E[Local GGUF]
+  D --> F[Cloud provider]
+  C --> G[Permission checks]
+  G --> H[Tools and workflows]
 ```
 
-### GitHub Actions ile Windows yayını
+## Roadmap
 
-**Actions → Windows packages → Run workflow** ile Windows derlemesini elle deneyebilirsin. Akış testleri çalıştırır, paketleri doğrular ve temiz bir Windows çalıştırıcısında kurulum EXE'sini dener. Üç çıktı işin **Artifacts** bölümünde görünür.
+- Finish translating advanced tools, errors and mobile controls.
+- Add recorded walkthroughs and a gallery of reusable workflows.
+- Measure startup time and memory use across Windows hardware.
 
-Yeni sürüm için `zyros/version.py` içindeki sürümle eşleşen bir etiket gönder. Örneğin sürüm `2.0.1` ise etiket `v2.0.1` olmalı. Etiket gönderimi doğrulanmış dosyalarla bir Release taslağı oluşturur. Taslağı GitHub Releases sayfasında inceleyip yayımlayabilirsin.
+Found a bug? [Open an issue](https://github.com/erpovy/zyros/issues/new/choose) with a reproducible example. Translation fixes and small workflows are welcome.
 
-Proje yapısı:
-- `zyros/app.py`: orkestratör.
-- `zyros/brain/`: Claude, Gemini ve yerel model.
-- `zyros/tools/`: araçlar.
-- `zyros/skills.py`: yetenek üretme.
-- `zyros/voice/`: konuşma tanıma, seslendirme, uyandırma kelimesi.
-- `zyros/hud/`: arayüz.
+## License
+
+Zyros code is available under the [MIT License](LICENSE). Third-party software, models and voices have their own licenses.
