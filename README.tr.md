@@ -10,6 +10,12 @@
 
 Kaynak sürümünde Ayarlar → Language / Dil seçeneğinden Windows, Türkçe veya English seçip Zyros’u yeniden başlatın. İngilizce konuşma için çok dilli Whisper ve Piper Lessac sesini kurun. Bazı gelişmiş paneller ve araç yanıtları henüz Türkçedir.
 
+### Spotify masaüstü denetimi (kaynak sürümü)
+
+Windows'ta Spotify masaüstü uygulamasına giriş yap ve arama sonuçlarının görünebilmesi için pencereyi açık tut. “Spotify'da Linkin Park Numb çal”, “Spotify'ı duraklat”, “Spotify'da devam et” veya “Spotify'da ne çalıyor?” komutlarını dene.
+
+Zyros aramada eşleşen oynat düğmesini kullanır. Windows medya hizmeti çalışmıyorsa oynatmayı doğrulayamaz. Komutu tekrarlamadan önce Spotify'ı kontrol et. Doğrudan Spotify bağlantıları yalnızca ilgili sayfayı açar.
+
 ### 3.0 çalışma alanı
 
 Saatten veya `/merkez` ile açılır. Sesli kullanımda “Zyros çalışma alanını aç” veya “Zyros görevleri aç” diyebilirsin. Mini görünümde 25 dakikalık sayaca tekrar basarak sıfırlayabilirsin.

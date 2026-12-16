@@ -32,6 +32,12 @@ Suppose a supplier sends you two Excel catalogs. Before combining them, you want
 2. Choose the spreadsheets, review the planned checks and start the background review. Zyros can inspect two files at once, with up to six selected per batch.
 3. Expand each result, then choose **Word report** to save the findings. Your original spreadsheets stay untouched.
 
+## Spotify desktop control (source build)
+
+Sign in to Spotify for Windows and keep its window visible so Zyros can find a matching play button. Try “Play Numb by Linkin Park on Spotify”, “Pause Spotify”, “Resume Spotify”, or “Now playing on Spotify”.
+
+If the Windows media service is unavailable, Zyros can still press a matching play button but cannot confirm playback. Check Spotify before repeating the command. Direct Spotify links only open the linked page.
+
 ## First run
 
 Download the **Setup EXE** for an installed copy or extract the **win-x64 ZIP** for a portable copy. Compare the file hash with `SHA256SUMS.txt` on the same release page. The Windows binaries are currently unsigned.
