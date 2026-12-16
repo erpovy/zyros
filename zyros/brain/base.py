@@ -249,6 +249,7 @@ class Brain:
             if isinstance(incoming, int):
                 incoming += (getattr(usage, "cache_read_input_tokens", 0) or 0)
                 incoming += (getattr(usage, "cache_creation_input_tokens", 0) or 0)
+        before = stats["input_tokens"], stats["output_tokens"]
         for key, count, content in (("input_tokens", incoming, prompt), ("output_tokens", outgoing, reply)):
             if not isinstance(count, int) or count < 0:
                 # API ölçüm sunmadıysa yalnızca yaklaşık uzunluk. İçerik saklanmaz.
@@ -256,6 +257,8 @@ class Brain:
                 stats["estimated"] = True
             stats[key] += count
         stats["calls"] += 1
+        if sink := getattr(self, "usage_sink", None):
+            sink(stats["input_tokens"] - before[0], stats["output_tokens"] - before[1])
 
     def is_cancelled(self) -> bool:
         return self._cancel_event().is_set()

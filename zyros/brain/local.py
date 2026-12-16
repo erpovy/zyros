@@ -716,6 +716,9 @@ class LocalBrain(Brain):
                 if self.is_cancelled():
                     raise TaskCancelled()
                 try:
+                    check = getattr(self, "limit_check", None)
+                    if check and (reason := check()):
+                        return "HATA: " + reason
                     message = (self._stream_call(
                         lambda chunk: emit("reply_delta", {"text": chunk}),
                         on_thinking=lambda chunk: emit("thinking_delta", {"text": chunk}),
