@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from zyros import ocr
 from zyros.builtin_skills.akilli_yedek import skill as backup
@@ -64,6 +64,15 @@ def test_annotate_protects_original_and_checks_bounds(tmp_path):
     assert screen.run("annotate", path=str(path), x=15, y=10, width=6, height=5).startswith("HATA")
     assert path.read_bytes() == original
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_screen_ocr_reads_real_image(tmp_path):
+    image = Image.new("RGB", (400, 120), "white")
+    ImageDraw.Draw(image).text((30, 35), "KAYDET 2026", font=ImageFont.load_default(size=36), fill="black")
+    path = tmp_path / "example.png"
+    image.save(path)
+    result = screen.run("ocr_image", path=str(path))
+    assert "2026" in result or "KAYDET" in result.upper(), result
 
 
 def test_image_ocr_retry(monkeypatch):
