@@ -10,17 +10,30 @@ ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
 
 def _web_url(value):
-    if not value or re.search(r"[\s\\\x00-\x1f]", value):
+    if not isinstance(value, str) or not value or re.search(r"[\s\\\x00-\x1f]", value):
         return False
-    url = urlsplit(value)
+    try:
+        url = urlsplit(value)
+        if url.port == 0:
+            return False
+    except ValueError:
+        return False
     return url.scheme in {"http", "https"} and bool(url.hostname) and url.username is None
 
 
 def _search(query):
     from ddgs import DDGS
     results = DDGS(timeout=10).text(query, max_results=6)
-    rows = [f"{row['title']}\n{row['href']}\n{row['body'][:500]}"
-            for row in results if _web_url(row.get("href"))]
+    rows = []
+    seen = set()
+    for row in results:
+        if not isinstance(row, dict):
+            continue
+        href = row.get("href")
+        if not _web_url(href) or href in seen:
+            continue
+        seen.add(href)
+        rows.append(f"{row.get('title') or href}\n{href}\n{str(row.get('body') or '')[:500]}")
     return "\n\n".join(rows) or "Sonuç bulunamadı."
 
 
@@ -58,10 +71,14 @@ def _active(client, action, url, selector, text):
     kind = _command(client, field + "property/type")
     if tag not in {"textarea", "input"} or kind not in {"textarea", "text", "search", "email", "tel", "url"}:
         return "HATA: Yalnız metin alanları doldurulabilir."
-    if _command(client, field + "property/value") or _command(client, "url") != url:
+    if not _command(client, field + "enabled") or _command(client, field + "property/readOnly"):
+        return "HATA: Alan devre dışı veya salt okunur."
+    if _command(client, field + "property/value") != "" or _command(client, "url") != url:
         return "HATA: Alan dolu veya sayfa değişti."
     _command(client, field + "value", {"text": text})
-    return "Metin alana yazıldı. Form gönderilmedi."
+    if _command(client, "url") != url or _command(client, field + "property/value") != text:
+        return "HATA: Yazılan metin doğrulanamadı. İşlem tekrarlanmadı."
+    return "Metin alana yazıldı ve doğrulandı. Form gönderilmedi."
 
 
 def run(action: str = "", url: str = "", query: str = "", selector: str = "", text: str = "") -> str:
@@ -86,7 +103,12 @@ def run(action: str = "", url: str = "", query: str = "", selector: str = "", te
         with httpx.Client(base_url=f"{base}/session/{session}/", timeout=10, trust_env=False) as client:
             if action == "open":
                 _command(client, "url", {"url": url})
-                return f"Adres açıldı • {url}"
+                actual = _command(client, "url")
+                if not _web_url(actual):
+                    return "HATA: Açılan sayfa doğrulanamadı."
+                if actual != url:
+                    return f"Yönlendirme sonrası açılan adres • {actual}"
+                return f"Adres açıldı • {actual}"
             return _active(client, action, url, selector, text)
     except Exception as exc:
         return f"HATA: Tarayıcı işlemi tamamlanamadı ({type(exc).__name__}). Adresi, oturumu ve seçiciyi kontrol edin."
