@@ -56,7 +56,12 @@ Windows bilgisayarını sesle yöneten, görevleri araçlarla gerçekten yapan v
 | Mobil kontrol | Güvendiğin yerel ağdaki telefonla tek kullanımlık kod üzerinden eşleş. Görevleri bilgisayarda onayla. Sonucu paylaşmak ayrıca onay ister. Seçtiğin günlük notlarını iki yönde aktar. |
 | İzinler ve sürüm | Araç, MCP bağlantısı ve uygulama için sor, izin ver veya engelle seçeneklerini kullan. Uygulama içi güncelleme sırasında yedek alınmışsa önceki sürüme dönebilirsin. |
 
-### Yarım kalan işler ve geri alma
+Windows paketinde güncelleme veya geri alma sonrasında Zyros, `Zyros.exe --version` çıktısını beklenen sürümle karşılaştırır. Komut 30 saniyede tamamlanmazsa, hata verirse veya sürüm eşleşmezse önceki `Zyros.exe` ve `_internal` klasörünü geri yüklemeyi dener. Bu kontrol arayüzün açılmasını sınamaz. Sonuç yeniden açılışta gösterilir.
+
+### Hafıza ve yarım kalan işler
+
+- Zyros, modele yanıt hazırlarken eski kayıtlar dahil komutla ortak sözcükleri olan bilgileri öne çıkarır. Eşitlikte tercihlere, isme ve etkin projeye öncelik verir. Her komutta en fazla 12 kayıt ve toplam 3.000 karakter kullanır. Bu sınır kayıtları silmez.
+- Bir adımın sonucu ve ilerleme bilgisi birlikte kaydedilir. Dosya yazma gibi bir işlem sırasında uygulama kapanır ve sonuç kaydedilemezse aynı işlemin tekrarlanmasını önlemek için **Devam et** kapatılır. İşlemin sonucunu kontrol edip kalan adımları yeni bir görev olarak başlatabilirsin.
 
 - Otomasyonlar Zyros açıkken çalışır. Rutin öğrenme kapalı başlar. Açarsan sık tekrarlanan destekli adımları sayar ve önerir. Öneri ancak kaydedince otomasyona dönüşür.
 - Bir kesintiden sonra akışı açıp son işlemi kontrol et. **Devam et** ilk tamamlanmamış adımdan başlar. Ekli komutlar ve değişiklik yapan bir aracı başlatmış sohbet komutları otomatik tekrara uygun değildir.
