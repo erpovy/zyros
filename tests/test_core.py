@@ -53,12 +53,14 @@ def test_risky_tool_blocked_without_approval() -> None:
     assert "ONAYLAMADI" in out and calls == []
 
 
-def test_risky_tool_runs_with_approval() -> None:
+@pytest.mark.parametrize("english,word", [(False, "silme"), (True, "deletion")])
+def test_risky_tool_runs_with_approval(monkeypatch, english, word) -> None:
+    monkeypatch.setattr("zyros.language.ENGLISH", english)
     questions = []
     reg = _registry_with(Tool("sil", "", schema({"p": {"type": "string"}}), lambda p: "silindi",
                               risks=frozenset({"delete"})))
     out = reg.execute("sil", {"p": "x"}, confirm=lambda q: questions.append(q) or True)
-    assert out == "silindi" and "silme" in questions[0]
+    assert out == "silindi" and word in questions[0] and '"p": "x"' in questions[0]
 
 
 def test_scanned_args_trigger_confirmation() -> None:
@@ -3080,7 +3082,9 @@ def test_setup_deps_status_and_needs_setup(tmp_path, monkeypatch):
 
     deps = setup_deps.dependency_status()
     ids = [d["id"] for d in deps]
-    assert ids == ["webview2", "vcredist", "llama_server", "gemma4_e4b", "whisper_small", "fahrettin"]
+    from zyros import language
+    voice = "lessac" if language.ENGLISH else "fahrettin"
+    assert ids == ["webview2", "vcredist", "llama_server", "gemma4_e4b", "whisper_small", voice]
     assert setup_deps.needs_setup(deps) is True
 
     prefs.save(setup_completed=True)
