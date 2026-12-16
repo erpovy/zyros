@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
+import tempfile
 import time
 
 CATEGORIES: dict[str, set[str]] = {
@@ -38,14 +38,14 @@ def _category_for(path: Path) -> str:
 
 def _unique_dest(target_dir: Path, filename: str) -> Path:
     dest = target_dir / filename
-    if not dest.exists():
+    if not os.path.lexists(dest):
         return dest
     stem = Path(filename).stem
     suffix = Path(filename).suffix
     i = 1
     while True:
         candidate = target_dir / f"{stem}_{i}{suffix}"
-        if not candidate.exists():
+        if not os.path.lexists(candidate):
             return candidate
         i += 1
 
@@ -54,52 +54,85 @@ def _load_history(log_path: Path) -> list[list[dict[str, str]]]:
     data = json.loads(log_path.read_text(encoding="utf-8"))
     if isinstance(data, list) and data and isinstance(data[0], dict):
         return [data]  # eski tek-katmanlı liste biçimiyle uyumluluk
-    if isinstance(data, list):
-        return [batch for batch in data if isinstance(batch, list)]
-    return []
+    if not isinstance(data, list) or any(not isinstance(batch, list) for batch in data):
+        raise ValueError("Geçersiz kayıt")
+    return data
 
 
-def _undo_sort(base: Path) -> str:
+def _save_history(path, batches):
+    if not batches:
+        path.unlink(missing_ok=True)
+        return
+    stream = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=".zyros-",
+                                         encoding="utf-8", delete=False)
+    tmp = Path(stream.name)
+    try:
+        with stream:
+            json.dump(batches, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _validate(base, batches):
+    for batch in batches:
+        for entry in batch:
+            if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) for k in ("from", "to")):
+                raise ValueError("Geçersiz kayıt")
+            src, dst = Path(entry["from"]), Path(entry["to"])
+            if not isinstance(entry.get("created", []), list):
+                raise ValueError("Geçersiz klasör kaydı")
+            if (src.parent.resolve() != base or src.name.startswith(".") or dst.is_symlink()
+                    or dst.parent.resolve() == base or not dst.parent.resolve().is_relative_to(base)
+                    or dst.parent.resolve() != dst.parent.absolute() or dst.name.startswith(".")):
+                raise ValueError("Geçersiz geri alma yolu")
+
+
+def _undo_sort(base: Path, dry_run: bool) -> str:
     log_path = base / LOG_NAME
     if not log_path.is_file():
         return f"{base} içinde geri alınacak bir düzenleme kaydı yok."
     try:
         batches = _load_history(log_path)
-    except (OSError, ValueError):
-        return "HATA: Son düzenleme kaydı okunamadı."
+        _validate(base, batches)
+    except (OSError, ValueError, RuntimeError):
+        return "HATA: Son düzenleme kaydı okunamadı veya geçersiz."
     if not batches:
         return "Geri alınacak taşınmış dosya kaydı bulunamadı."
-
     moves = batches.pop()
-    restored = 0
-    touched_dirs: set[Path] = set()
+    if dry_run:
+        return f"[Önizleme] Geri alınacak kayıt: {len(moves)}"
+    pending = []
     for entry in reversed(moves):
-        src = Path(entry.get("from", ""))
-        dst = Path(entry.get("to", ""))
-        if dst.is_file():
-            target = src if not src.exists() else _unique_dest(src.parent, src.name)
-            shutil.move(str(dst), str(target))
-            restored += 1
-            touched_dirs.add(dst.parent)
-
-    for folder in sorted(touched_dirs, key=lambda p: len(p.parts), reverse=True):
-        cur = folder
-        while cur != base and cur.is_dir():
+        src, dst = Path(entry["from"]), Path(entry["to"])
+        try:
+            if not dst.is_file():
+                pending.append(entry)
+                continue
+            dst.rename(_unique_dest(src.parent, src.name))
+        except OSError:
+            pending.append(entry)
+            continue
+        cur = dst.parent
+        for _ in range(2):
+            if cur == base or cur.name not in entry.get("created", []):
+                break
             try:
-                if not any(cur.iterdir()):
-                    cur.rmdir()
-                    cur = cur.parent
-                else:
-                    break
+                cur.rmdir()
             except OSError:
                 break
+            cur = cur.parent
+    restored = len(moves) - len(pending)
+    if pending:
+        batches.append(pending[::-1])
     try:
-        if batches:
-            log_path.write_text(json.dumps(batches, ensure_ascii=False, indent=2), encoding="utf-8")
-        else:
-            log_path.unlink(missing_ok=True)
+        _save_history(log_path, batches)
     except OSError:
-        pass
+        return f"HATA: {restored} dosya geri alındı ancak kayıt güncellenemedi."
+    if pending:
+        return f"HATA: {restored} dosya geri alındı. {len(pending)} kayıt tekrar denemek için saklandı."
     return f"Geri alındı ({base}): {restored} dosya eski yerine taşındı."
 
 
@@ -109,7 +142,7 @@ def _folder_report(base: Path) -> str:
     files_info: list[tuple[int, str]] = []
     by_size: dict[int, list[Path]] = defaultdict(list)
     for item in base.iterdir():
-        if item.is_dir() or item.name.startswith("."):
+        if item.is_symlink() or not item.is_file() or item.name.startswith("."):
             continue
         try:
             sz = item.stat().st_size
@@ -130,7 +163,11 @@ def _folder_report(base: Path) -> str:
         seen_h: set[str] = set()
         for p in plist:
             try:
-                h = hashlib.sha256(p.read_bytes()).hexdigest()
+                digest = hashlib.sha256()
+                with p.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                h = digest.hexdigest()
                 if h in seen_h:
                     dup_count += 1
                 else:
@@ -159,23 +196,27 @@ def run(
     if not base.is_dir():
         return f"HATA: Klasör bulunamadı: {base}"
 
+    base = base.resolve()
     act = "undo" if undo else (action or "organize").strip().lower()
     if act == "undo":
-        return _undo_sort(base)
+        return _undo_sort(base, dry_run)
     if act == "report":
         return _folder_report(base)
 
+    if act != "organize":
+        return "HATA: Geçersiz işlem."
     gb = (group_by or "type").strip().lower()
     if gb not in ("type", "date", "type_date"):
         return "HATA: Geçersiz group_by. Değerler: type, date, type_date."
     cutoff_ts = (time.time() - float(min_age_days) * 86400) if min_age_days and min_age_days > 0 else 0.0
 
     counts: Counter[str] = Counter()
-    moved: list[dict[str, str]] = []
+    planned = []
+    reserved = set()
     skipped = 0
     skipped_age = 0
     for item in sorted(base.iterdir(), key=lambda p: p.name.lower()):
-        if item.is_dir() or item.name.startswith("."):
+        if item.is_symlink() or not item.is_file() or item.name.startswith("."):
             continue
         if item.suffix.lower() in SKIP_SUFFIXES:
             skipped += 1
@@ -202,22 +243,41 @@ def run(
         counts[label] += 1
         if not dry_run:
             dest_dir = base / sub_rel
-            dest_dir.mkdir(parents=True, exist_ok=True)
+            if dest_dir.resolve() != dest_dir or not dest_dir.is_relative_to(base):
+                return "HATA: Bağlantılı hedef klasöre taşıma yapılmadı."
             dest = _unique_dest(dest_dir, item.name)
-            shutil.move(str(item), str(dest))
-            moved.append({"from": str(item), "to": str(dest)})
+            n = 1
+            while dest in reserved or os.path.lexists(dest):
+                dest = dest_dir / f"{item.stem}_{n}{item.suffix}"
+                n += 1
+            reserved.add(dest)
+            created = [d.name for d in (dest_dir, dest_dir.parent) if not d.exists()]
+            planned.append({"from": str(item), "to": str(dest), "created": created})
 
     total = sum(counts.values())
     if total == 0:
         return f"{base} içinde düzenlenecek dosya yok." + (f" ({skipped} yarım indirme atlandı)" if skipped else "")
-    if not dry_run and moved:
+    if planned:
+        log_path = base / LOG_NAME
         try:
-            log_path = base / LOG_NAME
             batches = _load_history(log_path) if log_path.is_file() else []
-            batches.append(moved)
-            log_path.write_text(json.dumps(batches[-10:], ensure_ascii=False, indent=2), encoding="utf-8")
-        except OSError:
-            pass
+            _validate(base, batches)
+            _save_history(log_path, batches[-9:] + [planned])
+        except (OSError, ValueError, RuntimeError):
+            return "HATA: Geri alma kaydı hazırlanamadı. Dosyalar taşınmadı."
+        for index, entry in enumerate(planned):
+            dest = Path(entry["to"])
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if dest.parent.resolve() != dest.parent or os.path.lexists(dest):
+                    raise FileExistsError(str(dest))
+                Path(entry["from"]).rename(dest)
+            except OSError as exc:
+                try:
+                    _save_history(log_path, batches[-9:] + [planned[:index]] if index else batches)
+                except OSError:
+                    return f"HATA: {index} dosya taşındı. Geri alma kaydı güncellenemedi."
+                return f"HATA: {index} dosya taşındı, işlem durdu: {exc}"
     summary = ", ".join(f"{cat}: {n}" for cat, n in sorted(counts.items()))
     prefix = "[Önizleme] Düzenlenecek" if dry_run else "Düzenlendi"
     tails: list[str] = []
