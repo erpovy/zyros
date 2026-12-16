@@ -215,7 +215,8 @@ def zonos_server_alive() -> bool:
             resp = httpx.get(base + path, timeout=0.6)
             if resp.status_code < 500 and resp.status_code != 404:
                 return True
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ImportError):
+            # HTTPX'in isteğe bağlı SOCKS desteği kurulu olmayabilir.
             return False
     return False
 
@@ -594,6 +595,14 @@ _STRIP_CATS = frozenset({"So", "Sk", "Cf"})
 _KEEP_SYMBOLS = frozenset({"°"})
 
 
+def spoken_units(text: str) -> str:
+    text = re.sub(r"(?<!\w)%\s*(\d+(?:,\d+)?)", r"yüzde \1", text)
+    text = re.sub(r"(?<![\w.])(\d+(?:,\d+)?)\s*₺", r"\1 Türk lirası", text)
+    text = re.sub(r"\b(\d+(?:,\d+)?)\s*(GB|MB|KB)\b",
+                  lambda m: m[1] + " " + {"GB": "gigabayt", "MB": "megabayt", "KB": "kilobayt"}[m[2]], text)
+    return text
+
+
 def clean_for_speech(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     text = _THINK_RE.sub(" ", text)
@@ -890,7 +899,7 @@ class Speaker:
             for sentence in parts:
                 if self._stop.is_set():
                     break
-                audio, rate = self.synthesize(sentence)
+                audio, rate = self.synthesize(spoken_units(sentence))
                 if playing is not None:
                     playing.result()
                 if self._stop.is_set():
