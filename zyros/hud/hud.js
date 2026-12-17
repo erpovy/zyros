@@ -64,6 +64,7 @@
     delete_skill: "Yeteneği kaldır",
     install_package: "Paket kur",
     look_at_screen: "Ekranı gör",
+    wait_for_element: "Ekran öğesini bekle",
     list_screen_elements: "Arayüz öğelerini tara",
     read_screen_text: "Ekrandaki metni oku (OCR)",
     locate_on_screen: "Ekranda konum bul",
@@ -125,7 +126,7 @@
 
   const SEARCH_TOOLS = new Set([
     "web_search", "fetch_page", "look_at_screen", "read_screen_text",
-    "list_screen_elements", "locate_on_screen", "skill_hizli_dosya_bul",
+    "list_screen_elements", "wait_for_element", "locate_on_screen", "skill_hizli_dosya_bul",
     "skill_hava_durumu", "skill_doviz_altin", "skill_ag_hiz_testi",
     "skill_cevirmen_sozluk", "skill_haber_rss_ozet",
   ]);
@@ -169,7 +170,7 @@
 
   function orbStateForTool(name) {
     if (!name) return "thinking";
-    if (name === "look_at_screen" || name === "read_screen_text" || name === "list_screen_elements" || name === "locate_on_screen" || name === "screenshot" || name === "skill_ekran_parlaklik" || name === "skill_ekran_kayit_ocr" || name === "skill_gorsel_islem") {
+    if (name === "look_at_screen" || name === "read_screen_text" || name === "list_screen_elements" || name === "wait_for_element" || name === "locate_on_screen" || name === "screenshot" || name === "skill_ekran_parlaklik" || name === "skill_ekran_kayit_ocr" || name === "skill_gorsel_islem") {
       return "vision";
     }
     if (name === "skill_spotify_play" || name === "skill_youtube_play" || name === "media_key" || name === "set_volume" || name === "skill_ses_ve_cihaz") {
@@ -531,7 +532,7 @@
     if (name === "web_search" || name === "fetch_page" || name === "list_dir" || name === "skill_hizli_dosya_bul" || name === "skill_hava_durumu" || name === "skill_doviz_altin" || name === "skill_cevirmen_sozluk" || name === "skill_haber_rss_ozet") {
       return { verb: "Ara", chip: chip || toolLabel(name), iconId: "i-search", kind: "search" };
     }
-    if (name === "look_at_screen" || name === "read_screen_text" || name === "list_screen_elements" || name === "locate_on_screen" || name === "skill_ekran_kayit_ocr") {
+    if (name === "look_at_screen" || name === "read_screen_text" || name === "list_screen_elements" || name === "wait_for_element" || name === "locate_on_screen" || name === "skill_ekran_kayit_ocr") {
       return { verb: "Ekran", chip: chip || toolLabel(name), iconId: "i-eye", kind: "vision" };
     }
     if (name?.startsWith("skill_")) return { verb: toolLabel(name).replace(/^Yetenek:\s*/, ""), chip, iconId: "i-sparkle", kind: "other" };
