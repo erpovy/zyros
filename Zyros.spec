@@ -15,7 +15,8 @@ datas = [
 for asset in (ROOT / "zyros" / "builtin_skills").glob("*/*"):
     if asset.name in {"skill.py", "meta.json"}:
         datas.append((str(asset), str(asset.parent.relative_to(ROOT))))
-binaries = []
+datas += collect_data_files("docx") + collect_data_files("pypdfium2_raw") + collect_data_files("pypdfium2")
+binaries = collect_dynamic_libs("pypdfium2_raw")
 hiddenimports = [
     "zyros.skill_runner",
     "zyros.setup_deps",
