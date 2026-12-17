@@ -425,6 +425,11 @@ class AutomationManager:
             del patterns[:-40]
             self._write()
 
+    @property
+    def learning_enabled(self):
+        with self._lock:
+            return bool(self._data.get("learning"))
+
     def status(self):
         with self._lock:
             suggestions = [p for p in reversed(self._data.get("patterns", []))

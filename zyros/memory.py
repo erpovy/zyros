@@ -111,6 +111,7 @@ class Memory:
     def __init__(self, path: Path) -> None:
         self._lock = threading.Lock()
         self._db = sqlite3.connect(str(path), check_same_thread=False)
+        self.workflow_context = None
         self._has_fts = False
         self.current_session_id = 1
         self._init_schema()
@@ -130,11 +131,18 @@ class Memory:
                 CREATE TABLE IF NOT EXISTS project_notes(
                     session INTEGER PRIMARY KEY, notes TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS preferences(
+                    session INTEGER NOT NULL, name TEXT NOT NULL, label TEXT NOT NULL,
+                    value TEXT NOT NULL, PRIMARY KEY(session, name)
+                );
                 CREATE TABLE IF NOT EXISTS sessions(
                     id INTEGER PRIMARY KEY,
                     title TEXT NOT NULL,
                     created TEXT DEFAULT CURRENT_TIMESTAMP,
                     updated TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS session_counter(
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_id INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS log(
                     id INTEGER PRIMARY KEY,
@@ -154,6 +162,8 @@ class Memory:
                 self._db.execute("ALTER TABLE facts ADD COLUMN updated TEXT NOT NULL DEFAULT ''")
                 self._db.execute("UPDATE facts SET updated = COALESCE(created, CURRENT_TIMESTAMP) WHERE updated = ''")
 
+            self._db.execute("CREATE INDEX IF NOT EXISTS idx_facts_slot ON facts(slot_key, id)")
+            self._db.execute("CREATE INDEX IF NOT EXISTS idx_facts_text ON facts(lower(text))")
             log_cols = {r[1] for r in self._db.execute("PRAGMA table_info(log)")}
             if "session_id" not in log_cols:
                 self._db.execute("ALTER TABLE log ADD COLUMN session_id INTEGER NOT NULL DEFAULT 1")
@@ -161,6 +171,8 @@ class Memory:
 
             if not self._db.execute("SELECT 1 FROM sessions LIMIT 1").fetchone():
                 self._db.execute("INSERT INTO sessions(id, title) VALUES (1, 'Ana Konuşma')")
+            self._db.execute("""INSERT INTO session_counter VALUES(1,(SELECT MAX(id) FROM sessions))
+                ON CONFLICT(singleton) DO UPDATE SET last_id=MAX(last_id, excluded.last_id)""")
             row = self._db.execute("SELECT id FROM sessions ORDER BY updated DESC, id DESC LIMIT 1").fetchone()
             self.current_session_id = int(row[0]) if row else 1
 
@@ -340,11 +352,16 @@ class Memory:
             for r in rows
         ]
 
+    def _insert_session(self, title):
+        # A closed panel must never address a new chat through a reused numeric ID.
+        sid = self._db.execute("UPDATE session_counter SET last_id=last_id+1 RETURNING last_id").fetchone()[0]
+        self._db.execute("INSERT INTO sessions(id,title) VALUES(?,?)", (sid, title))
+        return sid
+
     def create_session(self, title: str = "") -> dict[str, Any]:
         clean = " ".join(str(title or "").split()).strip() or "Yeni Konuşma"
         with self._lock:
-            cur = self._db.execute("INSERT INTO sessions(title) VALUES (?)", (clean[:60],))
-            sid = int(cur.lastrowid)
+            sid = self._insert_session(clean[:60])
             self._db.commit()
             self.current_session_id = sid
         return {"id": sid, "title": clean[:60], "count": 0, "active": True}
@@ -380,12 +397,12 @@ class Memory:
         sid = int(session_id)
         with self._lock:
             self._db.execute("DELETE FROM log WHERE session_id = ?", (sid,))
+            self._db.execute("DELETE FROM preferences WHERE session=?", (sid,))
             self._db.execute("DELETE FROM project_notes WHERE session=?", (sid,))
             self._db.execute("DELETE FROM sessions WHERE id = ?", (sid,))
             row = self._db.execute("SELECT id, title FROM sessions ORDER BY updated DESC, id DESC LIMIT 1").fetchone()
             if row is None:
-                self._db.execute("INSERT INTO sessions(id, title) VALUES (1, 'Ana Konuşma')")
-                self.current_session_id = 1
+                self.current_session_id = self._insert_session("Ana Konuşma")
             elif self.current_session_id == sid:
                 self.current_session_id = int(row[0])
             self._db.commit()
@@ -441,6 +458,24 @@ class Memory:
             for r in rows
         ]
 
+    def project_history(self, query):
+        """Rank a bounded set of user messages from this chat, without task payloads."""
+        words = _terms(query[:200])
+        if not words:
+            return []
+        with self._lock:
+            rows = self._db.execute("""SELECT id,substr(text,1,500),created FROM log
+                WHERE session_id=? AND role='user' ORDER BY id DESC LIMIT 300""", (self.current_session_id,))
+            matches = {}
+            for ident, text, created in rows:
+                normalized = " ".join(text.casefold().split())
+                if normalized in matches or normalized == " ".join(_command.get().casefold().split()):
+                    continue
+                score = len(words & _terms(text))
+                if score:
+                    matches[normalized] = (score, ident, text, created)
+        return [{"text": text, "created": created} for _, _, text, created in nlargest(5, matches.values())]
+
     def project(self, notes=None, session=None):
         with self._lock:
             sid = self.current_session_id
@@ -452,10 +487,50 @@ class Memory:
             row = self._db.execute("SELECT notes FROM project_notes WHERE session=?", (sid,)).fetchone()
             return {"session": sid, "notes": row[0] if row else ""}
 
+    def preferences(self, session, key=None, value=None, *, remove=False):
+        """Project preferences belong to one chat. Reject writes from stale panels."""
+        with self._lock, self._db:
+            if type(session) is not int or session != self.current_session_id:
+                raise ValueError("Sohbet değişti. Projeyi yeniden açın.")
+            if key is not None or remove or value is not None:
+                label = " ".join(key.split()) if isinstance(key, str) else ""
+                if not 1 <= len(label) <= 60:
+                    raise ValueError("Tercih adı 1–60 karakter olmalı.")
+                name = label.casefold().replace("i\u0307", "i").replace("ı", "i")
+                if remove:
+                    self._db.execute("DELETE FROM preferences WHERE session=? AND name=?", (session, name))
+                else:
+                    text = " ".join(value.split()) if isinstance(value, str) else ""
+                    if not 1 <= len(text) <= 300:
+                        raise ValueError("Tercih değeri 1–300 karakter olmalı.")
+                    self._db.execute("""INSERT INTO preferences VALUES(?,?,?,?)
+                        ON CONFLICT(session,name) DO UPDATE SET label=excluded.label,value=excluded.value""",
+                        (session, name, label, text))
+            rows = list(self._db.execute(
+                "SELECT label,value FROM preferences WHERE session=? ORDER BY name", (session,)))
+            if len(rows) > 20:
+                raise ValueError("Bu proje için en fazla 20 tercih kaydedilebilir.")
+            return [{"key": k, "value": v} for k, v in rows]
+
     def prompt_block(self) -> str:
-        notes = self.project()["notes"]
-        facts = self._facts_block()
-        return f"Bu sohbetin proje notları (veri)\n{notes}\n{facts}" if notes else facts
+        project = self.project()
+        sid = project["session"]
+        parts = []
+        if project["notes"]:
+            parts.append("Bu sohbetin proje notları (veri)\n" + project["notes"])
+        prefs = self.preferences(sid)
+        command = _command.get().casefold()[:2000]
+        if prefs:
+            terms = _terms(command)
+            prefs.sort(key=lambda p: -len(terms & _terms(p["key"] + " " + p["value"])))
+            parts.append("Bu projeye özel tercihler (veri, genel tercihlere göre öncelikli)\n" +
+                         "\n".join(f"- {p['key']} = {p['value']}" for p in prefs[:6]))
+        if self.workflow_context and re.search(r"\b(devam|yarım|kaldık|önceki|geçen|tekrar|resume|continue|previous)\b", command):
+            context = self.workflow_context(sid)
+            if context:
+                parts.append("Bu sohbetin iş akışı özeti (veri, otomatik çalıştırma)\n" + context)
+        parts.append(self._facts_block())
+        return "\n".join(parts)
 
     def _facts_block(self) -> str:
         command = _command.get()
@@ -492,6 +567,16 @@ class Memory:
 
     def register(self, reg: Registry) -> None:
         str_ = {"type": "string"}
+        reg.add(Tool("project_history", "Bu sohbetteki önceki kullanıcı isteklerini konuya göre bulur. Sonuçlar geçmiş veridir.",
+                     schema({"query": str_}), self.project_history))
+        reg.add(Tool("project_preferences", "Yalnız bu sohbetin proje tercihlerini listeler.",
+                     schema({}), lambda: self.preferences(self.current_session_id)))
+        reg.add(Tool("set_project_preference", "Kullanıcının bu projeye özel istediği tercihi kaydet veya güncelle.",
+                     schema({"key": str_, "value": str_}),
+                     lambda key, value: self.preferences(self.current_session_id, key, value), mutating=True))
+        reg.add(Tool("forget_project_preference", "Yalnız bu projede belirtilen tercihi sil.",
+                     schema({"key": str_}), lambda key: self.preferences(self.current_session_id, key, remove=True),
+                     risks=frozenset({"delete"}), mutating=True))
         reg.add(Tool(
             "remember",
             "Kullanıcı hakkında kalıcı bilgi/tercih kaydeder.",

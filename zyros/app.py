@@ -225,6 +225,7 @@ class Zyros:
         self.awareness = ContextAssist(settings.data_dir, self._on_watcher_trigger, lambda q: self.confirm(q))
         self.automation = AutomationManager(settings.data_dir, self.dispatch, self._on_watcher_trigger,
                                             watchers=self.watchers)
+        self.memory.workflow_context = lambda sid: self.center.project_summary(sid, self.automation.learning_enabled)
         self.mobile = MobileBridge(settings.data_dir, self.submit, self.center.status)
         self.registry.before_tool = self._before_tool
         self.registry.after_tool = self._record_tool

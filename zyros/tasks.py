@@ -91,6 +91,7 @@ class TaskCenter:
                     id INTEGER PRIMARY KEY, job TEXT REFERENCES jobs(id) ON DELETE CASCADE,
                     tool TEXT, ok INTEGER, elapsed REAL, detail TEXT, dest TEXT,
                     original TEXT, digest TEXT, backup BLOB, undone INTEGER DEFAULT 0);
+                CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs(session,created DESC);
                 CREATE INDEX IF NOT EXISTS events_job ON events(job);
             """)
             if "step_no" not in {row["name"] for row in db.execute("PRAGMA table_info(events)")}:
@@ -197,6 +198,34 @@ class TaskCenter:
                     total=len(tools), next_tool=tools[pos] if pos < len(tools) else None,
                     resumable=bool(row["retryable"] and row["status"] in
                                    ("paused", "interrupted", "failed", "cancelled")))
+
+    def project_summary(self, session, learning=False):
+        """Use tool names only. Never include arguments, paths, results or job titles."""
+        with self.db() as db:
+            pending = db.execute("""SELECT id,status,cursor,retryable,steps FROM jobs
+                WHERE session=? AND steps!='[]' AND status IN ('paused','failed','interrupted','cancelled')
+                ORDER BY created DESC LIMIT 1""", (session,)).fetchone()
+            done = db.execute("""SELECT steps FROM jobs WHERE session=? AND status='done' AND steps!='[]'
+                AND NOT EXISTS (SELECT 1 FROM events WHERE job=jobs.id AND undone=1)
+                ORDER BY created DESC LIMIT ?""", (session, 50 if learning else 1)).fetchall()
+        lines = []
+        if pending:
+            steps = json.loads(pending["steps"])
+            pos = pending["cursor"]
+            state = "devam edilebilir" if pending["retryable"] else "önce sonucu kontrol et"
+            tool = steps[pos]["tool"] if pos < len(steps) else "—"
+            lines.append(f"{pending['status']} • {pos}/{len(steps)} • {tool} • {state} • {pending['id']}")
+        if done:
+            from collections import Counter
+            patterns = Counter(tuple(s["tool"] for s in json.loads(row["steps"])) for row in done)
+            latest = next(iter(patterns))
+            lines.append("Son tamamlanan işlem • " + " → ".join(latest[:8]))
+            if learning:
+                for tools, count in patterns.most_common():
+                    if count >= 3 and len(tools) > 1:
+                        lines.append(f"Otomasyon önerisi • {count} kez • " + " → ".join(tools[:8]))
+                        break
+        return "\n".join(lines)[:900]
 
     def history(self, session):
         with self.db() as db:

@@ -104,6 +104,14 @@ class Studio:
     def action(self, action, data):
         app = self.app
         sid = app.memory.current_session_id
+        if action == "preferences":
+            operation = data.get("operation", "list")
+            if operation not in ("list", "save", "remove"):
+                raise ValueError("Geçersiz tercih işlemi.")
+            args = {} if operation == "list" else dict(key=data.get("key", ""),
+                value=data.get("value"), remove=operation == "remove")
+            items = app.memory.preferences(data.get("session"), **args)
+            return {"items": items, "summary": app.center.project_summary(sid, app.automation.learning_enabled)}
         if action == "project":
             return app.memory.project(data.get("notes"), data.get("session"))
         if action == "budget":
