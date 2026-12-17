@@ -115,7 +115,7 @@ class Studio:
             if not 1 <= len(queries) <= 5 or any(len(q) > 200 for q in queries):
                 raise ValueError("En fazla 5 kısa sorgu girin.")
             return app.dispatch("Web araştırması", [
-                {"tool": "skill_tarayici_asistan", "args": {"action": "research", "query": q}}
+                {"tool": "web_search", "args": {"query": q}}
                 for q in queries])
         with self.lock:
             if action == "list":

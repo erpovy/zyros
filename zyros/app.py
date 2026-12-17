@@ -241,7 +241,8 @@ class Zyros:
     def boot(self) -> None:
         self._boot_step(6, "sistemler başlatılıyor", "Araçlar ve hafıza kaydediliyor", ceil=18)
         self.state("booting", "Sistemler başlatılıyor")
-        from zyros import office
+        from zyros import office, web
+        web.register(self.registry, self._task_cancel)
         system_tools.register(self.registry)
         office.register(self.registry, self._task_cancel)
         self._register_vision()

@@ -17,7 +17,7 @@ from typing import Any
 
 from zyros.tools.registry import ReadResult, Registry, Tool, TransientFailure, schema
 
-FILE_OUTPUTS = {"office_batch", "write_file", "move_path", "skill_word_belge", "skill_excel_islem", "skill_eposta_asistan"}
+FILE_OUTPUTS = {"web_export", "office_batch", "write_file", "move_path", "skill_word_belge", "skill_excel_islem", "skill_eposta_asistan"}
 FILE_INPUTS = {"read_file": "path", "move_path": "source"}
 
 
@@ -67,7 +67,7 @@ def _snapshot(name: str, args: dict) -> tuple[Path, Path | None, bytes | None] |
             return dest, None, dest.read_bytes()
     if name == "office_batch" and args.get("action") in ("products", "organize"):
         return None
-    if name in ("office_batch", "skill_word_belge", "skill_excel_islem", "skill_eposta_asistan") and args.get("destination"):
+    if name in ("web_export", "office_batch", "skill_word_belge", "skill_excel_islem", "skill_eposta_asistan") and args.get("destination"):
         dest = _path(args["destination"])
         if not os.path.lexists(dest):
             return dest, None, None
@@ -305,7 +305,7 @@ class TaskCenter:
             return
         started, snapshot, cursor, expected = start
         ok = not failure(result)
-        detail = result[:2000] if ok and name == "skill_tarayici_asistan" and self.in_workflow else ("" if ok else result[:300])
+        detail = result[:2000] if ok and name in ("skill_tarayici_asistan", "web_search", "web_research") and self.in_workflow else ("" if ok else result[:300])
         dest = original = digest = backup = None
         if ok and snapshot:
             target, source, previous = snapshot

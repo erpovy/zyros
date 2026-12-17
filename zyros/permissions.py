@@ -14,7 +14,7 @@ READ_ACTIONS = {
     "skill_toplanti_asistan": {"transcribe", "tasks"},
     "skill_github_proje": {"status"},
     "skill_kod_incele": {"analyze", "explain"},
-    "skill_tarayici_asistan": {"tabs", "research"},
+    "skill_tarayici_asistan": {"tabs", "research", "wait", "extract", "links", "table"},
     "skill_akilli_yedek": {"preview", "list", "verify"},
     "skill_medya_donustur": set(),
     "skill_ag_tanilama": {"status", "quality"},
