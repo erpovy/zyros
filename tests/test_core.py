@@ -1041,6 +1041,7 @@ def test_click_element_and_type_into_actions_and_safety(monkeypatch):
     from zyros import app, vision
 
     actions = []
+    monkeypatch.setattr(vision, "_foreground", lambda: 1)
     fake_pyautogui = types.SimpleNamespace(
         click=lambda x, y, clicks=1, button="left": actions.append(("click", x, y, clicks, button)),
         hotkey=lambda *keys: actions.append(("hotkey", keys)),
