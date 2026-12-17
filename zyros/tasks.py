@@ -17,7 +17,7 @@ from typing import Any
 
 from zyros.tools.registry import ReadResult, Registry, Tool, TransientFailure, schema
 
-FILE_OUTPUTS = {"write_file", "move_path", "skill_word_belge", "skill_excel_islem", "skill_eposta_asistan"}
+FILE_OUTPUTS = {"office_batch", "write_file", "move_path", "skill_word_belge", "skill_excel_islem", "skill_eposta_asistan"}
 FILE_INPUTS = {"read_file": "path", "move_path": "source"}
 
 
@@ -65,7 +65,9 @@ def _snapshot(name: str, args: dict) -> tuple[Path, Path | None, bytes | None] |
             return dest, None, None
         if dest.is_file() and not dest.is_symlink() and dest.stat().st_size <= 2_000_000:
             return dest, None, dest.read_bytes()
-    if name in ("skill_word_belge", "skill_excel_islem", "skill_eposta_asistan") and args.get("destination"):
+    if name == "office_batch" and args.get("action") in ("products", "organize"):
+        return None
+    if name in ("office_batch", "skill_word_belge", "skill_excel_islem", "skill_eposta_asistan") and args.get("destination"):
         dest = _path(args["destination"])
         if not os.path.lexists(dest):
             return dest, None, None
@@ -385,6 +387,9 @@ def validate_steps(steps: list[dict], registry: Registry):
             if (not key or key in args or type(ref) is not int or not 1 <= ref <= len(parsed)
                     or parsed[ref - 1]["tool"] not in FILE_OUTPUTS):
                 raise ValueError(f"{len(parsed)+1}. adım için geçersiz dosya bağlantısı.")
+            parent = parsed[ref - 1]
+            if parent["tool"] == "office_batch" and parent["args"].get("action") in ("products", "organize"):
+                raise ValueError("Bir klasör çıktısı tek dosya olarak bağlanamaz.")
             supplied.add(key)
             item["from_step"] = ref
         if any(key not in supplied for key in tool.parameters.get("required", [])):
