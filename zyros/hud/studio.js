@@ -62,7 +62,7 @@
   let timer, session, generation = 0;
   const panel = $("panel");
   const tabs = {
-    project: "Proje", plan: "Planla", files: "Dosyalar", web: "Web", connect: "Posta ve takvim", style: "Görünüm"
+    project: "Proje", preferences: "Proje hafızası", plan: "Planla", files: "Dosyalar", web: "Web", connect: "Posta ve takvim", style: "Görünüm"
   };
   function input(label, type = "text", value = "") {
     const l = el("label", label);
@@ -91,6 +91,37 @@
         session = await call("project", {session: session.session, notes: notes.value});
         note("Proje notları kaydedildi.");
       }), btn("Ses ve ekran", () => open("awareness")), btn("İş akışları", () => open("automation")));
+    } else if (key === "preferences") {
+      const sid = session.session;
+      panel.append(el("div", "Bu tercihler yalnız bu sohbette modele iletilir. Parola veya anahtar yazmayın.", "lab-muted"));
+      const name = input("Tercih adı (ör. Dosya biçimi)");
+      const value = input("Tercih (ör. Tabloları Excel olarak kaydet)");
+      name.maxLength = 60;
+      value.maxLength = 300;
+      const list = el("div", "", "lab-list");
+      let request = 0;
+      async function refresh(operation, key, text) {
+        const seq = ++request;
+        const data = await call("preferences", {session:sid, operation, key, value:text});
+        if (!list.isConnected || session.session !== sid || seq !== request) return;
+        list.replaceChildren();
+        if (operation === "save") name.value = value.value = "";
+        for (const line of data.summary.split("\n").filter(Boolean)) {
+          list.append(el("p", line, "lab-muted"));
+        }
+        if (!data.items.length) list.append(el("p", "Henüz proje tercihi yok.", "lab-muted"));
+        for (const item of data.items) {
+          const row = el("div", "", "lab-row");
+          row.append(el("span", item.key + " • " + item.value),
+            btn("Düzenle", () => { name.value = item.key; value.value = item.value; value.focus(); }),
+            btn("Sil", () => refresh("remove", item.key)));
+          list.append(row);
+        }
+      }
+      actions(btn("Kaydet", () => refresh("save", name.value, value.value)),
+              btn("Görev Merkezi", () => open("tasks")), btn("Otomasyonlar", () => open("automation")));
+      panel.append(list);
+      refresh("list").catch(e => note(e.message || String(e)));
     } else if (key === "plan") {
       const text = input("Hedefini yaz. Adımları satır, noktalı virgül veya “sonra” ile ayırabilirsin.", "area");
       const list = el("ol", "");
