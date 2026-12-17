@@ -664,45 +664,157 @@ def _foreground():
     return user32.GetForegroundWindow()
 
 
-def click_element(see, target: str, area: str = "window", clicks: int = 1, button: str = "left") -> str:
-    """Ekrandaki bir öğeyi otomatik bulup doğrudan tıklar."""
+REGIONS = ("all", "left", "right", "top", "bottom")
+
+
+def _region_bounds(win, region):
+    x, y, w, h = win.left, win.top, win.width, win.height
+    left = x + (w // 2 if region == "right" else 0)
+    top = y + (h // 2 if region == "bottom" else 0)
+    right = x + (w // 2 if region == "left" else w)
+    bottom = y + (h // 2 if region == "top" else h)
+    return left, top, right, bottom
+
+
+def _window_at(x, y):
+    user = _user32()
+    user.WindowFromPoint.argtypes = [wintypes.POINT]
+    user.WindowFromPoint.restype = wintypes.HWND
+    user.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user.GetAncestor.restype = wintypes.HWND
+    hwnd = user.WindowFromPoint(wintypes.POINT(x, y))
+    return user.GetAncestor(hwnd, 2) if hwnd else None  # GA_ROOT
+
+
+def _observe(win, target, region, prefer_input, deadline):
+    from zyros import ocr
+    bounds = _region_bounds(win, region)
+    left, top, right, bottom = bounds
+    try:
+        items = uia_elements(win._hWnd)
+    except Exception:
+        log.debug("UIA okunamadı", exc_info=True)
+        items = []
+    matches = [e for e in items if left <= e.center[0] < right and top <= e.center[1] < bottom]
+    el = best_element(matches, target, prefer_input, strict=True)
+    if el:
+        return el.name, el.rect, "UIA"
+    if time.monotonic() >= deadline or _foreground() != win._hWnd:
+        return None
+    image, x, y, w, h, _, hwnd = _grab("window")
+    remaining = deadline - time.monotonic()
+    if hwnd != win._hWnd or remaining <= 0:
+        return None
+    lines = ocr.recognize_image(image, origin=(x, y), screen_size=(w, h), timeout=min(3, remaining))
+    match = ocr.find_text(lines, target, strict=True, bounds=bounds)
+    if match:
+        return match[0], match[1], "OCR"
+    return None
+
+
+def _stable_target(target, region, timeout, cancel, prefer_input=False):
+    if not isinstance(target, str) or not _clean(target) or region not in REGIONS:
+        return "HATA: Geçerli hedef adı ve pencere bölgesi gerekli."
+    if type(timeout) is not int or not 1 <= timeout <= 20:
+        return "HATA: Bekleme süresi 1–20 saniye olmalı."
+    cancel = cancel or threading.Event()
+    deadline = time.monotonic() + timeout
     initial = _foreground()
-    res = resolve_target(see, target, area, prefer_input=False)
+    previous = None
+    while not cancel.is_set() and time.monotonic() < deadline:
+        win = target_window()
+        if not initial or not win or win._hWnd != initial or _foreground() != initial:
+            return "HATA: Beklenen pencere etkin değil."
+        try:
+            current = _observe(win, target, region, prefer_input, deadline)
+        except AmbiguousTarget:
+            return "HATA: Birden fazla eşleşme bulundu. Bölge veya daha açık bir ad belirtin."
+        if cancel.is_set() or time.monotonic() >= deadline:
+            break
+        if _foreground() != initial:
+            return "HATA: Beklerken pencere değişti."
+        if current and current == previous:
+            name, rect, source = current
+            x, y = UiElement(name, rect).center
+            if _window_at(x, y) == initial:
+                return x, y, source
+        previous = current
+        cancel.wait(min(0.2, max(0, deadline - time.monotonic())))
+    if cancel.is_set():
+        return "HATA: Bekleme iptal edildi."
+    return "HATA: Hedef süre içinde görünür ve sabit hale gelmedi."
+
+
+def wait_for_element(target, region="all", timeout=8, cancel=None):
+    found = _stable_target(target, region, timeout, cancel)
+    if isinstance(found, str):
+        return found
+    x, y, source = found
+    return f"'{target}' doğrulandı (x={x}, y={y}, {source}, {region})."
+
+
+def _input_target(see, target, area, region, cancel, prefer_input):
+    if area not in ("window", "screen") or (area == "screen" and region != "all"):
+        return "HATA: Bölge seçimi yalnız pencere modunda kullanılabilir."
+    if cancel and cancel.is_set():
+        return "HATA: İşlem iptal edildi."
+    initial = _foreground()
+    if region == "all":
+        res = resolve_target(see, target, area, prefer_input=prefer_input)
+    else:
+        res = _stable_target(target, region, 6, cancel, prefer_input)
     if isinstance(res, str):
         return res
     if not initial or initial != _foreground():
         return "HATA: Hedef aranırken etkin pencere değişti."
     x, y, source = res
+    owner = _window_at(x, y)
+    if not owner or (area == "window" and owner != initial):
+        return "HATA: Hedef başka bir pencerenin altında veya ekran dışında."
+    if cancel and cancel.is_set():
+        return "HATA: İşlem iptal edildi."
+    return x, y, source, owner
+
+
+def click_element(see, target: str, area: str = "window", clicks: int = 1, button: str = "left",
+                 region: str = "all", cancel=None) -> str:
+    """Ekrandaki bir öğeyi otomatik bulup doğrudan tıklar."""
     import pyautogui
+    res = _input_target(see, target, area, region, cancel, False)
+    if isinstance(res, str):
+        return res
+    x, y, source, _ = res
     pyautogui.click(x, y, clicks=max(1, min(int(clicks), 3)), button=button)
     time.sleep(0.25)
     return f"'{target}' tıklandı: ({x}, {y}) ({source})."
 
 
-def type_into(see, target: str, text: str, submit: bool = False, clear: bool = True, area: str = "window") -> str:
+def type_into(see, target: str, text: str, submit: bool = False, clear: bool = True, area: str = "window",
+                 region: str = "all", cancel=None) -> str:
     """Ekrandaki arama/metin kutusunu bulup tıklar, temizler, metni yazar ve istenirse Enter'a basar."""
-    initial = _foreground()
-    res = resolve_target(see, target, area, prefer_input=True)
+    import pyautogui
+    res = _input_target(see, target, area, region, cancel, True)
     if isinstance(res, str):
         return res
-    if not initial or initial != _foreground():
-        return "HATA: Hedef aranırken etkin pencere değişti."
-    x, y, source = res
-    import pyautogui
+    x, y, source, owner = res
     from zyros.tools import system as system_tools
     pyautogui.click(x, y)
     focused = _foreground()
     time.sleep(0.15)
-    if not focused or focused != _foreground():
+    if focused != owner or focused != _foreground() or (cancel and cancel.is_set()):
         return "HATA: Yazmadan önce pencere değişti."
     if clear:
         pyautogui.hotkey("ctrl", "a")
         time.sleep(0.05)
-        if focused != _foreground():
+        if focused != _foreground() or (cancel and cancel.is_set()):
             return "HATA: Seçim sırasında pencere değişti."
         pyautogui.press("backspace")
         time.sleep(0.05)
-    if focused != _foreground():
+    if focused != _foreground() or (cancel and cancel.is_set()):
         return "HATA: Yazmadan önce pencere değişti."
-    system_tools.type_text(text, submit=submit)
+    system_tools.type_text(text, submit=False)
+    if submit:
+        if focused != _foreground() or (cancel and cancel.is_set()):
+            return "HATA: Metin yapıştırıldı ancak Enter gönderilmedi. Alanı kontrol edin."
+        pyautogui.press("enter")
     return f"'{target}' alanına yazıldı ({x}, {y}) ({source})" + (" ve Enter'a basıldı." if submit else ".")

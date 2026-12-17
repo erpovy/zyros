@@ -1394,23 +1394,33 @@ class Zyros:
             "Ekranda bir öğenin (düğme, bağlantı, alan, simge) konumunu bulur ve mouse_click için ekran koordinatı verir.",
             schema({"target": {"type": "string"}, "area": area}, ["target"]),
             lambda target, area="window": vision.locate(see, target, area)))
+        region = {"type": "string", "enum": list(vision.REGIONS),
+                  "description": "Pencere bölgesi. Aynı adlı öğeleri ayırmak için kullan."}
+        self.registry.add(Tool(
+            "wait_for_element",
+            "Öndeki pencerede hedefin iki ardışık okumada aynı konumda görünmesini bekler. "
+            "UI Automation ve yerel OCR kullanır, tıklamaz. Örn. kayıt sonrası başarı metnini bekle.",
+            schema({"target": {"type": "string"}, "region": region,
+                    "timeout": {"type": "integer", "minimum": 1, "maximum": 20}}, ["target"]),
+            lambda target, region="all", timeout=8: vision.wait_for_element(
+                target, region, timeout, self._task_cancel)))
         self.registry.add(Tool(
             "click_element",
             "Ekrandaki bir öğeyi (düğme, şarkı, sekme, bağlantı, metin) otomatik bulup doğrudan tıklar "
             "(UIA → OCR → görsel). Çift tıklamak için clicks=2 ver.",
             schema({"target": {"type": "string"}, "area": area,
-                    "clicks": {"type": "integer"}, "button": {"type": "string"}}, ["target"]),
-            lambda target, area="window", clicks=1, button="left": vision.click_element(
-                see, target, area, clicks, button),
+                    "clicks": {"type": "integer"}, "button": {"type": "string"}, "region": region}, ["target"]),
+            lambda target, area="window", clicks=1, button="left", region="all": vision.click_element(
+                see, target, area, clicks, button, region, self._task_cancel),
             scan_args=True, dynamic_risks=system_tools._active_window_risk, uses_input=True, mutating=True))
         self.registry.add(Tool(
             "type_into",
             "Ekrandaki bir arama/metin kutusunu bulur, tıklar, temizler, metni yazar ve submit=true ise Enter'a basar. "
             "Uygulama içi arama ve mesaj yazma için ilk tercih.",
             schema({"target": {"type": "string"}, "text": {"type": "string"},
-                    "submit": {"type": "boolean"}, "clear": {"type": "boolean"}, "area": area}, ["target", "text"]),
-            lambda target, text, submit=False, clear=True, area="window": vision.type_into(
-                see, target, text, submit, clear, area),
+                    "submit": {"type": "boolean"}, "clear": {"type": "boolean"}, "area": area, "region": region}, ["target", "text"]),
+            lambda target, text, submit=False, clear=True, area="window", region="all": vision.type_into(
+                see, target, text, submit, clear, area, region, self._task_cancel),
             scan_args=True, dynamic_risks=system_tools._active_window_risk, uses_input=True, mutating=True))
 
     # --- girdi kilidi ----------------------------------------------------------

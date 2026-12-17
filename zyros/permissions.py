@@ -37,7 +37,7 @@ ASK_ACTIONS = {
     "skill_ekran_ceviri": {"translate"},
 }
 SCREEN = {"look_at_screen", "list_screen_elements", "read_screen_text", "screenshot", "locate_on_screen",
-          "highlight_ui_target",
+          "highlight_ui_target", "wait_for_element",
           "skill_ekran_kayit_ocr", "skill_ekran_ceviri"}
 
 

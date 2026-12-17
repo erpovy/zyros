@@ -234,7 +234,7 @@ class AmbiguousTarget(ValueError):
     """Birden fazla ayrı konum aynı hedefe uyuyor."""
 
 
-def find_text(lines: list[OcrLine], target: str, *, strict: bool = False) -> tuple[str, tuple[int, int, int, int]] | None:
+def find_text(lines: list[OcrLine], target: str, *, strict: bool = False, bounds=None) -> tuple[str, tuple[int, int, int, int]] | None:
     """OCR satır ve kelime gruplarında hedef metni arar; (metin, ekran_kutusu) döndürür."""
     goal = _clean(target)
     if not goal:
@@ -265,6 +265,10 @@ def find_text(lines: list[OcrLine], target: str, *, strict: bool = False) -> tup
             candidates.append((line.text, line.rect))
 
         for txt, rect in candidates:
+            if bounds:
+                x, y = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+                if not (bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3]):
+                    continue
             clean = _clean(txt)
             area = (rect[2] - rect[0]) * (rect[3] - rect[1])
             if len(clean) < 2 or area <= 0:

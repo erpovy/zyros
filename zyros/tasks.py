@@ -432,6 +432,17 @@ def validate_steps(steps: list[dict], registry: Registry):
         args = step.get("args", {})
         item = {"tool": name, "args": args}
         supplied = set(args)
+        if name in ("wait_for_element", "click_element", "type_into"):
+            from zyros.vision import REGIONS
+            region = args.get("region", "all")
+            area = args.get("area", "window")
+            timeout = args.get("timeout", 8)
+            if (not isinstance(args.get("target"), str) or not args["target"].strip()
+                    or region not in REGIONS or area not in ("window", "screen")
+                    or (area == "screen" and region != "all")
+                    or type(timeout) is not int or not 1 <= timeout <= 20
+                    or set(args) - set(tool.parameters["properties"])):
+                raise ValueError(f"{len(parsed)+1}. adımda geçersiz ekran hedefi veya bekleme süresi.")
         if name == "workflow_bundle":
             refs = args.get("steps")
             dest = args.get("destination")
