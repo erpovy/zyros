@@ -186,6 +186,7 @@ class Zyros:
         self._confirm_pending = False
         self._state = "booting"
         self.mic_paused = False
+        self._last_spoken_reply = None
         self.tts_muted = False
         self.pause_on_media = bool(prefs.load().get("pause_on_media", True))
         self.smart_vad = bool(prefs.load().get("smart_vad", True))
@@ -832,6 +833,7 @@ class Zyros:
                 # Son oturum silinirse veritabanı aynı kimlikle boş bir oturum açabilir.
                 replace = active_id != active_before or not self.memory.recent_log(1)
                 if replace:
+                    self._last_spoken_reply = None
                     self._plan_pending = self._plan_approved = False
                     if getattr(self, "routing", None):
                         self.routing.reset()
@@ -1229,6 +1231,7 @@ class Zyros:
                 state, result = self.center.run_steps(steps, cursor, self.registry, self.confirm,
                                                       self._task_cancel, progress)
             elif self.is_reset(job.title):
+                self._last_spoken_reply = None
                 self._plan_pending = self._plan_approved = False
                 self.routing.reset()
                 if self.brain:
@@ -1258,6 +1261,24 @@ class Zyros:
         else:
             self._plan_approved = False
         try:
+            if not attachments and " ".join(normalize(command).split()) in {
+                    "son cevabi tekrar oku", "son yaniti tekrar oku", "son cevabini tekrarla",
+                    "tekrar soyle", "bir daha soyle", "repeat your last answer", "say that again"}:
+                cached = getattr(self, "_last_spoken_reply", None)
+                if not self.speaker or self.tts_muted or not cached or cached[0] != self.memory.current_session_id:
+                    msg = "No spoken reply available." if language.ENGLISH else "Tekrarlanabilecek sesli yanıt yok."
+                    self.ui("log", {"text": msg})
+                    self.state("idle")
+                    return "failed", msg
+                if cancel_ev and cancel_ev.is_set():
+                    return "cancelled", TASK_CANCELLED_REPLY
+                self.state("speaking")
+                self.speaker.say(cached[1], on_level=lambda v: self.ui("voice", {"level": v}))
+                self.state("idle")
+                if cancel_ev and cancel_ev.is_set():
+                    return "cancelled", TASK_CANCELLED_REPLY
+                return "done", "Replayed." if language.ENGLISH else "Yanıt tekrar okundu."
+            self._last_spoken_reply = None
             from zyros.attachments import brain_supports_vision, prepare_attachments
             prep = prepare_attachments(attachments, brain_supports_vision(self.brain)) if attachments else None
             display_cmd = command if not (prep and prep.summary_labels) else f"{command}\n[Ekler: {', '.join(prep.summary_labels)}]"
@@ -1268,6 +1289,7 @@ class Zyros:
             self.state("thinking", "Düşünüyorum")
             self.input_lock.reset()
             want_stream_tts = bool(self.speaker and not getattr(self, "tts_muted", False))
+            spoken_parts = []
             speaking_started = False
 
             def on_stream_sentence(sent: str) -> None:
@@ -1277,6 +1299,7 @@ class Zyros:
                 if not speaking_started:
                     speaking_started = True
                     self.state("speaking")
+                spoken_parts.append(sent)
                 self.ui("reply_sentence", {"text": sent})
 
             def task_emit(event: str, data: dict[str, Any]) -> None:
@@ -1344,9 +1367,13 @@ class Zyros:
                 if spoke_any:
                     self.ui("reply", {"text": reply, "streamed": True})
                     self.memory.log("zyros", reply)
+                    if spoken_parts and outcome == "done" and not (cancel_ev and cancel_ev.is_set()):
+                        self._last_spoken_reply = (self.memory.current_session_id, "\n".join(spoken_parts))
                     self.state("idle")
                     return outcome, reply
             self.say(reply)
+            if want_stream_tts and outcome == "done" and not (cancel_ev and cancel_ev.is_set()):
+                self._last_spoken_reply = (self.memory.current_session_id, reply)
             return outcome, reply
         except Exception as exc:
             if speech_stream is not None:
