@@ -22,6 +22,8 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from typing import Any
 
+from zyros.ocr import AmbiguousTarget
+
 log = logging.getLogger(__name__)
 MAX_SIDE = {"window": 1280, "screen": 2048}
 WDA_EXCLUDEFROMCAPTURE = 0x11
@@ -188,16 +190,17 @@ def capture(area: str = "window") -> Shot:
     return Shot(_encode_jpeg(thumb), left, top, width, height, title, hwnd, raw_image=image)
 
 
-_BOX_RE = re.compile(r"box_2d\D*?(-?\d+(?:\.\d+)?)\D+?(-?\d+(?:\.\d+)?)\D+?(-?\d+(?:\.\d+)?)\D+?(-?\d+(?:\.\d+)?)")
+_NUM = r"(-?\d+(?:\.\d+)?)"
+_BOX_RE = re.compile(r'box_2d"?\s*[:=]\s*\[\s*' + r"\s*,\s*".join([_NUM]*4) + r"\s*\]")
 
 
 def parse_box_rect(text: str) -> tuple[float, float, float, float] | None:
     """box_2d [ymin, xmin, ymax, xmax] (0-1000) dikdörtgenini döndürür."""
     m = _BOX_RE.search(text)
-    if not m:
+    if not m or text.count("box_2d") != 1:
         return None
     ymin, xmin, ymax, xmax = (float(g) for g in m.groups())
-    if not all(0 <= v <= SCALE for v in (ymin, xmin, ymax, xmax)) or ymax < ymin or xmax < xmin:
+    if not all(0 <= v <= SCALE for v in (ymin, xmin, ymax, xmax)) or ymax <= ymin or xmax <= xmin:
         return None
     return ymin, xmin, ymax, xmax
 
@@ -208,22 +211,24 @@ def parse_box(text: str) -> tuple[float, float] | None:
     if rect is not None:
         ymin, xmin, ymax, xmax = rect
         return (xmin + xmax) / 2, (ymin + ymax) / 2
-    return None if _BOX_RE.search(text) else parse_point(text)
+    return None if "box_2d" in text or "mark" in text.lower() else parse_point(text)
 
 
 def parse_point(text: str) -> tuple[float, float] | None:
-    """Model yanıtındaki ilk 'x, y' (0-1000) çiftini bulur."""
-    m = re.search(r'"?x"?\s*[:=]\s*(-?\d+(?:\.\d+)?)\D+?"?y"?\s*[:=]\s*(-?\d+(?:\.\d+)?)', text)
-    if not m:
-        m = re.search(r"\(?\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)?", text)
-    if not m:
+    """Model yanıtındaki tek 'x, y' (0-1000) çiftini bulur."""
+    matches = re.findall(r'"?x"?\s*[:=]\s*' + _NUM + r'\s*,?\s*"?y"?\s*[:=]\s*' + _NUM, text)
+    if not matches and not re.search(r'\b[xy]"?\s*[:=]', text):
+        matches = re.findall(r"(?<![\d.,+-])" + _NUM + r"\s*,\s*" + _NUM + r"(?![\d.,])", text)
+    if len(matches) != 1:
         return None
-    x, y = float(m.group(1)), float(m.group(2))
+    x, y = map(float, matches[0])
     return (x, y) if 0 <= x <= SCALE and 0 <= y <= SCALE else None
 
 
 def to_screen(shot: Shot, x: float, y: float) -> tuple[int, int]:
-    return round(shot.left + x / SCALE * shot.width), round(shot.top + y / SCALE * shot.height)
+    px = min(shot.width - 1, max(0, round(x / SCALE * shot.width)))
+    py = min(shot.height - 1, max(0, round(y / SCALE * shot.height)))
+    return shot.left + px, shot.top + py
 
 
 DESCRIBE_PROMPT = ("Bu, kullanıcının bilgisayar ekranından bir görüntü ({title}). Türkçe, kısa ve somut yanıtla; "
@@ -254,38 +259,45 @@ _uia_mod = None
 
 
 def _clean(text: str) -> str:
-    return " ".join(FILLER.sub(" ", text.casefold().replace("'", " ").replace('"', " ")).split())
+    return " ".join(FILLER.sub(" ", text.casefold().replace("i\u0307", "i").replace("'", " ").replace('"', " ")).split())
 
 
-def best_element(elements: list[UiElement], target: str, prefer_input: bool = False) -> UiElement | None:
-    """Öğe listesinden hedefe en uygun öğeyi seçer: tam eşleşme > sözcük başlangıcı > içerme, etkileşimli öncelikli."""
+def best_element(elements: list[UiElement], target: str, prefer_input: bool = False, *, strict=False) -> UiElement | None:
+    """Öğe listesinden hedefe en uygun öğeyi seçer: tam eşleşme > tam sözcük, etkileşimli öncelikli."""
     goal, best, best_score = _clean(target), None, ()
     if not goal:
         return None
+    tied = False
     for el in elements:
         clean = _clean(el.name)
         if len(clean) < 2 or el.rect[2] <= el.rect[0] or el.rect[3] <= el.rect[1]:
             continue
         if clean == goal:
             tier = 3
-        elif re.search(rf"\b{re.escape(goal)}\b", clean) or clean.startswith(goal):
+        elif re.search(rf"\b{re.escape(goal)}\b", clean):
             tier = 2
-        elif clean in goal or goal in clean:
-            tier = 1
         else:
             continue
         input_bonus = 1 if (prefer_input and el.control_type in INPUT_TYPES) else 0
-        score = (tier, input_bonus, 1 if el.interactive else 0, len(clean)) if prefer_input else (tier, 1 if el.interactive else 0, len(clean))
+        score = (tier, input_bonus, int(el.interactive))
         if score > best_score:
-            best, best_score = el, score
-    if best is None and prefer_input and any(h in goal for h in SEARCH_HINTS):
+            best, best_score, tied = el, score, False
+        elif score == best_score and el.center != best.center:
+            tied = True
+    if tied:
+        if strict:
+            raise AmbiguousTarget(target)
+        return None
+    if best is None and prefer_input and goal in SEARCH_HINTS:
         edits = [
             e for e in elements
             if e.control_type == 50004 and (e.rect[2] - e.rect[0]) >= 40 and (e.rect[3] - e.rect[1]) >= 14
         ]
-        if edits:
-            edits.sort(key=lambda e: (not any(h in _clean(e.name) for h in SEARCH_HINTS), e.rect[1], e.rect[0]))
+        edits = [e for e in edits if any(h in _clean(e.name).split() for h in (*SEARCH_HINTS, "çalmak"))]
+        if len(edits) == 1:
             return edits[0]
+        if len(edits) > 1 and strict:
+            raise AmbiguousTarget(target)
     return best
 
 
@@ -387,8 +399,10 @@ def locate_by_name(target: str, area: str, prefer_input: bool = False):
     if not hwnd:
         return None
     try:
-        el = best_element(uia_elements(hwnd), target, prefer_input=prefer_input)
+        el = best_element(uia_elements(hwnd), target, prefer_input=prefer_input, strict=True)
         return (el.name, el.rect) if el else None
+    except AmbiguousTarget:
+        raise
     except Exception:  # noqa: BLE001 - UIA olmayan uygulamada görüntüye düşülür
         log.exception("UI Automation araması başarısız")
         return None
@@ -427,7 +441,9 @@ def list_elements(area: str = "window", filter_text: str = "") -> str:
 
 
 def parse_mark(text: str) -> int | None:
-    m = re.search(r'"?mark"?\s*[:=]\s*(\d+)', text, re.IGNORECASE)
+    if text.lower().count("mark") != 1 or "box_2d" in text:
+        return None
+    m = re.search(r'\bmark"?\s*[:=]\s*(\d{1,3})(?![\w.])', text, re.IGNORECASE)
     if not m:
         return None
     val = int(m.group(1))
@@ -501,7 +517,9 @@ def locate_by_ocr(shot: Shot, target: str) -> tuple[str, tuple[int, int, int, in
     try:
         from zyros import ocr
         lines = ocr.recognize_image(shot.raw_image, origin=(shot.left, shot.top), screen_size=(shot.width, shot.height))
-        return ocr.find_text(lines, target)
+        return ocr.find_text(lines, target, strict=True)
+    except AmbiguousTarget:
+        raise
     except Exception:  # noqa: BLE001
         log.debug("OCR konum araması başarısız", exc_info=True)
         return None
@@ -574,7 +592,16 @@ def describe(see, question: str, area: str = "window") -> str:
     return f"[{shot.title}] {answer}"
 
 
-def resolve_target(
+def resolve_target(see, target: str, area: str = "window", prefer_input: bool = False):
+    if not _clean(target):
+        return "HATA: Hedef adını belirtin."
+    try:
+        return _resolve_target(see, target, area, prefer_input)
+    except AmbiguousTarget:
+        return f"HATA: Birden fazla '{target}' bulundu. Hedefi daha açık belirtin."
+
+
+def _resolve_target(
     see,
     target: str,
     area: str = "window",
@@ -607,10 +634,12 @@ def resolve_target(
             return x, y, f"kesin; işaret #{mark_id} {el.kind_tr}{desc}"
     else:
         answer = see(LOCATE_PROMPT.format(title=shot.title, target=target), shot.b64)
+    if re.search(r'\bmark"?\s*[:=]', answer, re.IGNORECASE):
+        return "HATA: Görüntü modelinin işaret seçimi doğrulanamadı."
     norm_box = parse_box_rect(answer)
     point = parse_box(answer)
     if not point:
-        return f"'{target}' ekranda bulunamadı ({shot.title}). Model yanıtı: {answer[:200]}"
+        return f"HATA: '{target}' ekranda bulunamadı ({shot.title}). Model yanıtı: {answer[:200]}"
     refined = refine_with_zoom(see, shot, target, point[0], point[1], norm_box)
     if refined:
         x, y = refined
@@ -629,11 +658,20 @@ def locate(see, target: str, area: str = "window") -> str:
     return f"'{target}' bulundu: x={x}, y={y} ({source}; tıkladıktan sonra look_at_screen ile doğrula)."
 
 
+def _foreground():
+    user32 = _user32()
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    return user32.GetForegroundWindow()
+
+
 def click_element(see, target: str, area: str = "window", clicks: int = 1, button: str = "left") -> str:
     """Ekrandaki bir öğeyi otomatik bulup doğrudan tıklar."""
+    initial = _foreground()
     res = resolve_target(see, target, area, prefer_input=False)
     if isinstance(res, str):
         return res
+    if not initial or initial != _foreground():
+        return "HATA: Hedef aranırken etkin pencere değişti."
     x, y, source = res
     import pyautogui
     pyautogui.click(x, y, clicks=max(1, min(int(clicks), 3)), button=button)
@@ -643,18 +681,28 @@ def click_element(see, target: str, area: str = "window", clicks: int = 1, butto
 
 def type_into(see, target: str, text: str, submit: bool = False, clear: bool = True, area: str = "window") -> str:
     """Ekrandaki arama/metin kutusunu bulup tıklar, temizler, metni yazar ve istenirse Enter'a basar."""
+    initial = _foreground()
     res = resolve_target(see, target, area, prefer_input=True)
     if isinstance(res, str):
         return res
+    if not initial or initial != _foreground():
+        return "HATA: Hedef aranırken etkin pencere değişti."
     x, y, source = res
     import pyautogui
     from zyros.tools import system as system_tools
     pyautogui.click(x, y)
+    focused = _foreground()
     time.sleep(0.15)
+    if not focused or focused != _foreground():
+        return "HATA: Yazmadan önce pencere değişti."
     if clear:
         pyautogui.hotkey("ctrl", "a")
         time.sleep(0.05)
+        if focused != _foreground():
+            return "HATA: Seçim sırasında pencere değişti."
         pyautogui.press("backspace")
         time.sleep(0.05)
+    if focused != _foreground():
+        return "HATA: Yazmadan önce pencere değişti."
     system_tools.type_text(text, submit=submit)
     return f"'{target}' alanına yazıldı ({x}, {y}) ({source})" + (" ve Enter'a basıldı." if submit else ".")

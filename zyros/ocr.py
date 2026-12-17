@@ -106,6 +106,7 @@ def parse_ocr_payload(
     raw_json: str,
     origin: tuple[int, int] = (0, 0),
     scale: tuple[float, float] = (1.0, 1.0),
+    bounds: tuple[int, int] | None = None,
 ) -> list[OcrLine]:
     """PowerShell OCR JSON çıktısını ekran koordinatlı OcrLine listesine dönüştürür."""
     try:
@@ -130,6 +131,8 @@ def parse_ocr_payload(
             except (KeyError, ValueError, TypeError, OverflowError):
                 continue
             if not wtext or min(x, y) < 0 or w <= 0 or h <= 0:
+                continue
+            if max(x + w, y + h) > MAX_OCR_DIM or (bounds and (x + w > bounds[0] or y + h > bounds[1])):
                 continue
             l = ox + round(x * sx)
             t = oy + round(y * sy)
@@ -165,7 +168,13 @@ def recognize_image(
         work.thumbnail((MAX_OCR_DIM, MAX_OCR_DIM))
     else:
         work = image
-    from PIL import ImageOps
+    from PIL import Image, ImageOps
+    if "A" in work.getbands() or "transparency" in work.info:
+        rgba = work.convert("RGBA")
+        work = Image.new("RGB", rgba.size, "white")
+        work.paste(rgba, mask=rgba.getchannel("A"))
+    elif work.mode != "RGB":
+        work = work.convert("RGB")
     deadline = time.monotonic() + timeout
     tmp_path = ""
     try:
@@ -173,19 +182,27 @@ def recognize_image(
             tmp_path = tf.name
         for attempt in range(2):
             if attempt:
-                work = ImageOps.autocontrast(work.convert("L")).convert("RGB")
+                gray = ImageOps.autocontrast(work.convert("L"))
+                if gray.resize((1, 1)).getpixel((0, 0)) < 115:
+                    gray = ImageOps.invert(gray)
+                work = gray.convert("RGB")
                 if max(work.size) <= MAX_OCR_DIM // 2:
                     work = work.resize((work.width * 2, work.height * 2))
             work.save(tmp_path, format="PNG")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            proc = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_OCR],
-                env={**os.environ, "ZYROS_OCR_IMG": tmp_path},
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=remaining, creationflags=NO_WINDOW,
-            )
+            try:
+                proc = subprocess.run(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_OCR],
+                    env={**os.environ, "ZYROS_OCR_IMG": tmp_path},
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=min(remaining, timeout * 0.6), creationflags=NO_WINDOW,
+                )
+            except subprocess.TimeoutExpired:
+                if attempt:
+                    return []
+                continue
             if proc.returncode != 0:
                 log.debug("OCR PowerShell hatası (%s): %s", proc.returncode, (proc.stderr or "")[:300])
                 continue
@@ -196,7 +213,7 @@ def recognize_image(
                 if "no_language" in raw and '"error"' in raw:
                     log.warning("Windows OCR dili bulunamadı.")
                     return []
-                lines = parse_ocr_payload(raw, origin, (sw / work.width, sh / work.height))
+                lines = parse_ocr_payload(raw, origin, (sw / work.width, sh / work.height), work.size)
                 if lines:
                     return lines
                 break
@@ -213,7 +230,11 @@ def recognize_image(
                 pass
 
 
-def find_text(lines: list[OcrLine], target: str) -> tuple[str, tuple[int, int, int, int]] | None:
+class AmbiguousTarget(ValueError):
+    """Birden fazla ayrı konum aynı hedefe uyuyor."""
+
+
+def find_text(lines: list[OcrLine], target: str, *, strict: bool = False) -> tuple[str, tuple[int, int, int, int]] | None:
     """OCR satır ve kelime gruplarında hedef metni arar; (metin, ekran_kutusu) döndürür."""
     goal = _clean(target)
     if not goal:
@@ -266,6 +287,8 @@ def find_text(lines: list[OcrLine], target: str) -> tuple[str, tuple[int, int, i
         return None
     left, top, right, bottom = best[1]
     if any(r <= left or l >= right or b <= top or t >= bottom for l, t, r, b in best_boxes):
+        if strict:
+            raise AmbiguousTarget(target)
         return None
     return best
 
