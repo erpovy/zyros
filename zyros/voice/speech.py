@@ -604,7 +604,27 @@ _STRIP_CATS = frozenset({"So", "Sk", "Cf"})
 _KEEP_SYMBOLS = frozenset({"°"})
 
 
+_MONTHS = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
+           "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
+
+
+def _spoken_date(match):
+    from datetime import date
+    try:
+        d = date(int(match[3]), int(match[2]), int(match[1]))
+    except ValueError:
+        return match[0]
+    return f"{d.day} {_MONTHS[d.month - 1]} {d.year}"
+
+
 def spoken_units(text: str) -> str:
+    text = re.sub(r"(?<![\w.])(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\w|\.\d)", _spoken_date, text)
+    text = re.sub(r"(?i)\bsaat\s+([01]?\d|2[0-3]):([0-5]\d)(?!\w|:\d)",
+                  lambda m: f"saat {int(m[1])}" + ("" if m[2] == "00" else " " + m[2]), text)
+    text = re.sub(r"(?<!\w)(-?\d+(?:,\d+)?)\s*°C\b", r"\1 derece Celsius", text)
+    text = re.sub(r"(?<!\w)(\d+(?:,\d+)?)\s*(km/h|kg|km|cm|mm|ml)\b",
+                  lambda m: m[1] + " " + {"kg": "kilogram", "km": "kilometre", "cm": "santimetre",
+                                         "mm": "milimetre", "ml": "mililitre", "km/h": "kilometre bölü saat"}[m[2]], text)
     text = re.sub(r"(?<!\w)%\s*(\d+(?:,\d+)?)", r"yüzde \1", text)
     text = re.sub(r"(?<![\w.])(\d+(?:,\d+)?)\s*₺", r"\1 Türk lirası", text)
     text = re.sub(r"\b(\d+(?:,\d+)?)\s*(GB|MB|KB)\b",
@@ -615,6 +635,7 @@ def spoken_units(text: str) -> str:
 def clean_for_speech(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     text = _THINK_RE.sub(" ", text)
+    text = re.split(r"<think>", text, maxsplit=1, flags=re.I)[0]
     text = _FENCED_CODE_RE.sub(" ", text)
     text = _INLINE_CODE_RE.sub(" ", text)
     text = _HTML_TAG_RE.sub(" ", text)
@@ -656,7 +677,13 @@ class SentenceBuffer:
             idx = text.find(fence)
             if idx != -1:
                 cut = min(cut, idx)
-        return text[:cut], text[cut:]
+        # A code span may arrive over multiple tokens, including sentence boundaries.
+        ready = _INLINE_CODE_RE.sub(" ", text[:cut])
+        last = ready.rsplit("\n", 1)[-1]
+        if '`' in last:
+            start = len(ready) - len(last) + last.index('`')
+            return ready[:start], ready[start:] + text[cut:]
+        return ready, text[cut:]
 
     def feed(self, chunk: str) -> list[str]:
         if not chunk:
@@ -688,7 +715,8 @@ class SentenceBuffer:
         if m_think:
             text = text[:m_think.start()]
         self._buf = ""
-        cleaned = clean_for_speech(text)
+        ready = _INLINE_CODE_RE.sub(" ", _FENCED_CODE_RE.sub(" ", text))
+        cleaned = clean_for_speech(ready.split('`', 1)[0])
         return sentences(cleaned) if cleaned else []
 
 
