@@ -1048,6 +1048,7 @@ def test_click_element_and_type_into_actions_and_safety(monkeypatch):
 
     actions = []
     monkeypatch.setattr(vision, "_foreground", lambda: 1)
+    monkeypatch.setattr(vision, "_window_at", lambda x, y: 1)
     fake_pyautogui = types.SimpleNamespace(
         click=lambda x, y, clicks=1, button="left": actions.append(("click", x, y, clicks, button)),
         hotkey=lambda *keys: actions.append(("hotkey", keys)),
