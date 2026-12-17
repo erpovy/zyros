@@ -48,6 +48,13 @@ def _search(query):
 
 def _command(client, route, params=None):
     result = client.get(route) if params is None else client.post(route, json=params)
+    if result.is_error:
+        try:
+            error = result.json()["value"]["error"]
+        except (ValueError, KeyError, TypeError):
+            error = None
+        if error in {"tab crashed", "no such window", "invalid session id"}:
+            raise ConnectionError("Tarayıcı sekmesi veya oturumu kapandı.")
     return result.raise_for_status().json()["value"]
 
 
@@ -106,11 +113,12 @@ def _read(client, action, address, selector, limit, wait):
             if not rows:
                 return "HATA: Uygun görünür veri bulunamadı."
             result = {"url": address, "count": data["count"], "rows": []}
+            size = len(json.dumps(result, ensure_ascii=False))
             for row in rows:
-                result["rows"].append(row)
-                if len(json.dumps(result, ensure_ascii=False)) > 11000:
-                    result["rows"].pop()
+                size += len(json.dumps(row, ensure_ascii=False)) + 2
+                if size > 11000:
                     break
+                result["rows"].append(row)
             if not result["rows"]:
                 return "HATA: Satır çok uzun. Daha dar bir seçim yapın."
             result["truncated"] = len(result["rows"]) < data["count"]
@@ -194,5 +202,7 @@ def run(action: str = "", url: str = "", query: str = "", selector: str = "", te
                     return f"Yönlendirme sonrası açılan adres • {actual}"
                 return f"Adres açıldı • {actual}"
             return _active(client, action, url, selector, text)
+    except ConnectionError:
+        return "HATA: Sekme veya oturum kapandı. WebDriver oturumunu ve etkin sekmeyi kontrol edin."
     except Exception as exc:
         return f"HATA: Tarayıcı işlemi tamamlanamadı ({type(exc).__name__}). Adresi, oturumu ve seçiciyi kontrol edin."
