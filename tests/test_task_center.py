@@ -575,3 +575,22 @@ def test_linked_office_archive_workflow(desktop, tmp_path, monkeypatch):
     assert row["status"] == "done", row["result"]
     with ZipFile(out) as bundle:
         assert bundle.namelist() == ["001/rapor.zip", "004/b.docx"]
+
+
+def test_replay_uses_last_answer_without_repeating_action(desktop, monkeypatch):
+    z = desktop._zyros
+    spoken, commands = [], []
+    monkeypatch.setattr(z, "speaker", SimpleNamespace(
+        say=lambda text, **kw: spoken.append(text), speaking=threading.Event(), stop=lambda: None))
+    monkeypatch.setattr(z.awareness, "local_reply", lambda cmd: commands.append(cmd) or "Sonuç hazır.")
+    first = finished(desktop, z.submit("İlk komut"))
+    assert first["status"] == "done"
+    history = z.memory.recent_log()
+    repeat = finished(desktop, z.submit("Tekrar söyle"))
+    assert repeat["status"] == "done"
+    assert commands == ["İlk komut"]
+    assert spoken == ["Sonuç hazır.", "Sonuç hazır."]
+    assert history == z.memory.recent_log()
+    z.session_new("İkinci")
+    assert finished(desktop, z.submit("Son cevabı tekrar oku"))["status"] == "failed"
+    assert len(spoken) == 2

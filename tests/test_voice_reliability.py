@@ -128,3 +128,41 @@ def test_failed_cpu_load_preserves_device(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="cpu"):
         model.transcribe(np.sin(np.arange(16000)))
     assert model.device == "cuda"
+
+
+@pytest.mark.parametrize("original,expected", [
+    ("29.02.2024 saat 09:30", "29 Şubat 2024 saat 9 30"),
+    ("29.02.2025 saat 25:90", "29.02.2025 saat 25:90"),
+    ("saat 14:00", "saat 14"),
+    ("2,5 kg ve 300 ml", "2,5 kilogram ve 300 mililitre"),
+    ("-5°C ve 120 km/h", "-5 derece Celsius ve 120 kilometre bölü saat"),
+    ("v3.15.0 ve 192.168.1.1", "v3.15.0 ve 192.168.1.1"),
+    ("Saat 12:30:15", "Saat 12:30:15"),
+])
+def test_turkish_pronunciation(original, expected):
+    assert speech.spoken_units(original) == expected
+
+
+def test_stream_does_not_read_code_across_chunks():
+    message = "İlk cümle hazır. £gizli komut. daha fazla£ İşlem bitti."
+    message = message.replace("£", chr(96))
+    for split in range(len(message)):
+        buf = speech.SentenceBuffer()
+        heard = buf.feed(message[:split]) + buf.feed(message[split:]) + buf.flush()
+        assert " ".join(heard) == "İlk cümle hazır. İşlem bitti."
+    assert speech.clean_for_speech("Bitti. <think>gizli") == "Bitti."
+
+
+@pytest.mark.parametrize("muted,sid,expected", [(False, 1, True), (True, 1, False), (False, 2, False)])
+def test_replay_speaks_without_rerunning_or_crossing_chats(muted, sid, expected):
+    from zyros.app import Zyros
+    speaker = MagicMock()
+    app = SimpleNamespace(_task_cancel=threading.Event(), awareness=MagicMock(),
+                          speaker=speaker, memory=SimpleNamespace(current_session_id=sid),
+                          _last_spoken_reply=(1, "Kaydedildi."), tts_muted=muted,
+                          state=MagicMock(), ui=MagicMock(), input_lock=MagicMock())
+    state, _ = Zyros._execute_one(app, "Bir daha söyle!")
+    assert (state == "done") == expected
+    assert speaker.say.call_count == int(expected)
+    if expected:
+        assert speaker.say.call_args.args == ("Kaydedildi.",)
