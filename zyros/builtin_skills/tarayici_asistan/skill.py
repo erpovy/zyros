@@ -1,4 +1,6 @@
 """Yerel W3C WebDriver oturumuna bağlanır. Formları göndermez."""
+import json
+import time
 import os
 import re
 from urllib.parse import urlsplit
@@ -23,18 +25,25 @@ def _web_url(value):
 
 def _search(query):
     from ddgs import DDGS
-    results = DDGS(timeout=10).text(query, max_results=6)
+    results = []
+    for backend in ("duckduckgo", "brave"):
+        try:
+            results = DDGS(timeout=5).text(query, backend=backend, max_results=6)
+            if results:
+                break
+        except Exception:
+            continue
     rows = []
     seen = set()
     for row in results:
         if not isinstance(row, dict):
             continue
         href = row.get("href")
-        if not _web_url(href) or href in seen:
+        if not _web_url(href) or href.split("#")[0] in seen:
             continue
-        seen.add(href)
+        seen.add(href.split("#")[0])
         rows.append(f"{row.get('title') or href}\n{href}\n{str(row.get('body') or '')[:500]}")
-    return "\n\n".join(rows) or "Sonuç bulunamadı."
+    return "\n\n".join(rows) or "HATA: Sonuç bulunamadı. web_search ile deneyin."
 
 
 def _command(client, route, params=None):
@@ -52,6 +61,66 @@ def _element(client, selector):
     return f"element/{element_id}/"
 
 
+_READ = """
+const [mode, selector, limit] = arguments;
+const visible = node => node.getClientRects().length > 0 &&
+    getComputedStyle(node).visibility === 'visible';
+const elements = Array.from(document.querySelectorAll(selector)).filter(visible);
+if (!elements.length) return null;
+const text = el => (el.innerText || '').trim().slice(0, 1000);
+if (mode === 'wait') return {count: elements.length};
+if (mode === 'table') {
+    if (elements.length !== 1 || elements[0].tagName !== 'TABLE') return {error: 'table'};
+    const rows = Array.from(elements[0].rows).filter(visible);
+    return {count: rows.length, rows: rows.slice(0,limit).map(
+        row => Array.from(row.cells).slice(0,40).map(text))};
+}
+if (mode === 'links') {
+    const links = elements.filter(el => el.tagName === 'A' && /^https?:$/.test(el.protocol));
+    return {count: links.length, rows: links.slice(0,limit).map(el => [text(el), el.href])};
+}
+return {count: elements.length, rows: elements.slice(0,limit).map(text)};
+"""
+
+
+def _read(client, action, address, selector, limit, wait):
+    selector = selector.strip() or {"links": "a[href]", "table": "table"}.get(action, "")
+    if not selector or len(selector) > 500:
+        return "HATA: Geçerli bir CSS seçicisi gerekli."
+    handle = _command(client, "window")
+    deadline = time.monotonic() + wait
+    while True:
+        if _command(client, "url") != address or _command(client, "window") != handle:
+            return "HATA: Sayfa veya sekme değişti."
+        data = _command(client, "execute/sync", {"script": _READ, "args": [action, selector, limit]})
+        if _command(client, "url") != address or _command(client, "window") != handle:
+            return "HATA: Sayfa veya sekme değişti."
+        if data and data.get("error"):
+            return "HATA: Tek bir görünür tablo seçin."
+        if data and data.get("count"):
+            if action == "wait":
+                return f"{data['count']} görünür öğe bulundu • {address}"
+            rows = data["rows"]
+            if action == "links":
+                rows = [r for r in rows if _web_url(r[1])]
+            if not rows:
+                return "HATA: Uygun görünür veri bulunamadı."
+            result = {"url": address, "count": data["count"], "rows": []}
+            for row in rows:
+                result["rows"].append(row)
+                if len(json.dumps(result, ensure_ascii=False)) > 11000:
+                    result["rows"].pop()
+                    break
+            if not result["rows"]:
+                return "HATA: Satır çok uzun. Daha dar bir seçim yapın."
+            result["truncated"] = len(result["rows"]) < data["count"]
+            return json.dumps(result, ensure_ascii=False)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "HATA: Beklenen görünür öğe bulunamadı."
+        time.sleep(min(0.25, remaining))
+
+
 def _active(client, action, url, selector, text):
     current = _command(client, "url")
     title = _command(client, "title")
@@ -65,6 +134,8 @@ def _active(client, action, url, selector, text):
         return "HATA: Etkin HTTP(S) adresini kontrol edin."
     if action == "research":
         content = _command(client, _element(client, "body") + "text")
+        if _command(client, "url") != current:
+            return "HATA: Okuma sırasında adres değişti."
         return f"{title} • {current}\n{content[:8000]}"
     field = _element(client, selector)
     tag = _command(client, field + "name")
@@ -75,17 +146,28 @@ def _active(client, action, url, selector, text):
         return "HATA: Alan devre dışı veya salt okunur."
     if _command(client, field + "property/value") != "" or _command(client, "url") != url:
         return "HATA: Alan dolu veya sayfa değişti."
-    _command(client, field + "value", {"text": text})
-    if _command(client, "url") != url or _command(client, field + "property/value") != text:
+    try:
+        _command(client, field + "value", {"text": text})
+    except Exception:
+        return "HATA: Yazma sonucu belirsiz. Tekrar denemeden önce alanı kontrol edin."
+    try:
+        verified = _command(client, "url") == url and _command(client, field + "property/value") == text
+    except Exception:
+        verified = False
+    if not verified:
         return "HATA: Yazılan metin doğrulanamadı. İşlem tekrarlanmadı."
     return "Metin alana yazıldı ve doğrulandı. Form gönderilmedi."
 
 
-def run(action: str = "", url: str = "", query: str = "", selector: str = "", text: str = "") -> str:
+def run(action: str = "", url: str = "", query: str = "", selector: str = "", text: str = "",
+        limit: int = 30, wait: int = 5) -> str:
     try:
-        if action not in ("tabs", "research", "open", "fill"):
+        reading = action in ("wait", "extract", "links", "table")
+        if not reading and action not in ("tabs", "research", "open", "fill"):
             return "HATA: Geçersiz işlem."
-        if action in ("open", "fill") and not _web_url(url):
+        if reading and (type(limit) is not int or not 1 <= limit <= 100 or type(wait) is not int or not 0 <= wait <= 15):
+            return "HATA: limit 1–100, wait 0–15 olmalı."
+        if (reading or action in ("open", "fill")) and not _web_url(url):
             return "HATA: Geçerli bir HTTP(S) adresi gerekli."
         if action == "fill" and (not selector.strip() or not 1 <= len(text) <= 3000
                                  or re.search(r"[\x00-\x1f\ue000-\uf8ff]", text)):
@@ -101,6 +183,8 @@ def run(action: str = "", url: str = "", query: str = "", selector: str = "", te
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session):
             return "HATA: Yerel WebDriver için ZYROS_WEBDRIVER_SESSION ayarı gerekli."
         with httpx.Client(base_url=f"{base}/session/{session}/", timeout=10, trust_env=False) as client:
+            if reading:
+                return _read(client, action, url, selector, limit, wait)
             if action == "open":
                 _command(client, "url", {"url": url})
                 actual = _command(client, "url")
