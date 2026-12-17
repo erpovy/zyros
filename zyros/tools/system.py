@@ -5,6 +5,7 @@ import datetime as dt
 import html
 import os
 import re
+import ssl
 import subprocess
 import sys
 import time
@@ -15,12 +16,11 @@ from urllib.parse import quote
 
 import httpx
 
-from zyros import safety
+from zyros import safety, web
 from zyros.config import settings
 from zyros.tools.registry import Registry, Tool, schema
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-MAX_FETCH_BYTES = 2 * 1024 * 1024
 APP_URI_SCHEMES = (
     "spotify:", "ms-settings:", "mailto:", "discord:", "steam:",
     "whatsapp:", "tg:", "vscode:", "calculator:", "ms-clock:",
@@ -171,7 +171,7 @@ def open_url(url: str) -> str:
         url = url.replace(" ", "%20")
         os.startfile(url)
         return f"Uygulama bağlantısı açıldı: {url}"
-    if not re.match(r"^https?://", url):
+    if "://" not in url:
         url = "https://" + url
     webbrowser.open(url)
     return f"Tarayıcıda açıldı: {url}"
@@ -189,7 +189,7 @@ def _wiki_tr_search(query: str, limit: int) -> list[dict[str, Any]]:
             "srlimit": max(1, min(limit, 5)),
         },
         timeout=8,
-        headers={"User-Agent": "Zyros/1.0"},
+        headers={"User-Agent": web.AGENT}, verify=ssl.create_default_context(),
     )
     resp.raise_for_status()
     hits = resp.json().get("query", {}).get("search", []) or []
@@ -209,37 +209,24 @@ def _wiki_tr_search(query: str, limit: int) -> list[dict[str, Any]]:
 
 
 def web_search(query: str, max_results: int = 6) -> list[dict[str, Any]] | str:
-    from ddgs import DDGS
-
     q = (query or "").strip()
     if not q:
-        return "Arama sorgusu boş olamaz."
+        return "HATA: Arama sorgusu boş olamaz."
     limit = max(1, min(int(max_results), 15))
 
-    attempts: tuple[dict[str, Any], ...] = (
-        {"region": "tr-tr", "max_results": limit},
-        {"region": "wt-wt", "backend": "auto", "max_results": limit},
-        {"region": "wt-wt", "backend": "duckduckgo,bing,brave,wikipedia", "max_results": limit},
-    )
-    rows: list[dict[str, Any]] = []
-    for kw in attempts:
+    try:
+        results = web.rss_search(q, limit)
+    except (httpx.HTTPError, ValueError, OSError):
+        results = []
+    for region, backend in (("tr-tr", "duckduckgo"), ("wt-wt", "brave")):
+        if results:
+            break
         try:
-            got = DDGS().text(q, **kw)
-            if got:
-                rows = list(got)
-                break
+            from ddgs import DDGS
+            rows = DDGS(timeout=4).text(q, region=region, backend=backend, max_results=limit)
+            results = web.results(rows or [], limit)
         except Exception:
             continue
-
-    results: list[dict[str, Any]] = []
-    seen_urls: set[str] = set()
-    for r in rows:
-        url = str(r.get("href") or r.get("url") or "").strip()
-        if url and url in seen_urls:
-            continue
-        if url:
-            seen_urls.add(url)
-        results.append({"title": r.get("title"), "url": url or None, "snippet": r.get("body") or r.get("snippet")})
 
     if not results:
         try:
@@ -248,27 +235,14 @@ def web_search(query: str, max_results: int = 6) -> list[dict[str, Any]] | str:
             results = []
 
     if not results:
-        return "Arama sonucu bulunamadı; farklı anahtar kelimelerle tekrar dene."
+        return "HATA: Arama sonucu bulunamadı; farklı anahtar kelimelerle tekrar dene."
     return results
 
 
 def fetch_page(url: str) -> str:
-    if not re.match(r"^https?://", url):
+    if "://" not in url:
         url = "https://" + url
-    chunks: list[bytes] = []
-    total = 0
-    with httpx.stream("GET", url, follow_redirects=True, timeout=20,
-                      headers={"User-Agent": "Mozilla/5.0 Zyros"}) as resp:
-        resp.raise_for_status()
-        for chunk in resp.iter_bytes():
-            chunks.append(chunk)
-            total += len(chunk)
-            if total >= MAX_FETCH_BYTES:
-                break
-    raw = b"".join(chunks)[:MAX_FETCH_BYTES].decode("utf-8", errors="replace")
-    text = re.sub(r"(?is)<(script|style|noscript|svg).*?</\1>", " ", raw)
-    text = re.sub(r"(?s)<[^>]+>", " ", text)
-    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+    return web.preview(web.collect([url]))
 
 
 # --- dosyalar --------------------------------------------------------------
