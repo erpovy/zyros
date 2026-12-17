@@ -150,3 +150,50 @@ def test_rss(monkeypatch):
     with httpx.Client(transport=httpx.MockTransport(lambda _:httpx.Response(200, content=xml))) as client:
         monkeypatch.setattr(httpx,"stream",lambda *a, **k:client.stream("GET",SITE))
         assert web.rss_search("A", 3)[0]["url"] == SITE
+
+def test_report_bundle_uses_one_snapshot(network, tmp_path):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from pypdf import PdfReader
+    path = tmp_path / "web.zip"
+    web.export(str(path), [SITE+"missing", SITE+"one"], "tables",
+               fallback_urls=[SITE+"missing", SITE+"two", SITE+"unused"])
+    assert network == ["/missing", "/one", "/two"]
+    with ZipFile(path) as z:
+        assert z.testzip() is None
+        data = json.loads(z.read("kaynaklar.json"))
+        assert len(data["sources"]) == 2 and "404" in data["errors"][0]
+        assert len(PdfReader(BytesIO(z.read("ozet.pdf"))).pages) == 2
+        book = load_workbook(BytesIO(z.read("veriler.xlsx")))
+        assert book.active["C3"].value == SITE+"two"
+        assert book.worksheets[1]["A3"].data_type == "s"
+
+
+def test_fallback_only_on_error(network):
+    web.collect([SITE], fallback_urls=[SITE+"unused"])
+    assert network == ["/"]
+    with pytest.raises(ValueError):
+        web.collect([SITE], fallback_urls=[SITE]*7)
+
+
+def test_pdf_failure_leaves_no_artifact(network, tmp_path, monkeypatch):
+    def stop(*args):
+        raise InterruptedError()
+    monkeypatch.setattr(web, "_summary", stop)
+    with pytest.raises(InterruptedError):
+        web.export(str(tmp_path/"web.zip"), [SITE])
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("reason", ["tab crashed", "no such window", "invalid session id"])
+def test_lost_driver_session(monkeypatch, reason):
+    monkeypatch.setenv("ZYROS_WEBDRIVER_SESSION", "test")
+    monkeypatch.setenv("ZYROS_WEBDRIVER_URL", "http://localhost:9515")
+    calls = []
+    def response(request):
+        calls.append(request.url.path)
+        return httpx.Response(500, json={"value": {"error": reason}})
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(response), **kw))
+    assert "oturum kapandı" in browser.run("open", SITE)
+    assert calls == ["/session/test/url"]

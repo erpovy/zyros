@@ -489,3 +489,89 @@ def test_journal_failure_blocks_next_step(desktop, monkeypatch, tmp_path):
     row = finished(desktop, job)
     assert row["status"] == "failed" and not row["retryable"] and row["cursor"] == 0
     assert (tmp_path / "a").exists() and not (tmp_path / "b").exists()
+
+def test_bundle_restart_and_undo(desktop, tmp_path):
+    from zipfile import ZipFile
+    z = desktop._zyros
+    register_workflow(z.registry, z.dispatch, center=z.center)
+    files = [tmp_path / "a" / "ürün.txt", tmp_path / "b" / "ürün.txt"]
+    for f in files:
+        f.parent.mkdir()
+    out = tmp_path / "paket.zip"
+    steps = [{"tool": "write_file", "args": {"path": str(f), "content": str(i), "append": True}}
+             for i, f in enumerate(files)]
+    steps.append({"tool": "workflow_bundle", "args": {"steps": [1, 2], "destination": str(out)}})
+    desktop.permission_set("workflow_bundle", "deny")
+    job = z.dispatch("Paket", steps)
+    assert finished(desktop, job)["cursor"] == 2 and not out.exists()
+    z.center = TaskCenter(tmp_path)
+    register_workflow(z.registry, z.dispatch, center=z.center)
+    desktop.permission_set("workflow_bundle", "allow")
+    desktop.task_action("resume", job)
+    row = finished(desktop, job)
+    assert row["status"] == "done", row
+    with ZipFile(out) as archive:
+        assert archive.read("001/ürün.txt") == b"0"
+        assert archive.read("002/ürün.txt") == b"1"
+    desktop.task_action("undo", job, row["events"][-1]["id"])
+    assert not out.exists() and all(f.exists() for f in files)
+
+
+@pytest.mark.parametrize("refs", [[], [1, 1], [True], [2], [0], ["1"], [None]])
+def test_bundle_rejects_invalid_predecessors(desktop, tmp_path, refs):
+    z = desktop._zyros
+    register_workflow(z.registry, z.dispatch, center=z.center)
+    with pytest.raises(ValueError):
+        z.dispatch("Paket", [
+            {"tool": "write_file", "args": {"path": str(tmp_path/"x"), "content": "x"}},
+            {"tool": "workflow_bundle", "args": {"steps": refs, "destination": str(tmp_path/"x.zip")}}])
+    assert not (tmp_path/"x").exists()
+
+
+def test_bundle_rejects_changed_output(desktop, tmp_path):
+    z = desktop._zyros
+    register_workflow(z.registry, z.dispatch, center=z.center)
+    path, out = tmp_path/"x", tmp_path/"x.zip"
+    z.registry.add(Tool("edit", "", schema({}), lambda: path.write_bytes(b"changed")))
+    job = z.dispatch("Paket", [
+        {"tool": "write_file", "args": {"path": str(path), "content": "x"}},
+        {"tool": "edit", "args": {}},
+        {"tool": "workflow_bundle", "args": {"steps": [1], "destination": str(out)}}])
+    row = finished(desktop, job)
+    assert row["status"] == "failed" and not out.exists() and row["retryable"]
+    path.write_bytes(b"x")
+    desktop.task_action("resume", job)
+    row = finished(desktop, job)
+    assert row["status"] == "done" and out.exists()
+    assert [e["step_no"] for e in row["events"]] == [1, 2, 3, 3]
+
+
+def test_linked_office_archive_workflow(desktop, tmp_path, monkeypatch):
+    from zyros import office, web
+    from zyros.builtin_skills.arsiv_islem import skill as archive
+    from zipfile import ZipFile
+
+    z = desktop._zyros
+    web.register(z.registry, z._task_cancel)
+    office.register(z.registry, z._task_cancel)
+    register_workflow(z.registry, z.dispatch, center=z.center)
+    z.registry.add(Tool("skill_arsiv_islem", "", schema({"action": {}, "source": {}}), archive.run))
+    address = "https://example.org/"
+    sample = web.parse(address, "<title>Kaynak</title><p>Deneme</p>", "text/html", "text")
+    monkeypatch.setattr(web, "collect", lambda *args: {"sources": [sample], "errors": []})
+    report = tmp_path/"rapor.zip"
+    out = tmp_path/"son.zip"
+    steps = [
+        {"tool": "web_export", "args": {"urls": [address], "destination": str(report)}},
+        {"tool": "skill_arsiv_islem", "from_step": 1, "args": {"action": "verify"}},
+        {"tool": "office_batch", "args": {"action": "word", "destination": str(tmp_path/"a.docx"),
+                                         "fields": {"title": "Deneme", "text": "Deneme"}}},
+        {"tool": "office_batch", "from_step": 3, "args": {"action": "word", "destination": str(tmp_path/"b.docx"),
+                                                         "fields": {}}},
+        {"tool": "workflow_bundle", "args": {"steps": [1, 4], "destination": str(out)}},
+        {"tool": "skill_arsiv_islem", "from_step": 5, "args": {"action": "verify"}},
+    ]
+    row = finished(desktop, z.dispatch("Rapor", steps))
+    assert row["status"] == "done", row["result"]
+    with ZipFile(out) as bundle:
+        assert bundle.namelist() == ["001/rapor.zip", "004/b.docx"]
