@@ -80,6 +80,12 @@ def _resolve(raw: str) -> Path:
 
 
 def _run_ocr_on_image(im: Image.Image) -> str:
+    if "A" in im.getbands() or "transparency" in im.info:
+        rgba = im.convert("RGBA")
+        im = Image.new("RGB", rgba.size, "white")
+        im.paste(rgba, mask=rgba.getchannel("A"))
+    elif im.mode != "RGB":
+        im = im.convert("RGB")
     w, h = im.size
     if max(w, h) > MAX_OCR_DIM:
         scale = MAX_OCR_DIM / max(w, h)
@@ -90,19 +96,27 @@ def _run_ocr_on_image(im: Image.Image) -> str:
         deadline = time.monotonic() + 25
         for attempt in range(2):
             if attempt:
-                im = ImageOps.autocontrast(im.convert("L")).convert("RGB")
+                gray = ImageOps.autocontrast(im.convert("L"))
+                if gray.resize((1, 1)).getpixel((0, 0)) < 115:
+                    gray = ImageOps.invert(gray)
+                im = gray.convert("RGB")
                 if max(im.size) <= MAX_OCR_DIM // 2:
                     im = im.resize((im.width * 2, im.height * 2))
             im.save(tmp_path, format="PNG")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return "HATA: OCR zaman aşımına uğradı."
-            proc = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_OCR],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=remaining, creationflags=NO_WINDOW,
-                env={**os.environ, "ZYROS_OCR_IMG": str(tmp_path)},
-            )
+            try:
+                proc = subprocess.run(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_OCR],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=min(remaining, 25 * 0.6), creationflags=NO_WINDOW,
+                    env={**os.environ, "ZYROS_OCR_IMG": str(tmp_path)},
+                )
+            except subprocess.TimeoutExpired:
+                if attempt:
+                    return "HATA: OCR zaman aşımına uğradı."
+                continue
             try:
                 data = json.loads((proc.stdout or "").strip().lstrip("\ufeff"))
             except ValueError:
