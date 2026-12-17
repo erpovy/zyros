@@ -21,7 +21,7 @@ from zyros.tools.registry import Tool, schema
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_URLS = 6
-AGENT = "Zyros/3.11 (https://github.com/erpovy/zyros)"
+AGENT = "Zyros/3.12 (https://github.com/erpovy/zyros)"
 
 
 def url(value):
@@ -233,22 +233,27 @@ def parse(address, text, mime, mode, query=""):
     return record
 
 
-def collect(urls, mode="text", query="", cancel=None):
+def collect(urls, mode="text", query="", cancel=None, fallback_urls=None):
     if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_URLS or mode not in ("text", "links", "tables"):
         raise ValueError("1–6 adres ve geçerli bir okuma modu gerekli.")
+    if fallback_urls is not None and (not isinstance(fallback_urls, list) or len(fallback_urls) > MAX_URLS):
+        raise ValueError("En fazla 6 yedek adres gerekli.")
     deadline = time.monotonic() + 55
     pages, errors, seen = [], [], set()
     with httpx.Client(verify=ssl.create_default_context(), trust_env=False,
                       limits=httpx.Limits(max_keepalive_connections=0),
                       headers={"User-Agent": AGENT, "Accept-Encoding": "identity"}) as client:
-        for i, source in enumerate(urls, 1):
+        for i, source in enumerate(urls + (fallback_urls or []), 1):
+            if i > len(urls) and (not errors or len(pages) >= len(urls)):
+                break
             _check(cancel, deadline)
             try:
                 key = identity(source)
                 if key in seen:
                     continue
+                seen.add(key)
                 address, text, mime = _download(client, url(source), cancel, deadline)
-                if identity(address) not in seen:
+                if identity(address) == key or identity(address) not in seen:
                     pages.append(parse(address, text, mime, mode, query))
                 seen.update([key, identity(address)])
             except httpx.HTTPStatusError as e:
@@ -272,42 +277,98 @@ def preview(report):
     return "\n\n".join(lines)
 
 
-def export(destination, urls, mode="text", query="", cancel=None):
+def _workbook(report, out, cancel):
     from openpyxl import Workbook
     from zyros.office import append_values, verify_zip
+    book = Workbook()
+    index = book.active
+    index.title = "Kaynaklar"
+    index.append(["No", "Başlık", "URL", "UTC", "Metin", "Kısaltıldı"])
+    index.freeze_panes = "A2"
+    for col in "BCE":
+        index.column_dimensions[col].width = 45
+    for i, item in enumerate(report["sources"], 1):
+        if cancel and cancel.is_set():
+            raise InterruptedError("İşlem durduruldu.")
+        append_values(index, [i, item["title"], item["url"], item["retrieved"],
+                              item.get("text", ""), item.get("truncated", False)])
+        data = item.get("tables", [])
+        if "links" in item:
+            data = [[["Metin", "URL"], *item["links"]]]
+        for j, rows in enumerate(data, 1):
+            ws = book.create_sheet(f"Kaynak {i}-{j}")
+            for row in rows:
+                append_values(ws, row)
+            ws.freeze_panes = "A2"
+            ws.auto_filter.ref = ws.dimensions
+    for err in report["errors"]:
+        append_values(index, ["Hata", err])
+    book.save(out)
+    verify_zip(out)
+
+
+def _summary(report, out, cancel):
+    """Kaynak başına bir önizleme sayfası. Tam veri Excel ve JSON içinde."""
+    import textwrap
+    from PIL import Image, ImageDraw, ImageFont
+    from pypdf import PdfReader
+    font = "arial.ttf" if os.name == "nt" else "DejaVuSans.ttf"
+    body, title = (ImageFont.truetype(font, size) for size in (19, 28))
+    for i, source in enumerate(report["sources"], 1):
+        if cancel and cancel.is_set():
+            raise InterruptedError("İşlem durduruldu.")
+        with Image.new("RGB", (992, 1403), "white") as page:
+            draw = ImageDraw.Draw(page)
+            draw.rectangle((0, 0, 992, 104), fill="#122840")
+            draw.text((50, 32), f"ZYROS    /    Web araştırması    •    {i} / {len(report['sources'])}",
+                      font=title, fill="white")
+            raw = source.get("text") or ""
+            if "links" in source:
+                raw = "\n".join("   ".join(row) for row in source["links"][:25])
+            if "tables" in source:
+                raw = "\n".join("   |   ".join(row) for row in source["tables"][0][:25])
+            blocks = [source["title"][:150], source["url"][:180], source["retrieved"], "", raw[:4000]]
+            lines = []
+            for block in blocks:
+                for line in block.split("\n"):
+                    lines.extend(textwrap.wrap(line, width=72) or [""])
+            for j, line in enumerate(lines[:37]):
+                while draw.textlength(line, font=body) > 880:
+                    line = line[:-2] + "…"
+                draw.text((50, 145 + j*29), line, font=body, fill="#18354f")
+            draw.line((50, 1250, 942, 1250), fill="#15947e", width=3)
+            draw.text((50, 1280), "Önizleme • Ayrıntılar için veriler.xlsx ve kaynaklar.json dosyalarına bakın.",
+                      font=body, fill="#18354f")
+            draw.text((50, 1320), f"Okunamayan kaynak sayısı • {len(report['errors'])}",
+                      font=body, fill="#18354f")
+            page.save(out, "PDF", resolution=120, append=i > 1)
+    if len(PdfReader(out).pages) != len(report["sources"]):
+        raise ValueError("PDF doğrulanamadı.")
+
+
+def export(destination, urls, mode="text", query="", cancel=None, fallback_urls=None):
+    from zyros.office import verify_zip
     path = Path(destination).expanduser().absolute()
-    if path.suffix.lower() not in (".xlsx", ".json") or os.path.lexists(path):
-        raise ValueError("Yeni bir XLSX veya JSON hedefi gerekli.")
-    report = collect(urls, mode, query, cancel)
+    if path.suffix.lower() not in (".xlsx", ".json", ".zip") or os.path.lexists(path):
+        raise ValueError("Yeni bir XLSX, ZIP veya JSON hedefi gerekli.")
+    report = collect(urls, mode, query, cancel, fallback_urls)
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         out = Path(tmp) / path.name
         if path.suffix.lower() == ".json":
             out.write_text(json.dumps(report, ensure_ascii=False, indent=2), "utf8")
         else:
-            book = Workbook()
-            index = book.active
-            index.title = "Kaynaklar"
-            index.append(["No", "Başlık", "URL", "UTC", "Metin", "Kısaltıldı"])
-            index.freeze_panes = "A2"
-            for col in "BCE":
-                index.column_dimensions[col].width = 45
-            for i, item in enumerate(report["sources"], 1):
-                append_values(index, [i, item["title"], item["url"], item["retrieved"],
-                                      item.get("text", ""), item.get("truncated", False)])
-                data = item.get("tables", [])
-                if "links" in item:
-                    data = [[["Metin", "URL"], *item["links"]]]
-                for j, rows in enumerate(data, 1):
-                    ws = book.create_sheet(f"Kaynak {i}-{j}")
-                    for row in rows:
-                        append_values(ws, row)
-                    ws.freeze_panes = "A2"
-                    ws.auto_filter.ref = ws.dimensions
-            for err in report["errors"]:
-                append_values(index, ["Hata", err])
-            book.save(out)
-            verify_zip(out)
+            workbook = out if path.suffix.lower() == ".xlsx" else Path(tmp) / "veriler.xlsx"
+            _workbook(report, workbook, cancel)
+            if path.suffix.lower() == ".zip":
+                from zipfile import ZipFile, ZIP_DEFLATED
+                summary = Path(tmp) / "ozet.pdf"
+                _summary(report, summary, cancel)
+                with ZipFile(out, "x", ZIP_DEFLATED) as archive:
+                    archive.write(workbook, "veriler.xlsx")
+                    archive.write(summary, "ozet.pdf")
+                    archive.writestr("kaynaklar.json", json.dumps(report, ensure_ascii=False))
+                verify_zip(out)
         if cancel and cancel.is_set():
             raise InterruptedError("İşlem durduruldu.")
         if os.name == "nt":
@@ -320,10 +381,12 @@ def export(destination, urls, mode="text", query="", cancel=None):
 
 def register(reg, cancel):
     fields = {"urls": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_URLS},
+              "fallback_urls": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_URLS,
+                                "description": "Okunamayan kaynaklar için sırayla denenecek açık alternatif adresler."},
               "mode": {"type": "string", "enum": ["text", "links", "tables"]},
               "query": {"type": "string", "description": "Metinde öncelik verilecek sözcükler"}}
     reg.add(Tool("web_research", "1–6 açık web sayfasından kaynaklı metin, bağlantı veya tablo önizlemesi getirir.",
                  schema(fields, ["urls"]), lambda **kw: preview(collect(**kw, cancel=cancel))))
-    reg.add(Tool("web_export", "Web metinlerini, bağlantılarını veya HTML tablolarını kaynaklarıyla yeni XLSX/JSON dosyasına kaydeder.",
+    reg.add(Tool("web_export", "Web metinlerini, bağlantılarını veya HTML tablolarını kaynaklarıyla yeni XLSX/JSON dosyasına veya PDF özetli ZIP paketine kaydeder.",
                  schema({**fields, "destination": {"type": "string"}}, ["urls", "destination"]),
                  lambda **kw: export(**kw, cancel=cancel), mutating=True, scan_args=True))

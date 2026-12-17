@@ -17,8 +17,8 @@ from typing import Any
 
 from zyros.tools.registry import ReadResult, Registry, Tool, TransientFailure, schema
 
-FILE_OUTPUTS = {"web_export", "office_batch", "write_file", "move_path", "skill_word_belge", "skill_excel_islem", "skill_eposta_asistan"}
-FILE_INPUTS = {"read_file": "path", "move_path": "source"}
+FILE_OUTPUTS = {"workflow_bundle", "web_export", "office_batch", "write_file", "move_path", "skill_word_belge", "skill_excel_islem", "skill_eposta_asistan"}
+FILE_INPUTS = {"office_batch": "path", "skill_arsiv_islem": "source", "read_file": "path", "move_path": "source"}
 
 
 @dataclass
@@ -67,7 +67,7 @@ def _snapshot(name: str, args: dict) -> tuple[Path, Path | None, bytes | None] |
             return dest, None, dest.read_bytes()
     if name == "office_batch" and args.get("action") in ("products", "organize"):
         return None
-    if name in ("web_export", "office_batch", "skill_word_belge", "skill_excel_islem", "skill_eposta_asistan") and args.get("destination"):
+    if name in ("workflow_bundle", "web_export", "office_batch", "skill_word_belge", "skill_excel_islem", "skill_eposta_asistan") and args.get("destination"):
         dest = _path(args["destination"])
         if not os.path.lexists(dest):
             return dest, None, None
@@ -217,19 +217,60 @@ class TaskCenter:
                 jobs.append(job)
         return jobs
 
-    def _step_args(self, step):
-        if "from_step" not in step:
-            return step["args"]
+    def _output(self, number):
         with self.db() as db:
             row = db.execute("""SELECT dest,digest FROM events WHERE job=? AND step_no=?
                 AND ok=1 AND undone=0 AND digest IS NOT NULL ORDER BY id DESC LIMIT 1""",
-                (self.current, step["from_step"])).fetchone()
+                (self.current, number)).fetchone()
         if not row:
             raise ValueError("Önceki adımın doğrulanmış dosya çıktısı yok.")
         path = Path(row["dest"])
-        if path.is_symlink() or not path.is_file() or _hash(path) != row["digest"]:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Önceki adımın dosyası değişmiş veya taşınmış.")
+        return path, row["digest"]
+
+    def _step_args(self, step):
+        if "from_step" not in step:
+            return step["args"]
+        path, digest = self._output(step["from_step"])
+        if _hash(path) != digest:
             raise ValueError("Önceki adımın dosyası değişmiş veya taşınmış.")
         return {**step["args"], FILE_INPUTS[step["tool"]]: str(path)}
+
+    def bundle(self, destination, steps, cancelled):
+        from zipfile import ZipFile, ZIP_DEFLATED
+        if not self.in_workflow or not self.current:
+            raise ValueError("Yalnızca iş akışında kullanılabilir.")
+        dest = _path(destination)
+        if dest.suffix.lower() != ".zip" or os.path.lexists(dest):
+            raise ValueError("Yeni bir ZIP hedefi gerekli.")
+        files = [(n, *self._output(n)) for n in steps]
+        if sum(path.stat().st_size for _, path, _ in files) > 2_000_000_000:
+            raise ValueError("Paket boyutu sınırı aşıldı.")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
+            out = Path(folder) / "bundle.zip"
+            with ZipFile(out, "x", ZIP_DEFLATED, compresslevel=3) as archive:
+                for n, path, expected in files:
+                    digest = hashlib.sha256()
+                    with path.open("rb") as src, archive.open(f"{n:03}/{path.name}", "w") as dst:
+                        while block := src.read(262144):
+                            if cancelled and cancelled():
+                                raise InterruptedError("Paketleme durduruldu.")
+                            digest.update(block)
+                            dst.write(block)
+                    if digest.hexdigest() != expected:
+                        raise ValueError(f"{n}. adımın dosyası değişmiş.")
+            with ZipFile(out) as archive:
+                if archive.testzip() is not None:
+                    raise ValueError("ZIP doğrulanamadı.")
+            if cancelled and cancelled():
+                raise InterruptedError("Paketleme durduruldu.")
+            if os.name == "nt":
+                out.rename(dest)
+            else:
+                os.link(out, dest)
+        return f"{len(files)} dosya doğrulandı • {dest}"
 
     def run_steps(self, steps, cursor, registry, confirm, cancel, progress):
         i, attempt = cursor, 0
@@ -315,7 +356,7 @@ class TaskCenter:
                 original = str(source) if source else None
                 backup = previous
                 detail = dest
-            if name in ("write_file", "move_path") and (not digest or (expected and digest != expected)):
+            if name in ("write_file", "move_path", "workflow_bundle", "web_export", "office_batch") and (not digest or (expected and digest != expected)):
                 ok = False
                 dest = original = digest = backup = None
                 detail = "Dosya çıktısı doğrulanamadı. Sonucu kontrol edin."
@@ -325,6 +366,11 @@ class TaskCenter:
             db.execute("""INSERT INTO events(job,tool,ok,elapsed,detail,dest,original,digest,backup,step_no)
                            VALUES(?,?,?,?,?,?,?,?,?,?)""",
                        (self.current, name, ok, time.monotonic()-started, detail, dest, original, digest, backup, cursor))
+            # Bu iki işlem yalnızca en son aşamada yeni dosyayı yayımlar.
+            # Kesintiden farklı olarak, kayıtlı hata ve boş hedef güvenle sürdürülebilir.
+            if (cursor is not None and not ok and snapshot and name in ("workflow_bundle", "web_export")
+                    and not os.path.lexists(snapshot[0]) and not self._local.verification_error):
+                db.execute("UPDATE jobs SET retryable=1 WHERE id=? AND cursor=?", (self.current, cursor - 1))
             if cursor is not None and ok:
                 # Hatalı bir yazma işleminde before_tool tarafından konan engeli kaldırma.
                 db.execute("UPDATE jobs SET cursor=?,retryable=1 WHERE id=? AND cursor=?",
@@ -367,6 +413,11 @@ class TaskCenter:
             return "İşlem geri alındı."
 
 
+def _produces_file(step):
+    return step["tool"] in FILE_OUTPUTS and not (
+        step["tool"] == "office_batch" and step["args"].get("action") in ("products", "organize"))
+
+
 def validate_steps(steps: list[dict], registry: Registry):
     if not isinstance(steps, list) or not 1 <= len(steps) <= 250:
         raise ValueError("1–250 adım gerekli.")
@@ -381,15 +432,25 @@ def validate_steps(steps: list[dict], registry: Registry):
         args = step.get("args", {})
         item = {"tool": name, "args": args}
         supplied = set(args)
+        if name == "workflow_bundle":
+            refs = args.get("steps")
+            dest = args.get("destination")
+            if (not isinstance(refs, list) or not 1 <= len(refs) <= 100
+                    or any(type(n) is not int or not 1 <= n <= len(parsed)
+                           or not _produces_file(parsed[n-1]) for n in refs)
+                    or len(set(refs)) != len(refs) or not isinstance(dest, str)
+                    or Path(dest).suffix.lower() != ".zip" or set(args) != {"destination", "steps"}):
+                raise ValueError("ZIP için 1–100 farklı önceki dosya adımı ve yeni hedef gerekli.")
         if "from_step" in step:
             ref = step["from_step"]
             key = FILE_INPUTS.get(name)
             if (not key or key in args or type(ref) is not int or not 1 <= ref <= len(parsed)
-                    or parsed[ref - 1]["tool"] not in FILE_OUTPUTS):
+                    or not _produces_file(parsed[ref - 1])):
                 raise ValueError(f"{len(parsed)+1}. adım için geçersiz dosya bağlantısı.")
-            parent = parsed[ref - 1]
-            if parent["tool"] == "office_batch" and parent["args"].get("action") in ("products", "organize"):
-                raise ValueError("Bir klasör çıktısı tek dosya olarak bağlanamaz.")
+            if name == "office_batch" and args.get("action") not in ("products", "word", "pdf_text", "pdf_table", "pdf_pages"):
+                raise ValueError("Bu işlem tek dosya kabul etmiyor.")
+            if name == "skill_arsiv_islem" and args.get("action") not in ("verify", "list", "read", "zip"):
+                raise ValueError("Bu arşiv işlemi bağlanamaz.")
             supplied.add(key)
             item["from_step"] = ref
         if any(key not in supplied for key in tool.parameters.get("required", [])):
@@ -408,10 +469,16 @@ def validate_steps(steps: list[dict], registry: Registry):
     return json.loads(encoded)
 
 
-def register_workflow(registry, dispatch, status=None):
+def register_workflow(registry, dispatch, status=None, center=None):
+    if center:
+        registry.add(Tool("workflow_bundle", "Yalnız run_workflow içinde önceki dosya adımlarını SHA-256 ile doğrulayıp yeni ZIP oluşturur.",
+                          schema({"destination": {"type": "string"}, "steps": {"type": "array",
+                                  "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": 100}}),
+                          lambda destination, steps: center.bundle(destination, steps, registry.cancelled),
+                          scan_args=True, mutating=True))
     step = schema({"tool": {"type": "string"}, "args": {"type": "object"},
                    "from_step": {"type": "integer", "minimum": 1,
-                                 "description": "Önceki dosya çıktısını read_file.path veya move_path.source olarak kullan."}},
+                                 "description": "Önceki dosya çıktısını read_file.path, move_path.source, office_batch.path veya skill_arsiv_islem.source olarak kullan."}},
                   ["tool", "args"])
     if status:
         registry.add(Tool("workflow_status", "Bu sohbetteki son veya belirtilen iş akışının ilerlemesini getirir.",

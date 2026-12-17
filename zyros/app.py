@@ -254,7 +254,7 @@ class Zyros:
         self.awareness.register(self.registry)
         self.automation.register(self.registry)
         register_workflow(self.registry, self.dispatch,
-                          lambda job_id="": self.center.workflow_status(self.memory.current_session_id, job_id))
+                          lambda job_id="": self.center.workflow_status(self.memory.current_session_id, job_id), center=self.center)
         skills = SkillManager(settings.skills_dir, self.registry, self.confirm, builtin_root=BUILTIN_SKILLS_DIR)
         self.skills = skills
         from zyros.store import SkillStore
