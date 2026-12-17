@@ -686,12 +686,18 @@ def test_web_search_handles_ddgs_exception(monkeypatch):
     class FakeDDGSException(Exception):
         pass
 
+    monkeypatch.setattr(system.web, "rss_search", lambda *a: [])
+
     class FakeDDGS:
+        def __init__(self, **kw):
+            pass
+
         def text(self, *args, **kwargs):
             raise FakeDDGSException("No results found.")
 
     monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=FakeDDGS))
     monkeypatch.setitem(sys.modules, "ddgs.exceptions", types.SimpleNamespace(DDGSException=FakeDDGSException))
+    monkeypatch.setattr(system, "_wiki_tr_search", lambda *a: [])
     out = system.web_search("olmayan sorgu")
     assert isinstance(out, str) and "bulunamadı" in out
 
@@ -2952,12 +2958,17 @@ def test_web_search_multi_fallback_and_wikipedia(monkeypatch):
 
     calls = []
 
+    monkeypatch.setattr(system.web, "rss_search", lambda *a: [])
+
     class FakeDDGS:
+        def __init__(self, **kw):
+            pass
+
         def text(self, query, **kw):
             calls.append(kw)
             if kw.get("region") == "tr-tr":
                 raise RuntimeError("tr-tr geçici hata")
-            if kw.get("region") == "wt-wt" and kw.get("backend") == "auto":
+            if kw.get("region") == "wt-wt" and kw.get("backend") == "brave":
                 return [{"title": "Elmalı Tart", "href": "https://ornek.com/tart", "body": "Tarif"}]
             return []
 
@@ -2965,7 +2976,7 @@ def test_web_search_multi_fallback_and_wikipedia(monkeypatch):
     res = system.web_search("elmalı tart tarifi")
     assert len(calls) == 2 and res == [{"title": "Elmalı Tart", "url": "https://ornek.com/tart", "snippet": "Tarif"}]
 
-    class EmptyDDGS:
+    class EmptyDDGS(FakeDDGS):
         def text(self, query, **kw):
             return []
 
@@ -2973,7 +2984,7 @@ def test_web_search_multi_fallback_and_wikipedia(monkeypatch):
     monkeypatch.setattr(
         system.httpx,
         "get",
-        lambda url, params, timeout, headers: httpx.Response(
+        lambda url, params, timeout, headers, **kw: httpx.Response(
             200,
             request=httpx.Request("GET", url),
             json={"query": {"search": [{"title": "Elmalı turta", "snippet": "<span>Elma</span> ve hamur tatlısı"}]}},
