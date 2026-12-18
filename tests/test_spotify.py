@@ -131,6 +131,7 @@ def test_unavailable_media_service(monkeypatch, action, expected):
     # Simulate a missing Windows service without interacting with a real player.
     script = """
 $ErrorActionPreference = 'Stop'
+function Get-Process { [pscustomobject]@{ MainWindowHandle=1; MainWindowTitle='Spotify' } }
 function Wait-Operation { throw 'offline' }
 function Find-SpotifyButton {
     $button = [pscustomobject]@{}
