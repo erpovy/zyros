@@ -636,6 +636,31 @@ def test_linked_office_archive_workflow(desktop, tmp_path, monkeypatch):
         assert bundle.namelist() == ["001/rapor.zip", "004/b.docx"]
 
 
+def test_voice_reader_moves_without_running_the_original_task(desktop, monkeypatch):
+    z = desktop._zyros
+    spoken, commands = [], []
+    monkeypatch.setattr(z, "speaker", SimpleNamespace(
+        say=lambda text, **kw: spoken.append(text), speaking=threading.Event(), stop=lambda: None))
+    monkeypatch.setattr(z.awareness, "local_reply", lambda cmd: commands.append(cmd) or "İlk bilgi. İkinci bilgi. Son bilgi.")
+    assert finished(desktop, z.submit("Özetle"))["status"] == "done"
+    history = z.memory.recent_log()
+    for command, expected in [("Yanıtı bölüm bölüm oku", "İlk bilgi."),
+                              ("Sonraki bölümü oku", "İkinci bilgi."),
+                              ("Read previous section", "İlk bilgi."),
+                              ("Son bölümü oku", "Son bilgi."),
+                              ("Bu bölümü tekrarla", "Son bilgi.")]:
+        assert finished(desktop, z.submit(command))["status"] == "done"
+        assert spoken[-1] == expected
+    assert finished(desktop, z.submit("Read next section"))["status"] == "failed"
+    assert len(spoken) == 7 and spoken[-1] != "Son bilgi."
+    assert finished(desktop, z.submit("Read previous section"))["status"] == "done"
+    assert spoken[-1] == "İkinci bilgi."
+    assert commands == ["Özetle"] and history == z.memory.recent_log()
+    z.session_new("Başka sohbet")
+    assert finished(desktop, z.submit("İlk bölümü oku"))["status"] == "failed"
+    assert len(spoken) == 8
+
+
 def test_replay_uses_last_answer_without_repeating_action(desktop, monkeypatch):
     z = desktop._zyros
     spoken, commands = [], []
