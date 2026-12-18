@@ -1,3 +1,4 @@
+#lab #task-search { flex: 1 1 225px; min-width: 0; }
 #lab .voice-report summary { cursor: pointer; color: var(--primary); }
 #lab .voice-report textarea { display: block; width: 100%; height: auto; margin: 10px 0; resize: vertical; }
 #lab .voice-report [role="status"] { margin-inline-start: 10px; }

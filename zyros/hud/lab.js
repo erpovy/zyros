@@ -142,16 +142,31 @@
     if (actions.childElementCount) card.append(actions);
     return card;
   }
+  const foldTask = text => String(text ?? "").toLowerCase().replaceAll("ı", "i")
+    .normalize("NFD").replace(/\p{M}/gu, "");
+  function matchesTask(job, filter, terms) {
+    const matches = filter === "all" || job.status === filter ||
+      (filter === "issues" && ["failed", "interrupted"].includes(job.status)) ||
+      (filter === "retry" && retry(job)) || (filter === "active" && active(job)) ||
+      (filter === "undo" && job.events.some(e => e.reversible && !e.undone));
+    if (!matches || !terms.length) return matches;
+    const text = foldTask([job.title, job.result, ...job.steps,
+      ...job.events.flatMap(e => [e.tool, e.detail])].join(" "));
+    return terms.every(term => text.includes(term));
+  }
   function renderTasks() {
     const list = $("task-list");
     const filter = $("task-filter").value;
-    const subset = jobs.filter(job => filter === "all" || (filter === "retry" && retry(job)) ||
-      (filter === "active" && active(job)) || (filter === "undo" && job.events.some(e => e.reversible && !e.undone)));
-    $("task-count").textContent = jobs.filter(active).length + " etkin · " + subset.length + " görev gösteriliyor";
+    const terms = foldTask($("task-search").value).trim().split(/\s+/).filter(Boolean);
+    const subset = jobs.filter(job => matchesTask(job, filter, terms));
+    const en = document.documentElement.lang === "en";
+    $("task-count").textContent = subset.length + " / " + jobs.length +
+      (en ? " tasks shown · " : " görev gösteriliyor · ") + jobs.filter(active).length + (en ? " active" : " etkin");
     const expanded = new Map([...list.children].map(el => [el.dataset.job, el.querySelector("details")?.open]));
     list.replaceChildren(...subset.map(job => taskCard(job, expanded.get(job.id))));
-    if (!subset.length) list.append(elem("div", jobs.length ? "Bu filtreye uyan görev yok." :
-      "Sohbette verdiğiniz komutlar ve iş akışları burada görünür.", "lab-card lab-muted"));
+    if (!subset.length) list.append(elem("div", jobs.length
+      ? (en ? "No tasks match your filters." : "Bu filtreye uyan görev yok.")
+      : (en ? "Your commands and workflows will appear here." : "Sohbette verdiğiniz komutlar ve iş akışları burada görünür."), "lab-card lab-muted"));
   }
   async function refreshTasks() {
     clearTimeout(timer);
@@ -272,8 +287,11 @@
     root.replaceChildren(head, grid, elem("p", "Görev sayıları bu sohbetin son 100 kaydını kapsar.", "lab-muted"));
     if (d.voice) root.append(voiceReport(d, issues));
     if (d.startup?.stages?.length) root.append(startupReport(d.startup));
-    if (issues) root.append(button("Yarım kalan görevleri incele", () => {
-      $("task-filter").value = "retry";
+    if (issues) root.append(button(document.documentElement.lang === "en"
+      ? "Review failed or interrupted tasks" : "Hatalı veya kesilen görevleri incele", () => {
+      $("task-search").value = "";
+      $("task-filter").value = "issues";
+      $("task-list").replaceChildren();
       return open("tasks");
     }, "primary"));
     if (d.ram_percent >= 85) root.append(button("Bellek kullanımını azaltmak için model ayarlarını aç", () => open("routing")));
@@ -282,6 +300,20 @@
       button("İzinler ve sürüm", () => open("permissions")));
   };
   $("task-filter").onchange = renderTasks;
+  $("task-search").oninput = renderTasks;
+  $("task-reset").onclick = () => {
+    $("task-search").value = "";
+    $("task-filter").value = "all";
+    renderTasks();
+    $("task-search").focus();
+  };
+  modal.addEventListener("close", () => {
+    $("task-search").value = "";
+    $("task-filter").value = "all";
+    jobs = [];
+    $("task-list").replaceChildren();
+    $("task-count").textContent = "";
+  });
   $("task-create").onclick = () => open("automation");
 
   let permissions;

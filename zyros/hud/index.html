@@ -749,12 +749,21 @@
         <select id="task-filter" aria-label="Görevleri filtrele">
           <option value="all">Tümü</option>
           <option value="active">Devam edenler</option>
+          <option value="issues">Hatalı veya kesilenler</option>
+          <option value="done">Tamamlananlar</option>
+          <option value="paused">Duraklatılanlar</option>
+          <option value="cancelled">İptal edilenler</option>
           <option value="retry">Yarım kalanlar</option>
           <option value="undo">Geri alınabilenler</option>
         </select>
         <button type="button" id="task-create" class="primary">İş akışı oluştur</button>
       </div>
-      <div class="lab-muted" id="task-count"></div>
+      <div class="lab-row">
+        <input id="task-search" type="search" maxlength="160" autocomplete="off"
+          placeholder="Başlık, adım, araç veya sonuç ara" aria-label="Görevlerde ara">
+        <button type="button" id="task-reset">Filtreleri temizle</button>
+      </div>
+      <div class="lab-muted" id="task-count" role="status"></div>
       <div class="lab-list" id="task-list"></div>
     </section>
     <section id="lab-automation" class="lab-page" hidden></section>
