@@ -1359,23 +1359,52 @@ class Zyros:
         else:
             self._plan_approved = False
         try:
-            if not attachments and " ".join(normalize(command).split()) in {
+            key = " ".join(normalize(command).split())
+            reader = {
+                "yaniti bolum bolum oku": "first", "ilk bolumu oku": "first", "read first section": "first",
+                "son bolumu oku": "last", "read last section": "last",
+                "onceki bolumu oku": "previous", "read previous section": "previous",
+                "sonraki bolumu oku": "next", "read next section": "next",
+                "bu bolumu tekrarla": "repeat", "repeat this section": "repeat",
+            }.get(key)
+            if not attachments and (reader or key in {
                     "son cevabi tekrar oku", "son yaniti tekrar oku", "son cevabini tekrarla",
-                    "tekrar soyle", "bir daha soyle", "repeat your last answer", "say that again"}:
+                    "tekrar soyle", "bir daha soyle", "repeat your last answer", "say that again"}):
                 cached = getattr(self, "_last_spoken_reply", None)
                 if not self.speaker or self.tts_muted or not cached or cached[0] != self.memory.current_session_id:
                     msg = "No spoken reply available." if language.ENGLISH else "Tekrarlanabilecek sesli yanıt yok."
                     self.ui("log", {"text": msg})
+                    self.ui("reply_sentence", {"text": msg})
                     self.state("idle")
                     return "failed", msg
                 if cancel_ev and cancel_ev.is_set():
                     return "cancelled", TASK_CANCELLED_REPLY
+                playback = cached[1]
+                if reader:
+                    from zyros.voice.speech import clean_for_speech, sentences
+                    sections = sentences(clean_for_speech(playback))
+                    current = getattr(self, "_reader_index", -1)
+                    index = {"first": 0, "last": len(sections) - 1, "previous": current - 1,
+                             "next": current + 1, "repeat": max(0, current)}[reader]
+                    if not 0 <= index < len(sections):
+                        msg = ("No section in that direction." if language.ENGLISH
+                               else "Bu yönde okunacak bölüm yok.")
+                        self.ui("reply_sentence", {"text": msg})
+                        self.state("speaking")
+                        self.speaker.say(msg, on_level=lambda v: self.ui("voice", {"level": v}))
+                        self.state("idle")
+                        return "failed", msg
+                    playback = sections[index]
+                    self.ui("reply_sentence", {"text": f"{index + 1}/{len(sections)} · {playback}"})
                 self.state("speaking")
-                self.speaker.say(cached[1], on_level=lambda v: self.ui("voice", {"level": v}))
+                self.speaker.say(playback, on_level=lambda v: self.ui("voice", {"level": v}))
                 self.state("idle")
                 if cancel_ev and cancel_ev.is_set():
                     return "cancelled", TASK_CANCELLED_REPLY
+                if reader:
+                    self._reader_index = index
                 return "done", "Replayed." if language.ENGLISH else "Yanıt tekrar okundu."
+            self._reader_index = -1
             self._last_spoken_reply = None
             from zyros.attachments import brain_supports_vision, prepare_attachments
             prep = prepare_attachments(attachments, brain_supports_vision(self.brain)) if attachments else None
