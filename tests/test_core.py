@@ -1639,6 +1639,9 @@ def test_boot_emits_progressive_flux_milestones(tmp_path, monkeypatch):
         assert values and values[0] < 20 and values[-1] == 100
         assert values == sorted(values)
         assert steps[-1]["label"] == "zyros hazır"
+        model_step = next(s for s in steps if s["value"] == 35)
+        assert model_step["detail"] == "Yazılı mod"
+        assert all(s["label"] != "mikrofon hazırlanıyor" for s in steps)
     finally:
         z.shutdown()
 
@@ -2073,6 +2076,11 @@ def test_boot_degrades_gracefully_without_local_model_or_voice(tmp_path, monkeyp
         assert isinstance(z.brain, UnconfiguredBrain)
         assert z.speaker is None and z.listener is None
         assert ("boot_progress", {"value": 100, "label": "zyros hazır", "detail": "Ayarlar gerekli"}) in events
+        stages = [d for ev, d in events if ev == "boot_progress"]
+        assert any(d["value"] == 84 and d["label"] == "mikrofon hazırlanıyor" for d in stages)
+        assert stages[-1]["value"] == 100
+        ready = events.index(("boot_progress", stages[-1]))
+        assert any(ev == "state" and d["state"] == "idle" for ev, d in events[ready + 1:])
         assert "Ayarlar" in z.brain.respond("selam", lambda *a: None)
 
         res = z.set_brain("gemini", api_key="test-key")
