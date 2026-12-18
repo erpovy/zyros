@@ -124,10 +124,20 @@ New-Item -ItemType Directory -Force -Path $RelDir | Out-Null
 $ZipPath = Join-Path $RelDir "Zyros-$Ver-win-x64.zip"
 if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
 Write-Host "==> Taşınabilir ZIP hazırlanıyor: $ZipPath" -ForegroundColor Cyan
-Compress-Archive -Path "$DistApp\*" -DestinationPath $ZipPath -CompressionLevel Optimal
-# .portable yalnızca ZIP'e girer. Inno Setup aynı dist klasörünü kullanır.
-& $Py -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], 'a'); z.writestr('.portable', b''); z.close()" $ZipPath
-if ($LASTEXITCODE -ne 0) { throw "Taşınabilir ZIP işaretlenemedi." }
+# Write the files and portable marker together with consistent ZIP separators.
+$PackPortable = @'
+from pathlib import Path
+import sys, zipfile
+
+dist = Path(sys.argv[1])
+with zipfile.ZipFile(sys.argv[2], 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+    for path in sorted(dist.rglob('*')):
+        if path.is_file():
+            archive.write(path, path.relative_to(dist).as_posix())
+    archive.writestr('.portable', b'')
+'@
+& $Py -c $PackPortable $DistApp $ZipPath
+if ($LASTEXITCODE -ne 0) { throw "Taşınabilir ZIP oluşturulamadı." }
 & $Py (Join-Path $Root "scripts\verify_release.py") $DistApp $ZipPath
 if ($LASTEXITCODE -ne 0) { throw "EXE ve ZIP doğrulaması başarısız." }
 $ReleaseFiles = @($ZipPath)
