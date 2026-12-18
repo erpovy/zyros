@@ -102,6 +102,58 @@ def test_input_recovers_after_first_frame(monkeypatch):
     assert opened == [1, 1]
 
 
+def test_stalled_microphone_only_recovers_after_audio(monkeypatch):
+    obj = make_listener(monkeypatch, [])
+    events = []
+    opened = []
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace())
+    monkeypatch.setattr(listener, "is_mic_privacy_blocked", lambda: False)
+    monkeypatch.setattr(listener, "DEAD_STREAM_SECONDS", 0)
+    monkeypatch.setattr(listener, "resolve_mic_candidates", lambda name: [(1, 16000, "A"), (2, 16000, "B")])
+
+    def open_stream(sd, device, rate, callback):
+        opened.append(device)
+        if len(opened) == 2:
+            callback(np.ones((480, 1), dtype=np.float32), 480, None, None)
+        if len(opened) > 2:
+            obj.stop()
+        return MagicMock(), rate
+
+    def observe(event):
+        events.append((event["phase"], obj.active_mic))
+        if event["phase"] == "mic_ready" and len(opened) == 2:
+            obj.stop()
+
+    obj.on_event = observe
+    monkeypatch.setattr(listener, "_open_input_stream", open_stream)
+    obj._capture()
+    assert opened == [1, 2]
+    assert events == [("mic_fallback", ""), ("mic_ready", "B")]
+
+
+def test_stream_start_failure_counts_all_devices_once(monkeypatch):
+    obj = make_listener(monkeypatch, [])
+    events = []
+    obj.on_event = lambda event: events.append(event["phase"])
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace())
+    monkeypatch.setattr(listener, "is_mic_privacy_blocked", lambda: False)
+    monkeypatch.setattr(listener, "resolve_mic_candidates", lambda name: [(1, 16000, "A"), (2, 16000, "B")])
+    opened = []
+
+    def open_stream(sd, device, rate, callback):
+        opened.append(device)
+        stream = MagicMock()
+        stream.__enter__.side_effect = OSError("device unavailable")
+        return stream, rate
+
+    monkeypatch.setattr(listener, "_open_input_stream", open_stream)
+    monkeypatch.setattr(listener, "time", SimpleNamespace(sleep=lambda delay: obj.stop() if len(opened) >= 4 else None))
+    obj._capture()
+    assert opened == [1, 2, 2, 1]
+    assert events == ["mic_error"]
+    assert obj.mic_error and not obj.active_mic
+
+
 def test_output_resamples_to_native_rate_once():
     speaker = object.__new__(speech.Speaker)
     speaker._stop = threading.Event()
