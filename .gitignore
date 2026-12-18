@@ -6,3 +6,5 @@ data/
 skills/
 build/
 dist/
+
+node_modules/
