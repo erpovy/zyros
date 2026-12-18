@@ -1616,6 +1616,26 @@ def test_command_queue_preserves_messages_while_thinking_and_supports_cancel(tmp
         z.shutdown()
 
 
+def test_startup_timings_freeze_on_failure(monkeypatch):
+    from zyros import app
+    from types import SimpleNamespace
+
+    clock = iter([0, 0.125, 1, 2])
+    monkeypatch.setattr(app, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    timing = app.StartupTimings()
+    timing.mark("model")
+    current = timing.snapshot()
+    assert current["status"] == "running"
+    assert current["stages"][-1]["ms"] == 875
+    timing.finish(failed=True)
+    timing.mark("interface")
+    timing.finish()
+    assert timing.snapshot() == {
+        "status": "failed", "total_ms": 2000,
+        "stages": [{"stage": "initialization", "ms": 125}, {"stage": "model", "ms": 1875}],
+    }
+
+
 def test_boot_emits_progressive_flux_milestones(tmp_path, monkeypatch):
     from dataclasses import replace
     from zyros import app
@@ -1641,6 +1661,10 @@ def test_boot_emits_progressive_flux_milestones(tmp_path, monkeypatch):
         assert steps[-1]["label"] == "zyros hazır"
         model_step = next(s for s in steps if s["value"] == 35)
         assert model_step["detail"] == "Yazılı mod"
+        report = z.startup.snapshot()
+        assert report["status"] == "ready"
+        assert [s["stage"] for s in report["stages"]] == ["initialization", "tools", "model", "interface"]
+        assert "FakeBrain" not in str(report)
         assert all(s["label"] != "mikrofon hazırlanıyor" for s in steps)
     finally:
         z.shutdown()
@@ -2079,6 +2103,7 @@ def test_boot_degrades_gracefully_without_local_model_or_voice(tmp_path, monkeyp
         stages = [d for ev, d in events if ev == "boot_progress"]
         assert any(d["value"] == 84 and d["label"] == "mikrofon hazırlanıyor" for d in stages)
         assert stages[-1]["value"] == 100
+        assert [s["stage"] for s in z.startup.snapshot()["stages"]][-3:] == ["speech", "microphone", "interface"]
         ready = events.index(("boot_progress", stages[-1]))
         assert any(ev == "state" and d["state"] == "idle" for ev, d in events[ready + 1:])
         assert "Ayarlar" in z.brain.respond("selam", lambda *a: None)
