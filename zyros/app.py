@@ -432,7 +432,7 @@ class Zyros:
             "voice": self.voice_enabled,
             "wake_word": (settings.name if not settings.wake_words or
                           normalize(settings.name) == normalize(settings.wake_words[0]) else settings.wake_words[0]),
-            "mic_ready": self.listener is not None and not getattr(self.listener, "mic_error", ""),
+            "mic_ready": bool(getattr(self.listener, "active_mic", "")) and not getattr(self.listener, "mic_error", ""),
             "hotkey": settings.hotkey,
             "select_hotkey": settings.select_hotkey,
             "mode": self.mode,
@@ -505,7 +505,7 @@ class Zyros:
             mic = "error"
         elif self.mic_paused:
             mic = "paused"
-        elif self._is_listener_muted():
+        elif getattr(listener, "active_mic", None) == "" or self._is_listener_muted():
             mic = "waiting"
         else:
             mic = "loaded"
@@ -560,7 +560,10 @@ class Zyros:
 
     def _on_listener_event(self, payload: dict[str, Any]) -> None:
         phase = payload.get("phase")
-        if phase == "mic_fallback":
+        if phase in ("mic_fallback", "mic_reconnecting"):
+            self.ui("mic_health", {"ready": False, "reconnecting": True})
+            if phase == "mic_reconnecting":
+                return
             self.ui("log", {
                 "text": f"Mikrofon '{payload.get('from', '')}' ses vermedi; '{payload.get('to', '')}' cihazına geçildi."
             })
