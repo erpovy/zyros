@@ -1,0 +1,8 @@
+@import "tailwindcss" source(none);
+@source "../components";
+
+@theme inline {
+  --color-primary: var(--primary, #e8c56e);
+  --color-muted: var(--outline, #7d725b);
+  --color-background: var(--surface, #070709);
+}
