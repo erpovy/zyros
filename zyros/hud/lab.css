@@ -1,3 +1,8 @@
+#lab .startup-report { display: grid; gap: 10px; margin: 16px 0; }
+#lab .startup-report strong { color: var(--primary); }
+#lab .startup-step { display: grid; grid-template-columns: minmax(0, 1fr) 32% 6em; align-items: center; gap: 8px; }
+#lab .startup-step progress { width: 100%; height: 8px; accent-color: var(--primary); }
+#lab .startup-step span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
 #lab .health-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:12px; margin:16px 0 }
 :root[data-palette="sea"] { --primary:#75d9ff; --on-primary:#051a2a; --primary-container:#4fa3e9; --surface:#07111e; --surface-low:#0d1a29; --surface-mid:#102239; --surface-high:#172d44; --surface-highest:#1c3853; --on-surface:#edf8ff; --on-surface-variant:#a7bed4; --outline-variant:#29425d }
 :root[data-palette="plum"] { --primary:#f1afff; --on-primary:#280b30; --primary-container:#ce83e9; --surface:#140d1a; --surface-low:#1b1122; --surface-mid:#261731; --surface-high:#321d40; --surface-highest:#452554; --on-surface:#fff2ff; --on-surface-variant:#ceb2df; --outline-variant:#533762 }

@@ -165,6 +165,41 @@
     timer = setTimeout(() => refreshTasks().catch(error), jobs.some(active) ? 1200 : 4500);
   }
   pages.tasks = refreshTasks;
+  function startupReport(data) {
+    const en = document.documentElement.lang === "en";
+    const names = en
+      ? {initialization: "Initialization", tools: "Tools and memory", model: "Model",
+         speech: "Speech synthesis", microphone: "Microphone", interface: "Interface"}
+      : {initialization: "Başlangıç", tools: "Araçlar ve hafıza", model: "Model",
+         speech: "Konuşma sentezi", microphone: "Mikrofon", interface: "Arayüz"};
+    const format = new Intl.NumberFormat(en ? "en" : "tr", {maximumFractionDigits: 2});
+    const duration = ms => ms < 1000 ? ms + " ms" : format.format(ms / 1000) + (en ? " s" : " sn");
+    const card = elem("section", "", "lab-card startup-report");
+    const title = elem("div", "", "lab-row");
+    const status = data.status === "failed" ? (en ? "Startup failed" : "Başlatma hatası")
+      : data.status === "running" ? (en ? "Starting…" : "Başlatılıyor…")
+      : (en ? "Startup time" : "Açılış süresi");
+    title.append(elem("h3", status), elem("strong", duration(data.total_ms)));
+    card.append(title);
+    const longest = data.stages.reduce((a, b) => b.ms > a.ms ? b : a);
+    for (const step of data.stages) {
+      const row = elem("div", "", "startup-step");
+      const bar = elem("progress");
+      bar.max = Math.max(data.total_ms, 1);
+      bar.value = step.ms;
+      bar.setAttribute("aria-hidden", "true");
+      row.append(elem("span", names[step.stage]), bar, elem("span", duration(step.ms)));
+      card.append(row);
+    }
+    if (data.status === "ready" && longest.ms > 0) {
+      card.append(elem("strong", (en ? "Longest step: " : "En uzun adım: ") + names[longest.stage]));
+    }
+    card.append(elem("small", en
+      ? "Time spent waiting at each step. Voice services can load alongside the model."
+      : "Her adımda geçen süre gösterilir. Ses hizmetleri modelle aynı anda yüklenebilir.", "lab-muted"));
+    return card;
+  }
+
   pages.diagnostics = async () => {
     const root = $("lab-diagnostics");
     const d = await api("diagnostics");
@@ -181,6 +216,7 @@
       grid.append(card);
     }
     root.replaceChildren(head, grid, elem("p", "Görev sayıları bu sohbetin son 100 kaydını kapsar.", "lab-muted"));
+    if (d.startup?.stages?.length) root.append(startupReport(d.startup));
     if (issues) root.append(button("Yarım kalan görevleri incele", () => {
       $("task-filter").value = "retry";
       return open("tasks");
