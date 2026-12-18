@@ -36,6 +36,61 @@ def desktop(tmp_path, monkeypatch):
         z.shutdown()
 
 
+def test_hands_free_navigation(desktop):
+    z = desktop._zyros
+    events = []
+    z.ui = lambda event, data: events.append((event, data))
+    z.submit = lambda text: pytest.fail(text)
+    z.on_heard("geçmişi aç")
+    assert events[-1][0] == "heard_ignored"
+    for command, view in [("sesli moda geç", "home"), ("geçmişi aç", "history"),
+                          ("open cockpit", "cockpit"), ("komutları göster", "help"),
+                          ("ayarları aç", "settings"), ("paneli kapat", "close")]:
+        z.on_heard("Zyros, " + command)
+        assert events[-1] == ("voice_view", {"view": view})
+    z.on_heard("Zyros sesli yanıtı kapat")
+    assert z.tts_muted
+    z.on_heard("Zyros sesli yanıtı aç")
+    assert not z.tts_muted
+    z._confirm_pending = True
+    try:
+        z.on_heard("Zyros kokpiti aç")
+        assert events[-1][0] == "dictation"
+    finally:
+        z._confirm_pending = False
+
+
+def test_history_batches_selected_events(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    center = TaskCenter(tmp_path)
+    assert center.history(1) == []
+    with center.db() as db:
+        db.executemany("INSERT INTO jobs(id,session,created,status,steps) VALUES(?,?,?,'done','[]')",
+                       [(str(i), 1, i) for i in range(101)] + [("other", 2, 102)])
+        db.executemany("INSERT INTO events(job,tool,digest) VALUES(?,?,?)", [
+            ("100", "first", "private"), ("other", "hidden", None),
+            ("99", "middle", None), ("100", "last", None), ("0", "old", None)])
+    statements = []
+    connect = center.db
+
+    @contextmanager
+    def traced():
+        with connect() as db:
+            db.set_trace_callback(statements.append)
+            yield db
+
+    monkeypatch.setattr(center, "db", traced)
+    rows = center.history(1)
+    assert len([sql for sql in statements if sql.strip().startswith("SELECT")]) == 2
+    assert [r["id"] for r in rows] == [str(i) for i in range(100, 0, -1)]
+    assert [e["tool"] for e in rows[0]["events"]] == ["first", "last"]
+    assert [e["tool"] for e in rows[1]["events"]] == ["middle"]
+    assert all(not r["events"] for r in rows[2:])
+    first = rows[0]["events"][0]
+    assert first["reversible"] and not {"job", "digest", "backup", "dest"} & first.keys()
+
+
 def test_studio_builtin_read(desktop, tmp_path):
     from openpyxl import Workbook
     z = desktop._zyros
