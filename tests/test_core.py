@@ -1616,6 +1616,32 @@ def test_command_queue_preserves_messages_while_thinking_and_supports_cancel(tmp
         z.shutdown()
 
 
+def test_voice_diagnostics_without_device_names_or_errors(monkeypatch):
+    from types import SimpleNamespace
+    from zyros.app import StartupTimings, Zyros
+
+    z = Zyros.__new__(Zyros)
+    z.startup = StartupTimings()
+    z.voice_enabled = False
+    z.speaker = z.listener = None
+    assert z.voice_diagnostics() == {"microphone": "disabled", "speech": "disabled"}
+    z.voice_enabled = True
+    assert z.voice_diagnostics()["microphone"] == "pending"
+    z.startup.finish()
+    assert z.voice_diagnostics()["speech"] == "unavailable"
+    z.listener = SimpleNamespace(mic_error="private device details")
+    z.speaker = SimpleNamespace(label="private voice")
+    z.tts_muted = z.mic_paused = True
+    assert z.voice_diagnostics() == {"microphone": "error", "speech": "muted"}
+    z.listener.mic_error = None
+    assert z.voice_diagnostics()["microphone"] == "paused"
+    z.tts_muted = z.mic_paused = False
+    monkeypatch.setattr(z, "_is_listener_muted", lambda: True)
+    assert z.voice_diagnostics()["microphone"] == "waiting"
+    monkeypatch.setattr(z, "_is_listener_muted", lambda: False)
+    assert z.voice_diagnostics() == {"microphone": "loaded", "speech": "loaded"}
+
+
 def test_startup_timings_freeze_on_failure(monkeypatch):
     from zyros import app
     from types import SimpleNamespace
