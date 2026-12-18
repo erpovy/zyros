@@ -102,7 +102,7 @@ try {
   assert.equal(await voice.locator("textarea").evaluate(el => el.selectionEnd - el.selectionStart), summary.length);
   await panel.evaluate(async () => {
     const tasks = ["done", "failed", "interrupted", "paused", "cancelled", "queued"].map((status, i) => ({
-      id: String(i), status, title: i === 0 ? "İŞLEM Şubat" : "Task " + i, created: 1, elapsed: 1,
+      id: String(i), status, title: i === 0 ? "İŞLEM Şubat" : "Task " + i, created: i + 1, elapsed: i === 2 ? 10 : 1,
       usage: {}, steps: ["Ölçüm"], cursor: 0, result: i === 0 ? "başarılı" : "",
       events: [{tool: "excel", detail: "ürün", elapsed: 1, ok: true, reversible: i === 0}],
     }));
@@ -116,6 +116,17 @@ try {
   const query = panel.locator("#task-search");
   const filter = panel.locator("#task-filter");
   assert.equal(await cards.count(), 6);
+  const sort = panel.locator("#task-sort");
+  const ids = () => cards.evaluateAll(rows => rows.map(row => row.dataset.job));
+  await sort.selectOption("newest");
+  assert.deepEqual(await ids(), ["5", "4", "3", "2", "1", "0"]);
+  await sort.selectOption("oldest");
+  assert.deepEqual(await ids(), ["0", "1", "2", "3", "4", "5"]);
+  await sort.selectOption("duration");
+  assert.deepEqual(await ids(), ["2", "5", "4", "3", "1", "0"]);
+  await filter.selectOption("issues");
+  assert.deepEqual(await ids(), ["2", "1"]);
+  await filter.selectOption("all");
   await query.fill("islem SUBAT urun excel olcum basarili");
   assert.equal(await cards.count(), 1);
   await filter.selectOption("undo");
@@ -123,6 +134,8 @@ try {
   await filter.selectOption("paused");
   assert.equal(await cards.count(), 0);
   await panel.locator("#task-reset").click();
+  assert.equal(await sort.inputValue(), "priority");
+  assert.deepEqual(await ids(), ["0", "1", "2", "3", "4", "5"]);
   assert.equal(await cards.count(), 6);
   for (const option of ["done", "paused", "cancelled", "active"]) {
     await filter.selectOption(option);
@@ -138,7 +151,7 @@ try {
   await panel.locator("#lab-close").click();
   await panel.waitForFunction(() => !document.querySelector("#task-search").value);
   await panel.close();
-  console.log("Boot, progress, motion, error, dismissal and timing checks passed");
+  console.log("Startup, diagnostics, task search and sorting checks passed");
 } finally {
   await browser.close();
 }
