@@ -548,6 +548,7 @@ class Listener:
 
     def stop(self) -> None:
         self._running.clear()
+        self.active_mic = ""
 
     def _capture(self, running: threading.Event | None = None) -> None:
         running = running or self._running
@@ -589,6 +590,8 @@ class Listener:
             segmenter.reset()
             if self._reopen.is_set():
                 self._reopen.clear()
+                self.active_mic = ""
+                self._emit({"phase": "mic_reconnecting"})
                 candidates = resolve_mic_candidates(self._device_name)
                 cand_idx = 0
                 zero_tried.clear()
@@ -602,12 +605,8 @@ class Listener:
             dev_idx, native_rate, dev_label = candidates[cand_idx % len(candidates)]
             try:
                 stream, active_rate = _open_input_stream(sd, dev_idx, native_rate, callback)
-                open_failures = 0
-                error_notified = False
-                self.active_mic = dev_label
-                self.mic_error = ""
                 with stream:
-                    self._emit({"phase": "mic_ready"})
+                    awaiting_frame = True
                     last_frame = time.monotonic()
                     got_nonzero = False
                     zero_frames = 0
@@ -616,12 +615,16 @@ class Listener:
                         try:
                             raw_frame = self._audio.get(timeout=0.5)
                         except queue.Empty:
+                            if not running.is_set() or self._reopen.is_set():
+                                break
                             if time.monotonic() - last_frame >= DEAD_STREAM_SECONDS:
                                 if len(candidates) == 1:
                                     candidates = resolve_mic_candidates(self._device_name)
                                 next_idx = (cand_idx + 1) % len(candidates)
                                 next_label = candidates[next_idx][2]
                                 log.warning("Mikrofon '%s' veri akışı vermedi; '%s' deneniyor.", dev_label, next_label)
+                                self.active_mic = ""
+                                self._invalidate_segments()
                                 self._emit({"phase": "mic_fallback", "from": dev_label, "to": next_label})
                                 cand_idx = next_idx
                                 break
@@ -631,6 +634,13 @@ class Listener:
                         if self._reopen.is_set() or not running.is_set():
                             break
                         last_frame = time.monotonic()
+                        if awaiting_frame:
+                            awaiting_frame = False
+                            open_failures = 0
+                            error_notified = False
+                            self.active_mic = dev_label
+                            self.mic_error = ""
+                            self._emit({"phase": "mic_ready"})
                         if self._vad_reload.is_set():
                             self._vad_reload.clear()
                             segmenter = self._make_segmenter()
@@ -661,6 +671,8 @@ class Listener:
                                 if next_idx is not None:
                                     next_label = candidates[next_idx][2]
                                     log.warning("Mikrofon '%s' yalnızca sıfır örnek üretti; '%s' deneniyor.", dev_label, next_label)
+                                    self.active_mic = ""
+                                    self._invalidate_segments()
                                     self._emit({"phase": "mic_fallback", "from": dev_label, "to": next_label})
                                     cand_idx = next_idx
                                     break
@@ -699,6 +711,12 @@ class Listener:
                                 self._emit({"phase": "idle"})
             except Exception as exc:
                 log.exception("Mikrofon açılamadı (%s); yeniden denenecek.", dev_label)
+                if not running.is_set():
+                    return
+                if self.active_mic:
+                    self.active_mic = ""
+                    self._invalidate_segments()
+                    self._emit({"phase": "mic_reconnecting"})
                 open_failures += 1
                 self.mic_error = f"Mikrofon açılamadı ({dev_label}): {exc}"
                 if open_failures >= len(candidates):
