@@ -200,6 +200,60 @@
     return card;
   }
 
+  function voiceReport(d, issues) {
+    const en = document.documentElement.lang === "en";
+    const labels = en
+      ? {disabled: "Disabled", pending: "Loading", unavailable: "Unavailable", error: "Input error",
+         paused: "Paused", waiting: "On standby", loaded: "Loaded", muted: "Muted"}
+      : {disabled: "Kapalı", pending: "Yükleniyor", unavailable: "Kullanılamıyor", error: "Giriş hatası",
+         paused: "Duraklatıldı", waiting: "Beklemede", loaded: "Yüklendi", muted: "Sessizde"};
+    const state = key => Object.hasOwn(labels, key) ? labels[key] : "—";
+    const mic = d.voice.microphone;
+    const input = (en ? "Microphone: " : "Mikrofon: ") + state(mic);
+    const output = (en ? "Speech synthesis: " : "Konuşma sentezi: ") + state(d.voice.speech);
+    const card = elem("section", "", "lab-card voice-report");
+    card.append(elem("h3", en ? "Voice services" : "Ses hizmetleri"), elem("div", input), elem("div", output));
+    if (mic === "error") card.append(elem("p", en
+      ? "Check the Windows input device and microphone permissions for desktop apps."
+      : "Windows giriş aygıtını ve masaüstü uygulamalarının mikrofon izinlerini kontrol edin.", "error"));
+    if (mic === "paused") card.append(elem("p", en
+      ? "Resume the microphone on the home screen."
+      : "Ana ekrandan mikrofonu yeniden etkinleştirin.", "lab-muted"));
+
+    // Only include fixed labels and numeric measurements. Never serialize the bridge response.
+    const lines = [
+      "Zyros " + d.version + (d.packaged ? " (Windows)" : " (source)"),
+      input, output, "RAM: " + d.ram_percent + "% · Zyros: " + d.memory_mb + " MB",
+      (en ? "Free disk space: " : "Boş alan: ") + d.free_gb + " GB",
+      (en ? "Failed or interrupted tasks: " : "Hatalı veya kesilen görev: ") + issues,
+    ];
+    if (d.startup?.status === "ready") {
+      lines.push((en ? "Startup: " : "Açılış: ") + d.startup.total_ms + " ms");
+    }
+    const details = elem("details");
+    const title = en ? "Support summary" : "Destek özeti";
+    const preview = elem("textarea");
+    preview.readOnly = true;
+    preview.rows = lines.length + 1;
+    preview.setAttribute("aria-label", title);
+    preview.value = lines.join("\n");
+    const feedback = elem("span", "", "lab-muted");
+    feedback.setAttribute("role", "status");
+    const copy = button(en ? "Copy summary" : "Özeti kopyala", async () => {
+      try {
+        await navigator.clipboard.writeText(preview.value);
+        feedback.textContent = en ? "Copied." : "Kopyalandı.";
+      } catch {
+        preview.focus();
+        preview.select();
+        feedback.textContent = en ? "Press Ctrl+C to copy." : "Kopyalamak için Ctrl+C tuşlarına basın.";
+      }
+    });
+    details.append(elem("summary", title), preview, copy, feedback);
+    card.append(details);
+    return card;
+  }
+
   pages.diagnostics = async () => {
     const root = $("lab-diagnostics");
     const d = await api("diagnostics");
@@ -216,6 +270,7 @@
       grid.append(card);
     }
     root.replaceChildren(head, grid, elem("p", "Görev sayıları bu sohbetin son 100 kaydını kapsar.", "lab-muted"));
+    if (d.voice) root.append(voiceReport(d, issues));
     if (d.startup?.stages?.length) root.append(startupReport(d.startup));
     if (issues) root.append(button("Yarım kalan görevleri incele", () => {
       $("task-filter").value = "retry";

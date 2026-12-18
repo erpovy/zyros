@@ -1,3 +1,6 @@
+#lab .voice-report summary { cursor: pointer; color: var(--primary); }
+#lab .voice-report textarea { display: block; width: 100%; height: auto; margin: 10px 0; resize: vertical; }
+#lab .voice-report [role="status"] { margin-inline-start: 10px; }
 #lab .startup-report { display: grid; gap: 10px; margin: 16px 0; }
 #lab .startup-report strong { color: var(--primary); }
 #lab .startup-step { display: grid; grid-template-columns: minmax(0, 1fr) 32% 6em; align-items: center; gap: 8px; }
