@@ -8,6 +8,7 @@
 <link rel="shortcut icon" href="zyros.ico">
 <link rel="stylesheet" href="hud.css">
 <link rel="stylesheet" href="lab.css">
+<link rel="stylesheet" href="voice-home.css">
 </head>
 <body data-state="booting" data-booting="1">
   <!-- Çevrimdışı satır içi simge seti -->
@@ -77,6 +78,42 @@
     </div>
   </div>
 
+  <main id="voice-home" hidden aria-label="Sesli asistan">
+    <header class="vh-top">
+      <div class="vh-brand">
+        <svg viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="vh-gold" x2=".6" y2="1"><stop stop-color="#fff2bf"/><stop offset="1" stop-color="#da9936"/></linearGradient></defs>
+          <path fill="url(#vh-gold)" d="M6 4H39L33 11H1ZM27 13H36L13 36H4ZM19 29H39L33 36H12Z"/></svg>
+        ZYROS
+      </div>
+      <button id="vh-cockpit" type="button"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16M10 11h11"/></svg><span>Kokpit</span></button>
+      <button id="vh-settings" type="button"><svg><use href="#i-gear"/></svg></button>
+    </header>
+    <div class="vh-scene">
+      <canvas id="vh-field" aria-hidden="true"></canvas>
+      <button id="vh-orb" type="button"></button>
+    </div>
+    <div class="vh-copy">
+      <h1 id="vh-title" aria-live="polite"></h1>
+      <p id="vh-caption"></p>
+    </div>
+    <footer class="vh-footer">
+      <div class="vh-input"><span class="vh-meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span id="vh-input-label"></span></div>
+      <nav class="vh-dock">
+        <button id="vh-history" type="button"><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.2 7M3 5v6h6M12 7v5l3 2"/></svg></button>
+        <button id="vh-volume" type="button"><svg><use href="#i-volume"/></svg></button>
+        <button id="vh-mic" type="button"><svg><use href="#i-mic"/></svg></button>
+        <button id="vh-tasks" type="button"><svg viewBox="0 0 24 24"><path d="m2 6 2 2 4-4m-6 9 2 2 4-4M11 6h10M11 13h10M11 20h10M4 20h1"/></svg></button>
+        <button id="vh-help" type="button"><svg viewBox="0 0 24 24"><path d="M2 10v4m4-7v10m4-14v18m4-15v12m4-10v8m4-6v4"/></svg></button>
+      </nav>
+      <div class="vh-time"><time id="vh-clock"></time><span id="vh-date"></span></div>
+    </footer>
+    <div id="vh-approval" hidden></div>
+    <dialog id="vh-panel">
+      <header><h2 id="vh-panel-title"></h2><button type="button" id="vh-close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button></header>
+      <div id="vh-content"></div>
+    </dialog>
+  </main>
+
   <div class="app">
     <!-- Üst Komuta Çubuğu -->
     <header class="topbar">
@@ -108,6 +145,7 @@
         <span id="lock-chip" class="badge badge-warning" role="status" hidden>
           <svg class="ic-sm" aria-hidden="true"><use href="#i-lock"/></svg> Girdi kilitli • Esc ×3
         </span>
+        <button id="voice-home-open" type="button" class="icon-btn" aria-label="Sesli mod" title="Sesli mod"><svg class="ic"><use href="#i-mic"/></svg></button>
         <button id="tts-toggle" type="button" class="icon-btn" aria-pressed="false" title="Sesli yanıtı aç/kapat" aria-label="Sesli yanıtı aç/kapat">
           <svg class="ic" aria-hidden="true"><use id="tts-icon" href="#i-volume"/></svg>
         </button>
@@ -761,6 +799,12 @@
       <div class="lab-row">
         <input id="task-search" type="search" maxlength="160" autocomplete="off"
           placeholder="Başlık, adım, araç veya sonuç ara" aria-label="Görevlerde ara">
+        <select id="task-sort" aria-label="Görevleri sırala">
+          <option value="priority">Öncelikli görevler</option>
+          <option value="newest">En yeni önce</option>
+          <option value="oldest">En eski önce</option>
+          <option value="duration">En uzun sürenler</option>
+        </select>
         <button type="button" id="task-reset">Filtreleri temizle</button>
       </div>
       <div class="lab-muted" id="task-count" role="status"></div>
@@ -799,6 +843,8 @@
 <script src="dictation-dune.js"></script>
 <script src="flux-loader.js"></script>
 <script src="language.js"></script>
+<script src="voice-field.js"></script>
+<script src="voice-home.js"></script>
 <script src="hud.js"></script>
 <script src="lab.js"></script>
 <script src="studio.js"></script>

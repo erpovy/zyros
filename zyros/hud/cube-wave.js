@@ -220,7 +220,7 @@
   function tick(now) {
     if (!startMs) startMs = now;
     if (!document.hidden && !media.matches) {
-      renderFrame(((now - startMs) / 1000) * SPEED);
+      if (!document.body.classList.contains("voice-mode")) renderFrame(((now - startMs) / 1000) * SPEED);
       raf = requestAnimationFrame(tick);
     } else {
       raf = 0;

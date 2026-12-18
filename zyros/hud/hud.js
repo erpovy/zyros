@@ -1086,7 +1086,7 @@
       $("approval-progress").style.width = `${(left / CONFIRM_SECONDS) * 100}%`;
     }, 1000);
     $("approval").scrollIntoView({ block: "nearest" });
-    $("yes").focus();
+    $(document.body.classList.contains("voice-mode") ? "no" : "yes").focus();
   }
   function hideApproval() {
     clearInterval(confirmTimer);
@@ -1456,7 +1456,11 @@
     queue: (d) => renderQueue(d.items || []),
     lock: (d) => { $("lock-chip").hidden = !d.locked; },
   };
-  window.zyros = { on: (event, data) => (handlers[event] || (() => {}))(data || {}) };
+  window.zyros = { on(event, data = {}) {
+    const result = handlers[event]?.(data || {});
+    window.voiceHome?.on(event, data || {});
+    return result;
+  }};
 
   // --- Komut Gönderimi, Geçmiş & Slash Menüsü -------------------------------
   function autoResize() {
@@ -1706,7 +1710,7 @@
   }
 
   document.addEventListener("keydown", (e) => {
-    if ($("lab")?.open) return;
+    if ($("lab")?.open || $("vh-panel")?.open) return;
     if (e.key === "Escape") {
       if (!$("approval").hidden) api("confirm", false);
       else if (!$("setup-modal").hidden) closeSetupModal(false);
@@ -1714,9 +1718,9 @@
       else if (!$("slash-menu").hidden) $("slash-menu").hidden = true;
       return;
     }
-    if (!e.ctrlKey || e.altKey) return;
+    if (!$("approval").hidden || !e.ctrlKey || e.altKey) return;
     const k = e.key.toLowerCase();
-    if (k === "k") { e.preventDefault(); $("text").focus(); }
+    if (k === "k") { e.preventDefault(); window.voiceHome?.cockpit(); $("text").focus(); }
     else if (k === "m" && voiceEnabled) { e.preventDefault(); $("mic-toggle").click(); }
     else if (k === "l") { e.preventDefault(); $("reset").click(); }
     else if (e.key === ",") { e.preventDefault(); openSettings(); }
@@ -1865,7 +1869,7 @@
   function closeSettings() {
     $("settings").hidden = true;
     $("gemini-key").value = "";
-    $("settings-open").focus();
+    $(document.body.classList.contains("voice-mode") ? "vh-settings" : "settings-open").focus();
   }
   async function openSettings() {
     const info = (await api("brain_info")) || { choice: "local", gemini_key: false };

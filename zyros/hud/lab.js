@@ -159,6 +159,11 @@
     const filter = $("task-filter").value;
     const terms = foldTask($("task-search").value).trim().split(/\s+/).filter(Boolean);
     const subset = jobs.filter(job => matchesTask(job, filter, terms));
+    switch ($("task-sort").value) {
+      case "newest": subset.sort((a, b) => b.created - a.created); break;
+      case "oldest": subset.sort((a, b) => a.created - b.created); break;
+      case "duration": subset.sort((a, b) => b.elapsed - a.elapsed || b.created - a.created); break;
+    }
     const en = document.documentElement.lang === "en";
     $("task-count").textContent = subset.length + " / " + jobs.length +
       (en ? " tasks shown · " : " görev gösteriliyor · ") + jobs.filter(active).length + (en ? " active" : " etkin");
@@ -289,7 +294,7 @@
     if (d.startup?.stages?.length) root.append(startupReport(d.startup));
     if (issues) root.append(button(document.documentElement.lang === "en"
       ? "Review failed or interrupted tasks" : "Hatalı veya kesilen görevleri incele", () => {
-      $("task-search").value = "";
+      resetTaskFilters();
       $("task-filter").value = "issues";
       $("task-list").replaceChildren();
       return open("tasks");
@@ -299,17 +304,21 @@
     root.append(elem("h3", "Geri alma"), elem("div", d.rollback, "lab-card"),
       button("İzinler ve sürüm", () => open("permissions")));
   };
+  $("task-sort").onchange = renderTasks;
   $("task-filter").onchange = renderTasks;
   $("task-search").oninput = renderTasks;
-  $("task-reset").onclick = () => {
+  function resetTaskFilters() {
     $("task-search").value = "";
     $("task-filter").value = "all";
+    $("task-sort").value = "priority";
+  }
+  $("task-reset").onclick = () => {
+    resetTaskFilters();
     renderTasks();
     $("task-search").focus();
   };
   modal.addEventListener("close", () => {
-    $("task-search").value = "";
-    $("task-filter").value = "all";
+    resetTaskFilters();
     jobs = [];
     $("task-list").replaceChildren();
     $("task-count").textContent = "";

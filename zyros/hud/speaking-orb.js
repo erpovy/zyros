@@ -440,6 +440,10 @@
 
     tick = (now) => {
       if (this._recording) return;
+      if (document.body.classList.contains("voice-mode")) {
+        this.frame = requestAnimationFrame(this.tick);
+        return;
+      }
       const dt = this.last ? Math.min((now - this.last) / 1000, 0.05) : 0;
       this.last = now;
       this.time += dt;

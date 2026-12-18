@@ -1,0 +1,92 @@
+/* Voice mode is separate from the compact and keyboard layouts. */
+.voice-mode :is(.app, #bg-wave) { display:none }
+body[data-booting="1"] #voice-home { visibility:hidden }
+#voice-home {
+  --gold:#ffd887; --disc:min(41vh,60vw,560px);
+  position:fixed; inset:0; isolation:isolate; overflow:hidden;
+  color:#f7f5ef; background:radial-gradient(ellipse at 50% 39%,#19140f 0%,#0c0c10 40%,#060709 82%);
+  font-family:"Segoe UI Variable", "Segoe UI", sans-serif;
+}
+.vh-top, .vh-footer { position:absolute; left:3.6%; right:3.6%; display:flex; align-items:center; z-index:2 }
+.vh-top { top:clamp(16px,4.1vh,54px); gap:16px }
+.vh-brand { display:flex; gap:13px; align-items:center; font:600 21px/1 "Segoe UI",sans-serif; letter-spacing:.22em; margin-right:auto }
+.vh-brand svg { width:35px; height:35px }
+#voice-home button:not(.btn-danger,.btn-secondary) { display:inline-flex; align-items:center; justify-content:center; transition:background .2s, color .2s, transform .2s, border-color .2s }
+#voice-home button svg { width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;pointer-events:none }
+.vh-top button, #vh-close, .vh-dock button { width:46px; height:46px; border-radius:50%; color:#d1d0cf; background:linear-gradient(#ffffff0d,#ffffff05); border:1px solid #ffffff1b }
+#vh-cockpit { width:auto; border-radius:32px; gap:10px; padding:0 19px; font-size:14px; font-weight:500 }
+#vh-cockpit svg { width:19px }
+:is(.vh-top,.vh-dock) button:hover, #vh-close:hover { color:var(--gold); border-color:#ffdb8555; background:#ffcf6814; transform:translateY(-2px) }
+.vh-scene { position:absolute; inset:0; pointer-events:none; z-index:-1 }
+#vh-field { display:block; width:100%; height:100% }
+#vh-orb { position:absolute; top:39%;left:50%;transform:translate(-50%,-50%);width:var(--disc); aspect-ratio:1; border-radius:50%; pointer-events:auto }
+.vh-copy { position:absolute; top:66%; left:50%; transform:translateX(-50%); width:min(84%,830px); text-align:center }
+#vh-title { font-size:clamp(28px,min(5.1vh,6.2vw),58px); font-weight:400; line-height:1.2; letter-spacing:-.035em }
+#vh-caption { color:#b6b5bb; margin:1.5vh auto 0; font-size:clamp(15px,2.2vh,23px); line-height:1.45; max-height:8vh; overflow:auto; overflow-wrap:anywhere; user-select:text; scrollbar-width:thin }
+#vh-caption b { color:var(--gold); font-weight:500 }
+.vh-footer { bottom:5.6%; justify-content:space-between; pointer-events:none }
+.vh-dock { display:flex; align-items:center; justify-content:center; gap:clamp(12px,1.5vw,26px); margin:auto; pointer-events:auto }
+.vh-dock button { width:clamp(44px,6.6vh,62px); height:auto; aspect-ratio:1 }
+#vh-mic { width:clamp(60px,9.6vh,94px); margin:0 10px; color:#2a1b08; background:linear-gradient(140deg,#ffefbd,#f6cc77 55%,#dc9a38); border:1px solid #ffe7a2;
+  box-shadow:0 0 0 6px #f8c7660b,0 0 0 7px #ffce6a38,0 0 36px #ffbd4333,inset 0 1px 4px #fffb }
+#vh-mic:hover { transform:scale(1.06) }
+#vh-mic svg { width:46%;height:46% }
+#vh-mic[aria-pressed=false] { background:#24242b; color:#d5d4d9; border-color:#ffffff38; box-shadow:0 0 0 6px #ffffff08 }
+.vh-input,.vh-time { position:absolute; display:flex; align-items:center; gap:12px; color:#c3c3c8; font-size:14px; font-variant-numeric:tabular-nums }
+.vh-time { right:0; flex-direction:column; align-items:flex-end; gap:6px; color:#99999f; font-size:13px }
+#vh-clock { font-size:25px; color:#edece8; font-weight:400; line-height:1.1 }
+.vh-meter { display:flex; align-items:center; gap:3px; height:25px; color:var(--gold) }
+.vh-meter i { height:7px; width:2px; background:currentColor; border-radius:3px; transform:scaleY(var(--amp,1)) }
+.vh-meter i:nth-child(2n) { height:13px }
+.vh-meter i:nth-child(3) { height:19px }
+#voice-home[data-quiet] .vh-meter i { height:3px; color:#999 }
+#voice-home[data-quiet] #vh-field { filter:saturate(.18); opacity:.65 }
+#voice-home:has(#vh-approval:not([hidden])) { z-index:1000 }
+#vh-approval { position:absolute; inset:0; z-index:5; display:grid; place-items:center; background:#050508c9; padding:18px }
+#vh-confirm-hint { display:none }
+#vh-approval #vh-confirm-hint { display:block; font-size:16px; color:var(--gold) }
+#vh-approval #approval-q { font-size:18px; line-height:1.45; overflow-wrap:anywhere }
+#vh-approval .approval { background:#181614; border-radius:20px; padding:24px; display:flex; width:min(100%,520px); max-height:90vh; overflow:auto; flex-direction:column; gap:15px }
+#vh-panel { color:#f8f6f1; width:min(92vw,540px); max-height:78vh; padding:24px; background:#131316; border-radius:24px; border:1px solid #ffffff21; box-shadow:0 20px 90px #000a }
+#vh-panel::backdrop { background:#050507ae; backdrop-filter:blur(12px) }
+#vh-panel header { display:flex; align-items:center; justify-content:space-between; gap:12px }
+#vh-panel h2 { margin:0; font-weight:500; font-size:23px }
+#vh-content { font-size:16px; line-height:1.55; overflow-wrap:anywhere; user-select:text }
+#vh-content p { margin-top:16px; padding-top:14px; border-top:1px solid #ffffff14; white-space:pre-wrap }
+#vh-content small { display:block; font-size:13px; color:var(--gold); margin-bottom:4px }
+@media(max-width:780px) {
+  .vh-input { left:50%; transform:translateX(-50%); white-space:nowrap; bottom:-28px; font-size:12px }
+  .vh-footer { bottom:7.5% }
+  .vh-time { display:none }
+  .vh-brand { font-size:16px; gap:8px }
+  .vh-brand svg { width:26px }
+  .vh-top { gap:8px }
+  #vh-cockpit span {display:none}
+  #vh-cockpit {width:44px; padding:0}
+  .vh-dock { gap:clamp(5px,2.6vw,16px) }
+  #vh-mic { margin:0 5px }
+  #vh-title { font-size:clamp(24px,7vw,36px) }
+  .vh-copy { top:min(65%,calc(39% + 41vw)) }
+  #vh-caption { max-height:12vh }
+}
+@media(max-height:570px) {
+  #voice-home { --disc:min(32vh,48vw) }
+  .vh-top { top:10px }
+  .vh-brand {font-size:15px}
+  .vh-top button, .vh-dock button, #vh-cockpit { width:38px; height:38px; padding:0 }
+  #vh-cockpit span,.vh-input,.vh-time { display:none }
+  #vh-mic {width:48px;height:48px}
+  .vh-copy { top:60% }
+  #vh-title {font-size:22px}
+  #vh-caption {margin-top:3px;font-size:14px;max-height:9vh}
+  .vh-footer { bottom:4% }
+}
+@media(max-height:385px) {
+  .vh-scene { transform:translateX(-30%); mask-image:linear-gradient(to right,black 65%,transparent 97%) }
+  .vh-copy { left:66%;top:32%;width:58% }
+  #vh-caption {max-height:18vh}
+  .vh-footer {bottom:10px}
+  .vh-top {top:4px}
+  .vh-dock button {width:32px;height:32px}
+  #vh-mic {width:38px;height:38px}
+}
