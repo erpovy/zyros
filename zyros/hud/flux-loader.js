@@ -1,5 +1,6 @@
 // Progressive Flux Loader — @ruixen.ui/progressive-flux-loader bileşeninin Zyros (Obsidian Black & Altın) açılış uyarlaması.
 (() => {
+  const tr = text => window.zyrosLabel?.(text) ?? text;
   class ProgressiveFluxLoader {
     constructor(root) {
       this.root = root;
@@ -23,13 +24,17 @@
       this.finishTimer = null;
       this.hideTimer = null;
       this.skipTimer = null;
+      this.waitEl = root.querySelector("#flux-wait");
+      this.stageStart = performance.now();
 
       if (this.skipBtn) {
         this.skipBtn.onclick = () => this.dismissNow();
         this.skipTimer = setTimeout(() => {
           if (!this.completed && !this.dismissed && this.skipBtn) {
             const span = this.skipBtn.querySelector("span");
-            if (span) span.textContent = "Arayüze geç (arka planda yükle)";
+            if (span) span.textContent = tr("Arayüze geç (arka planda yükle)");
+            this.showWait();
+            this.waitTimer = setInterval(() => this.showWait(), 1000);
             this.skipBtn.hidden = false;
           }
         }, 6000);
@@ -38,10 +43,27 @@
       this._kick();
     }
 
+    showWait() {
+      const seconds = Math.floor((performance.now() - this.stageStart) / 1000);
+      this.waitEl.hidden = seconds < 6;
+      if (!this.waitEl.hidden) {
+        this.waitEl.textContent = document.documentElement.lang === "en"
+          ? `Time on this step: ${seconds}s` : `Bu adımda geçen süre: ${seconds} sn`;
+      }
+    }
+
+    stopWait() {
+      clearTimeout(this.skipTimer);
+      clearInterval(this.waitTimer);
+      this.waitEl.hidden = true;
+    }
+
     setLabel(nextLabel) {
-      const clean = String(nextLabel || "").trim();
+      const clean = tr(String(nextLabel || "").trim());
       if (!clean || clean === this.label) return;
       this.label = clean;
+      this.stageStart = performance.now();
+      this.waitEl.hidden = true;
 
       if (this.reduced) {
         const plain = document.createElement("div");
@@ -74,7 +96,23 @@
     }
 
     setProgress(data) {
-      if (this.dismissed || !data) return;
+      if (this.dismissed || this.completed || !data) return;
+      if (data.error) {
+        this.stopWait();
+        this.hasError = this.completed = true;
+        this.root.classList.add("boot-error");
+        cancelAnimationFrame(this.raf);
+        this.raf = 0;
+        this.setLabel(data.label || "başlatma hatası");
+        this.detailEl.classList.add("flux-err");
+        this.detailEl.setAttribute("role", "alert");
+        this.detailEl.textContent = data.detail || this.label;
+        this.skipBtn.querySelector("span").textContent = tr("Arayüzü yine de aç");
+        this.skipBtn.hidden = false;
+        return;
+      }
+      if (Number.isFinite(data.value) && data.value < this.lastValue) return;
+      if (Number.isFinite(data.value)) this.lastValue = data.value;
       const val = Number(data.value);
       if (Number.isFinite(val)) {
         const clamped = Math.max(0, Math.min(100, val));
@@ -87,14 +125,11 @@
       }
       if (data.label) this.setLabel(data.label);
       if (typeof data.detail === "string" && this.detailEl) {
-        this.detailEl.textContent = data.detail;
+        this.detailEl.textContent = tr(data.detail);
       }
-      if (data.error) {
-        this.hasError = true;
-        this.completed = true;
-        if (this.detailEl) this.detailEl.classList.add("flux-err");
-        if (this.skipBtn) this.skipBtn.hidden = false;
-      } else if (this.target >= 100 && !this.completed) {
+      if (this.target >= 100) {
+        this.stopWait();
+        this.skipBtn.hidden = true;
         this.completed = true;
         this.ceil = 100;
       }
@@ -106,7 +141,7 @@
       this.dismissed = true;
       clearTimeout(this.finishTimer);
       clearTimeout(this.hideTimer);
-      clearTimeout(this.skipTimer);
+      this.stopWait();
       this.root.classList.add("done");
       document.body.removeAttribute("data-booting");
       this.hideTimer = setTimeout(() => {
@@ -155,7 +190,7 @@
         return;
       }
 
-      if (!this.hasError || pct < 99.5) {
+      if (pct < 99.5) {
         this.raf = requestAnimationFrame((next) => this._tick(next));
       }
     }

@@ -113,7 +113,18 @@ body[data-booting="1"] .app { opacity: 0; transform: scale(.985); pointer-events
   transition: opacity .5s cubic-bezier(.22, 1, .36, 1), transform .5s cubic-bezier(.22, 1, .36, 1), filter .5s ease;
 }
 .boot-splash.done { opacity: 0; transform: scale(1.03); filter: blur(8px); pointer-events: none; }
-.flux-shell { width: min(460px, 100%); display: flex; flex-direction: column; align-items: center; gap: 22px; }
+.boot-splash { overflow-y: auto; }
+.flux-shell { width: min(420px, 100%); margin: auto; display: flex; flex-direction: column; align-items: center; gap: clamp(10px, 2.4vh, 20px); }
+.boot-splash .infinity-loader { display: flex; }
+.boot-splash .infinity-loader svg {
+  width: clamp(52px, 16vh, 112px); height: auto;
+  filter: drop-shadow(0 0 12px rgb(232 197 110 / 18%));
+}
+.boot-splash .stroke-muted { stroke: var(--outline); opacity: .5; }
+.boot-splash .stroke-primary { stroke: var(--primary); }
+.boot-splash .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.boot-splash:is(.done, .boot-error) .stroke-primary { animation: none !important; }
+.boot-splash.boot-error .flux-sheen { display: none; }
 .flux-brand { display: inline-flex; align-items: center; gap: 10px; opacity: .9; }
 .flux-brand-name { font: 600 13px/1 var(--font-display); letter-spacing: 2.4px; color: var(--primary); }
 .flux-stage { position: relative; width: 100%; height: 60px; perspective: 1000px; user-select: none; }
@@ -131,7 +142,7 @@ body[data-booting="1"] .app { opacity: 0; transform: scale(.985); pointer-events
   animation-delay: calc(.18s + var(--ci, 0) * .035s);
 }
 .flux-track {
-  position: relative; width: 100%; height: 18px; overflow: hidden; border-radius: 999px;
+  position: relative; width: 100%; height: 6px; overflow: hidden; border-radius: 999px;
   background: #14120f; border: 1px solid rgba(212, 175, 55, .2);
   box-shadow: inset 0 2px 4px rgba(0, 0, 0, .65), inset 0 -1px 2px rgba(255, 244, 204, .06);
 }
@@ -154,7 +165,13 @@ body[data-booting="1"] .app { opacity: 0; transform: scale(.985); pointer-events
   animation: flux-sheen 1.6s linear infinite;
 }
 .flux-meta { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px; }
-.flux-err { color: var(--error); }
+#flux-detail { min-width: 0; overflow-wrap: anywhere; }
+.flux-err { color: var(--error); max-height: 24vh; overflow-y: auto; }
+.boot-error .flux-track, .boot-error #flux-pct, .boot-error .infinity-loader { display: none; }
+.boot-error .flux-meta { justify-content: center; }
+@media (max-width: 480px) {
+  .flux-label-layer { font-size: 21px; }
+}
 .row { display: flex; align-items: center; gap: var(--g-sm); min-width: 0; }
 .row.end { justify-content: flex-end; }
 
