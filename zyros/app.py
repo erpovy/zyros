@@ -490,6 +490,25 @@ class Zyros:
         mon = getattr(self, "media_monitor", None)
         return bool(getattr(self, "pause_on_media", True) and mon is not None and mon.is_playing())
 
+    def voice_diagnostics(self) -> dict[str, str]:
+        """Return status codes only. Device names and error details stay private."""
+        missing = "disabled" if not self.voice_enabled else (
+            "pending" if self.startup.snapshot()["status"] == "running" else "unavailable"
+        )
+        listener = self.listener
+        if listener is None:
+            mic = missing
+        elif getattr(listener, "mic_error", None):
+            mic = "error"
+        elif self.mic_paused:
+            mic = "paused"
+        elif self._is_listener_muted():
+            mic = "waiting"
+        else:
+            mic = "loaded"
+        speech = missing if self.speaker is None else ("muted" if self.tts_muted else "loaded")
+        return {"microphone": mic, "speech": speech}
+
     def _is_listener_muted(self) -> bool:
         if self.mic_paused:
             return True

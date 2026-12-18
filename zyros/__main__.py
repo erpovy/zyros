@@ -118,6 +118,7 @@ class HudApi:
             counts[state] = counts.get(state, 0) + 1
         return {
             "startup": self._zyros.startup.snapshot(),
+            "voice": self._zyros.voice_diagnostics(),
             "version": __version__, "packaged": IS_FROZEN, "tasks": counts,
             "memory_mb": round(process.memory_info().rss / 2**20),
             "ram_percent": psutil.virtual_memory().percent,
