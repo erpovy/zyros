@@ -62,6 +62,7 @@ try {
   assert(!await visible("#vh-panel"));
   await view("help");
   assert.match(await page.innerText("#vh-panel"),/Nova, Görevleri aç/);
+  assert.match(await page.innerText("#vh-panel"),/Nova, Sonraki bölümü oku/);
   const scroll = async direction => {
     await send("voice_scroll",{direction});
     return page.locator("#vh-panel").evaluate(el => el.scrollTop);
