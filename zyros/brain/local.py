@@ -226,11 +226,17 @@ def server_alive() -> bool:
 def _stop_zyros_server(port: str) -> bool:
     """Aynı portta kalmış eski Zyros llama-server sürecini sonlandırır."""
     import psutil
+    key = _existing_api_key()
+    if not key:
+        return False
     stopped = False
-    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+    for proc in psutil.process_iter(["pid", "name"]):
         try:
-            cmdline = " ".join(proc.info.get("cmdline") or [])
-            if "zyros-local" in cmdline and str(port) in cmdline:
+            if (proc.info.get("name") or "").lower() not in {"llama-server.exe", "llama-server"}:
+                continue
+            args = proc.cmdline()
+            pairs = set(zip(args, args[1:]))
+            if {("--alias", "zyros-local"), ("--port", str(port)), ("--api-key", key)} <= pairs:
                 proc.terminate()
                 try:
                     proc.wait(STOP_TIMEOUT)
@@ -299,7 +305,7 @@ def start_server(model: Path, mmproj: Path | None = None, api_key: str = "",
         running = served_model()
         if running and Path(running).resolve() == model.resolve():
             return None
-        if replace_server:
+        if replace_server and running:
             _stop_zyros_server(port)
         if server_alive():
             if running:
@@ -332,8 +338,26 @@ def start_server(model: Path, mmproj: Path | None = None, api_key: str = "",
         cmd += ["--api-key", api_key]
     log.info("llama-server: %s (ctx=%d, kv=%s, b=%d/%d, t=%d)",
              model.name, ctx, kv_type, batch, ubatch, threads)
-    with (settings.data_dir / "llama-server.log").open("w", encoding="utf-8") as log_file:
-        proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
+    if os.getenv("ZYROS_LLAMA_CPU_ONLY") != "1":
+        try:
+            return _launch_server(cmd, exe)
+        except TimeoutError:
+            log.warning("Yerel model zaman aşımına uğradı. CPU ile yeniden deneniyor.")
+    cpu_cmd = cmd.copy()
+    cpu_cmd[cpu_cmd.index("--fit") + 1] = "off"
+    cpu_cmd.extend(["--device", "none", "-ngl", "0", "--no-mmproj-offload"])
+    try:
+        return _launch_server(cpu_cmd, exe, cpu=True)
+    except TimeoutError as exc:
+        raise RuntimeError("llama-server CPU ile zamanında hazır olmadı.") from exc
+
+
+def _launch_server(cmd: list[str], exe: Path, *, cpu: bool = False) -> subprocess.Popen:
+    with (settings.data_dir / "llama-server.log").open("a" if cpu else "w", encoding="utf-8") as log_file:
+        if cpu:
+            log_file.write("\n--- CPU ---\n")
+            log_file.flush()
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
                                 cwd=str(exe.parent))
     deadline = time.monotonic() + START_TIMEOUT
     while time.monotonic() < deadline:
@@ -343,7 +367,11 @@ def start_server(model: Path, mmproj: Path | None = None, api_key: str = "",
             return proc
         time.sleep(0.25)
     proc.terminate()
-    raise RuntimeError("llama-server zamanında hazır olmadı.")
+    try:
+        proc.wait(timeout=STOP_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("llama-server durdurulamadı. Yeniden başlatılmadı.") from exc
+    raise TimeoutError("llama-server zamanında hazır olmadı.")
 
 
 def _short_desc(text: str, limit: int) -> str:
