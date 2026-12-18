@@ -607,6 +607,7 @@ class Listener:
                 self.active_mic = dev_label
                 self.mic_error = ""
                 with stream:
+                    self._emit({"phase": "mic_ready"})
                     last_frame = time.monotonic()
                     got_nonzero = False
                     zero_frames = 0
