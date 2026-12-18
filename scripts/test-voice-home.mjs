@@ -41,7 +41,10 @@ try {
   await send("mic_state",{paused:true});
   assert.equal(await page.getAttribute("#vh-mic","aria-pressed"),"false");
   await send("mic_state",{paused:false});
+  await send("mic_health",{ready:false,reconnecting:true});
+  assert.equal(await page.textContent("#vh-title"),"Mikrofon bağlanıyor");
   await send("mic_health",{ready:false});
+  assert.equal(await page.textContent("#vh-title"),"Mikrofon hazır değil");
   assert(await visible("#voice-home[data-quiet]"));
   await send("mic_health",{ready:true});
   assert(!await visible("#voice-home[data-quiet]"));
