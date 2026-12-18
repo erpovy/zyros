@@ -117,6 +117,7 @@ class HudApi:
             state = row["status"]
             counts[state] = counts.get(state, 0) + 1
         return {
+            "startup": self._zyros.startup.snapshot(),
             "version": __version__, "packaged": IS_FROZEN, "tasks": counts,
             "memory_mb": round(process.memory_info().rss / 2**20),
             "ram_percent": psutil.virtual_memory().percent,
@@ -599,6 +600,7 @@ def run_hud(voice: bool, force_setup: bool = False) -> None:
         try:
             zyros.boot()
         except Exception as exc:
+            zyros.startup.finish(failed=True)
             logging.getLogger(__name__).exception("Başlatma hatası")
             ui("boot_progress", {"value": 100, "label": "başlatma hatası", "detail": str(exc), "error": True})
             ui("state", {"state": "confirm", "text": f"Başlatılamadı: {exc}"})

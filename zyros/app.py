@@ -160,8 +160,39 @@ def build_brain(registry: Registry, memory: Memory, confirm, choice: str) -> Bra
     return LocalBrain(registry, memory.prompt_block, confirm)
 
 
+class StartupTimings:
+    """Elapsed time between startup milestones for this process only."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._marks = [("initialization", time.monotonic())]
+        self._end = None
+        self._status = "running"
+
+    def mark(self, stage: str):
+        with self._lock:
+            if self._end is None:
+                self._marks.append((stage, time.monotonic()))
+
+    def finish(self, *, failed=False):
+        with self._lock:
+            if self._end is None:
+                self._end = time.monotonic()
+                self._status = "failed" if failed else "ready"
+
+    def snapshot(self):
+        with self._lock:
+            end = time.monotonic() if self._end is None else self._end
+            marks = self._marks + [("", end)]
+            stages = [{"stage": name, "ms": round((stop - start) * 1000)}
+                      for (name, start), (_, stop) in zip(marks, marks[1:])]
+            return {"status": self._status, "total_ms": round((end - marks[0][1]) * 1000),
+                    "stages": stages}
+
+
 class Zyros:
     def __init__(self, ui: UiSink, voice: bool = True, force_setup: bool = False) -> None:
+        self.startup = StartupTimings()
         self.ui = ui
         self.voice_enabled = voice
         self.force_setup = bool(force_setup)
@@ -241,6 +272,7 @@ class Zyros:
         self.ui("boot_progress", payload)
 
     def boot(self) -> None:
+        self.startup.mark("tools")
         self._boot_step(6, "sistemler başlatılıyor", "Araçlar ve hafıza kaydediliyor", ceil=18)
         self.state("booting", "Sistemler başlatılıyor")
         from zyros import office, web
@@ -266,6 +298,7 @@ class Zyros:
         self.ui("log", {"text": f"{len(self.registry.all())} araç hazır ({learned} öğrenilmiş yetenek)."})
         self._boot_step(22, "araçlar ve yetenekler hazır", f"{len(self.registry.all())} araç · {learned} yetenek", ceil=32)
         self.state("booting", "Modeller yükleniyor")
+        self.startup.mark("model")
         self._boot_step(35, "model yükleniyor",
                         "Model ve ses motorları paralel hazırlanıyor…" if self.voice_enabled else "Yazılı mod", ceil=70)
         choice = saved_brain()
@@ -357,6 +390,7 @@ class Zyros:
             self._boot_step(72, "beyin hazır", self.brain.label, ceil=74)
 
             if self.voice_enabled and spk_fut and lst_fut:
+                self.startup.mark("speech")
                 if not spk_fut.done():
                     self._boot_step(75, "ses motoru yükleniyor", "Konuşma sentezi hazırlanıyor…", ceil=82)
                 spk_obj, spk_note = spk_fut.result()
@@ -368,6 +402,7 @@ class Zyros:
                     if spk_note:
                         self.ui("log", {"text": spk_note})
 
+                self.startup.mark("microphone")
                 self._boot_step(84, "mikrofon hazırlanıyor", "Ses tanıma başlatılıyor…", ceil=94)
                 lst_obj, lst_note = lst_fut.result()
                 self.listener = lst_obj
@@ -384,6 +419,7 @@ class Zyros:
                 self._bind_hotkey()
                 self._boot_step(95, "ses sistemleri hazır", lst_obj.recognizer.label if lst_obj else "Yazılı mod", ceil=98)
 
+        self.startup.mark("interface")
         os.environ["ZYROS_REMINDER_DAEMON"] = "1"
         threading.Thread(target=self._idle_ticker, name="ticker", daemon=True).start()
         threading.Thread(target=self._telemetry_loop, name="telemetry", daemon=True).start()
@@ -402,6 +438,7 @@ class Zyros:
         self.ui("mode", {"mode": self.mode})
         self.ui("tts_state", {"muted": self.tts_muted})
         self.ui("history", {"messages": self.recent_messages(24)})
+        self.startup.finish()
         if isinstance(self.brain, UnconfiguredBrain):
             self._boot_step(100, "zyros hazır", "Ayarlar gerekli")
             self.state("idle", "Model yapılandırılmadı. Ayarlar'dan Gemini veya yerel model seçin.")
