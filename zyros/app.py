@@ -266,7 +266,8 @@ class Zyros:
         self.ui("log", {"text": f"{len(self.registry.all())} araç hazır ({learned} öğrenilmiş yetenek)."})
         self._boot_step(22, "araçlar ve yetenekler hazır", f"{len(self.registry.all())} araç · {learned} yetenek", ceil=32)
         self.state("booting", "Modeller yükleniyor")
-        self._boot_step(35, "beyin ve ses sistemleri yükleniyor", "Model ve ses motorları paralel hazırlanıyor…", ceil=92)
+        self._boot_step(35, "model yükleniyor",
+                        "Model ve ses motorları paralel hazırlanıyor…" if self.voice_enabled else "Yazılı mod", ceil=70)
         choice = saved_brain()
 
         def _load_brain():
@@ -353,9 +354,11 @@ class Zyros:
                 "kind": choice,
                 "configured": not isinstance(self.brain, UnconfiguredBrain),
             })
-            self._boot_step(72, "beyin hazır", self.brain.label, ceil=92)
+            self._boot_step(72, "beyin hazır", self.brain.label, ceil=74)
 
             if self.voice_enabled and spk_fut and lst_fut:
+                if not spk_fut.done():
+                    self._boot_step(75, "ses motoru yükleniyor", "Konuşma sentezi hazırlanıyor…", ceil=82)
                 spk_obj, spk_note = spk_fut.result()
                 self.speaker = spk_obj
                 if spk_obj:
@@ -365,6 +368,7 @@ class Zyros:
                     if spk_note:
                         self.ui("log", {"text": spk_note})
 
+                self._boot_step(84, "mikrofon hazırlanıyor", "Ses tanıma başlatılıyor…", ceil=94)
                 lst_obj, lst_note = lst_fut.result()
                 self.listener = lst_obj
                 if lst_obj:
@@ -399,11 +403,11 @@ class Zyros:
         self.ui("tts_state", {"muted": self.tts_muted})
         self.ui("history", {"messages": self.recent_messages(24)})
         if isinstance(self.brain, UnconfiguredBrain):
-            self.state("idle", "Model yapılandırılmadı. Ayarlar'dan Gemini veya yerel model seçin.")
             self._boot_step(100, "zyros hazır", "Ayarlar gerekli")
+            self.state("idle", "Model yapılandırılmadı. Ayarlar'dan Gemini veya yerel model seçin.")
         else:
-            self.state("idle", f"Hazır. '{settings.name}' diye seslen veya {settings.hotkey} kısayolunu kullan.")
             self._boot_step(100, "zyros hazır", self.brain.label)
+            self.state("idle", f"Hazır. '{settings.name}' diye seslen veya {settings.hotkey} kısayolunu kullan.")
             greeting = f"{settings.name} görev başında. Merhaba efendim."
             if self.speaker and not getattr(self, "tts_muted", False):
                 threading.Thread(target=self.say, args=(greeting,), name="boot-greet", daemon=True).start()
