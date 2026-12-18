@@ -59,6 +59,21 @@ try {
   assert(!await visible("#vh-panel"));
   await view("help");
   assert.match(await page.innerText("#vh-panel"),/Nova, Görevleri aç/);
+  const scroll = async direction => {
+    await send("voice_scroll",{direction});
+    return page.locator("#vh-panel").evaluate(el => el.scrollTop);
+  };
+  assert(await scroll("down") > 0);
+  assert.equal(await scroll("up"),0);
+  await send("history",{messages:Array.from({length:30},(_,i)=>({role:"user",text:"Test "+i}))});
+  await view("history");
+  const bottom = await scroll("end");
+  assert(bottom > 0);
+  assert.equal(await scroll("start"),0);
+  const reading = await scroll("down");
+  assert(reading > 0 && reading < bottom);
+  await send("reply",{text:"Yeni yanıt"});
+  assert.equal(await page.locator("#vh-panel").evaluate(el => el.scrollTop),reading);
   await send("confirm",{question:"Devam edilsin mi?"});
   await view("cockpit");
   assert(await visible("#vh-approval #no"));
