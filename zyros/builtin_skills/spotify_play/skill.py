@@ -103,6 +103,17 @@ $manager = $null
 try {
     $manager = Wait-Operation ($managerType::RequestAsync()) $managerType
 } catch {
+    if ($env:ZYROS_SPOT_ACTION -eq 'now_playing') {
+        $players = @(Get-Process -Name Spotify -ErrorAction SilentlyContinue)
+        if (!$players.Count) { throw 'spotify_closed' }
+        $titles = @($players | Where-Object { $_.MainWindowHandle -ne 0 } |
+            Select-Object -ExpandProperty MainWindowTitle -Unique |
+            Where-Object { $_ -match '^.+ - .+$' -and $_ -notmatch '^Spotify( Free| Premium)? - ' })
+        if ($titles.Count -eq 1) {
+            @{title=$titles[0]; artist=''; state='WindowTitle'} | ConvertTo-Json -Compress
+            return
+        }
+    }
     if ($env:ZYROS_SPOT_ACTION -notin 'play','pause','resume','next','prev') { throw 'media_unavailable' }
 }
 function Get-SpotifySession {
@@ -181,6 +192,7 @@ _LINK = re.compile(
 _ERRORS = {
     "ambiguous_control": "Spotify'da tek bir uygun denetim bulunamadı. İşlem yapılmadı.",
     "control_unconfirmed": "Spotify düğmesine basıldı. Medya oturumu olmadığı için sonuç doğrulanamadı. Tekrarlamadan önce Spotify'ı kontrol edin.",
+    "spotify_closed": "Spotify masaüstü uygulaması açık değil. Spotify uygulamasını açın.",
     "media_unavailable": "Windows medya hizmetine erişilemedi. Spotify denetimi başlatılamadı.",
     "play_unconfirmed": "Spotify'da eşleşen oynat düğmesine basıldı ancak Windows medya hizmeti kullanılamadığı için oynatma doğrulanamadı.",
     "no_session": "Spotify medya oturumu yok. Masaüstü uygulamasında bir parça açın.",
@@ -214,6 +226,8 @@ def _control(action, query, kind="all"):
         state = info["state"]
     except (ValueError, KeyError, TypeError):
         return "HATA: Spotify yanıtı okunamadı."
+    if action == "now_playing" and state == "WindowTitle":
+        return f"Spotify pencere başlığı · {track} · Oynatma durumu doğrulanamadı."
     if action == "like":
         return "Spotify'a beğenme isteği gönderildi. Kütüphane durumu doğrulanamadı."
     if action == "play" and (not track or state != "Playing"):
