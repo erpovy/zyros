@@ -1068,6 +1068,12 @@ class Zyros:
     def _route_voice_command(self, command: str) -> None:
         self.awake_until = 0.0
         key = " ".join(normalize(command).split())
+        scroll = {
+            "paneli yukari kaydir": "up", "scroll panel up": "up",
+            "paneli asagi kaydir": "down", "scroll panel down": "down",
+            "panelin basina git": "start", "go to panel start": "start",
+            "panelin sonuna git": "end", "go to panel end": "end",
+        }.get(key)
         view = {
             "sesli moda gec": "home", "ana ekrana don": "home", "voice mode": "home", "go home": "home",
             "kokpiti ac": "cockpit", "open cockpit": "cockpit",
@@ -1084,12 +1090,14 @@ class Zyros:
                 "calisma alanini ac": "studio", "gorevleri ac": "tasks",
                 "is akislarini ac": "automation", "model secimini ac": "routing",
                 "taniyi ac": "diagnostics", "ekran ve sesi ac": "awareness"}.get(key)
-        if not view and not page and mute is None:
+        if not scroll and not view and not page and mute is None:
             self.submit(command)
             return
         if getattr(self, "_state", "") == "listening":
             self.state("idle")
-        if mute is not None:
+        if scroll:
+            self.ui("voice_scroll", {"direction": scroll})
+        elif mute is not None:
             self.set_tts_muted(mute)
         elif view:
             self.ui("voice_view", {"view": view})
