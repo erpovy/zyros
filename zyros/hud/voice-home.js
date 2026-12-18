@@ -99,6 +99,10 @@
     $("vh-panel-title").textContent = $(kind === "history" ? "vh-history" : "vh-help").title;
     const rows = kind === "history" ? history.map(m => [m.role === "user" ? tr("Sen","You") : "Zyros", m.text])
       : [[tr("Görevler","Tasks"), tr("Görevleri aç","Open tasks")],
+         [tr("Gezinme","Navigation"),tr("Paneli aşağı kaydır","Scroll panel down")],
+         [tr("Gezinme","Navigation"),tr("Paneli yukarı kaydır","Scroll panel up")],
+         [tr("Gezinme","Navigation"),tr("Panelin başına git","Go to panel start")],
+         [tr("Gezinme","Navigation"),tr("Panelin sonuna git","Go to panel end")],
          [tr("Sesli yanıt","Speech"),tr("Tekrar söyle","Say that again")],
          [tr("Yardım","Help"),tr("Sesli komutları aç","Show voice commands")],
          [tr("Geçmiş","History"),tr("Sohbet geçmişini aç","Open chat history")],
@@ -144,6 +148,17 @@
         setView(preferred);
         return;
       case "compact_mode": setView(preferred); return;
+      case "voice_scroll": {
+        if (!approval.hidden) return;
+        caption = "";
+        if (!panel.open) break;
+        const step = Math.max(32, panel.clientHeight - panel.querySelector("header").offsetHeight - 54);
+        if (d.direction === "start") panel.scrollTop = 0;
+        if (d.direction === "end") panel.scrollTop = panel.scrollHeight;
+        if (d.direction === "up") panel.scrollTop -= step;
+        if (d.direction === "down") panel.scrollTop += step;
+        return;
+      }
       case "voice_view":
         if (!approval.hidden) return;
         caption = "";
@@ -169,7 +184,12 @@
       case "user": case "reply":
         history.push({role:event,text:d.text});
         if (history.length > 50) history.shift();
-        if (panel.open && panelKind === "history") showPanel("history");
+        if (panel.open && panelKind === "history") {
+          const top = panel.scrollTop;
+          const reading = panel.scrollHeight - panel.clientHeight - top > 8;
+          showPanel("history");
+          if (reading) panel.scrollTop = top;
+        }
         // Show the final answer even when speech is muted.
       case "heard": case "reply_sentence":
         caption = d.text || "";

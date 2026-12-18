@@ -49,7 +49,7 @@ body[data-booting="1"] #voice-home { visibility:hidden }
 #vh-approval .approval { background:#181614; border-radius:20px; padding:24px; display:flex; width:min(100%,520px); max-height:90vh; overflow:auto; flex-direction:column; gap:15px }
 #vh-panel { color:#f8f6f1; width:min(92vw,540px); max-height:78vh; padding:24px; background:#131316; border-radius:24px; border:1px solid #ffffff21; box-shadow:0 20px 90px #000a }
 #vh-panel::backdrop { background:#050507ae; backdrop-filter:blur(12px) }
-#vh-panel header { display:flex; align-items:center; justify-content:space-between; gap:12px }
+#vh-panel header { position:sticky; top:-24px; background:#131316; padding:12px 0; display:flex; align-items:center; justify-content:space-between; gap:12px }
 #vh-panel h2 { margin:0; font-weight:500; font-size:23px }
 #vh-content { font-size:16px; line-height:1.55; overflow-wrap:anywhere; user-select:text }
 #vh-content p { margin-top:16px; padding-top:14px; border-top:1px solid #ffffff14; white-space:pre-wrap }
