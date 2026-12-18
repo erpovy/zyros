@@ -30,11 +30,29 @@ def setup_logging() -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
+def _text_input(prompt: str) -> str:
+    """Read piped UTF-8 even when the Windows console uses a legacy code page."""
+    stream = sys.stdin
+    if not hasattr(stream, "buffer") or stream.isatty():
+        return input(prompt)
+    print(prompt, end="", flush=True)
+    raw = stream.buffer.readline()
+    if not raw:
+        raise EOFError
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        encoding = stream.encoding or "utf-8"
+        if sys.platform == "win32" and encoding.lower() in {"utf-8", "utf8"}:
+            encoding = "cp1254"
+        return raw.decode(encoding, errors="replace")
+
+
 def run_text() -> None:
     from zyros.app import Zyros
 
     def ui(event: str, data: dict[str, Any]) -> None:
-        if event == "reply":
+        if event in {"reply", "reply_sentence"}:
             print(f"\nZYROS: {data['text']}\n")
         elif event == "tool":
             print(f"  ▸ {data['name']} {json.dumps(data['args'], ensure_ascii=False)[:160]}")
@@ -42,11 +60,11 @@ def run_text() -> None:
             print(f"[beyin: {data['label']}]")
 
     zyros = Zyros(ui, voice=False)
-    zyros.confirm = lambda q: input(f"\n⚠ {q} (evet/hayır): ").strip().lower() in ("e", "evet")  # type: ignore[method-assign]
+    zyros.confirm = lambda q: _text_input(f"\n⚠ {q} (evet/hayır): ").strip().lower() in ("e", "evet")  # type: ignore[method-assign]
     zyros.boot()
     try:
         while True:
-            text = input("SEN: ").strip()
+            text = _text_input("SEN: ").strip()
             if text.lower() in ("çık", "exit", "quit"):
                 break
             if text:
