@@ -100,6 +100,43 @@ try {
   await voice.locator("button").click();
   assert.match(await voice.locator("[role=status]").innerText(), /Ctrl\+C/);
   assert.equal(await voice.locator("textarea").evaluate(el => el.selectionEnd - el.selectionStart), summary.length);
+  await panel.evaluate(async () => {
+    const tasks = ["done", "failed", "interrupted", "paused", "cancelled", "queued"].map((status, i) => ({
+      id: String(i), status, title: i === 0 ? "İŞLEM Şubat" : "Task " + i, created: 1, elapsed: 1,
+      usage: {}, steps: ["Ölçüm"], cursor: 0, result: i === 0 ? "başarılı" : "",
+      events: [{tool: "excel", detail: "ürün", elapsed: 1, ok: true, reversible: i === 0}],
+    }));
+    window.pywebview.api.task_action = async op => {
+      if (op !== "list") throw Error("Search must not run a task");
+      return tasks;
+    };
+    await window.ZyrosLab.open("tasks");
+  });
+  const cards = panel.locator("#task-list article");
+  const query = panel.locator("#task-search");
+  const filter = panel.locator("#task-filter");
+  assert.equal(await cards.count(), 6);
+  await query.fill("islem SUBAT urun excel olcum basarili");
+  assert.equal(await cards.count(), 1);
+  await filter.selectOption("undo");
+  assert.equal(await cards.count(), 1);
+  await filter.selectOption("paused");
+  assert.equal(await cards.count(), 0);
+  await panel.locator("#task-reset").click();
+  assert.equal(await cards.count(), 6);
+  for (const option of ["done", "paused", "cancelled", "active"]) {
+    await filter.selectOption(option);
+    assert.equal(await cards.count(), 1);
+  }
+  await query.fill("old search");
+  await panel.locator("#go-diagnostics").click();
+  await panel.getByText("Hatalı veya kesilen görevleri incele").click();
+  await panel.waitForFunction(() => document.querySelectorAll("#task-list article").length === 2);
+  assert.equal(await query.inputValue(), "");
+  assert.deepEqual(await cards.evaluateAll(rows => rows.map(row => row.dataset.job)), ["1", "2"]);
+  await query.fill("private");
+  await panel.locator("#lab-close").click();
+  await panel.waitForFunction(() => !document.querySelector("#task-search").value);
   await panel.close();
   console.log("Boot, progress, motion, error, dismissal and timing checks passed");
 } finally {
