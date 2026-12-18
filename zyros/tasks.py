@@ -229,9 +229,21 @@ class TaskCenter:
 
     def history(self, session):
         with self.db() as db:
+            # Read the jobs and their events from the same SQLite snapshot.
+            db.execute("BEGIN")
             rows = db.execute("""SELECT * FROM jobs WHERE session=?
                 ORDER BY status IN ('running','queued','paused','interrupted') DESC,created DESC LIMIT 100""",
                               (session,)).fetchall()
+            if not rows:
+                return []
+            events = {row["id"]: [] for row in rows}
+            placeholders = ",".join("?" for _ in rows)
+            for event in db.execute(f"""
+                    SELECT job,id,tool,step_no,ok,elapsed,detail,undone,digest IS NOT NULL AS reversible
+                    FROM events WHERE job IN ({placeholders}) ORDER BY job,id""", tuple(events)):
+                item = dict(event)
+                owner = item.pop("job")
+                events[owner].append(item)
             jobs = []
             for row in rows:
                 job = dict(row)
@@ -240,9 +252,7 @@ class TaskCenter:
                     job["elapsed"] += round(time.monotonic() - started, 1)
                 job["usage"] = json.loads(job["usage"])
                 job["steps"] = [s["tool"] for s in json.loads(job["steps"])]
-                job["events"] = [dict(event) for event in db.execute("""
-                    SELECT id,tool,step_no,ok,elapsed,detail,undone,digest IS NOT NULL AS reversible
-                    FROM events WHERE job=? ORDER BY id""", (row["id"],))]
+                job["events"] = events[row["id"]]
                 jobs.append(job)
         return jobs
 

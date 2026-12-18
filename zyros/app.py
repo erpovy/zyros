@@ -430,6 +430,9 @@ class Zyros:
         self._boot_step(98, "arayüz hazırlanıyor", "Geçmiş ve telemetri bağlanıyor")
         self.ui("setup", {
             "voice": self.voice_enabled,
+            "wake_word": (settings.name if not settings.wake_words or
+                          normalize(settings.name) == normalize(settings.wake_words[0]) else settings.wake_words[0]),
+            "mic_ready": self.listener is not None and not getattr(self.listener, "mic_error", ""),
             "hotkey": settings.hotkey,
             "select_hotkey": settings.select_hotkey,
             "mode": self.mode,
@@ -562,6 +565,10 @@ class Zyros:
                 "text": f"Mikrofon '{payload.get('from', '')}' ses vermedi; '{payload.get('to', '')}' cihazına geçildi."
             })
             return
+        if phase in ("mic_ready", "mic_error"):
+            self.ui("mic_health", {"ready": phase == "mic_ready"})
+            if phase == "mic_ready":
+                return
         if phase == "mic_error":
             msg = str(payload.get("message") or "Mikrofon açılamadı.")
             self.ui("log", {"text": msg})
@@ -1037,8 +1044,7 @@ class Zyros:
                 if not rest:
                     self.wake()
                     return
-                self.awake_until = 0.0
-                self.submit(rest)
+                self._route_voice_command(rest)
                 return
             return
         awake = time.monotonic() < self.awake_until
@@ -1057,17 +1063,38 @@ class Zyros:
                 self.speaker.say("Yes?" if language.ENGLISH else "Efendim?")
             self.wake()
             return
+        self._route_voice_command(command)
+
+    def _route_voice_command(self, command: str) -> None:
         self.awake_until = 0.0
+        key = " ".join(normalize(command).split())
+        view = {
+            "sesli moda gec": "home", "ana ekrana don": "home", "voice mode": "home", "go home": "home",
+            "kokpiti ac": "cockpit", "open cockpit": "cockpit",
+            "sohbet gecmisini ac": "history", "gecmisi ac": "history", "open chat history": "history",
+            "sesli komutlari ac": "help", "komutlari goster": "help", "show voice commands": "help",
+            "ayarlari ac": "settings", "open settings": "settings",
+            "paneli kapat": "close", "ayarlari kapat": "close", "close settings": "close", "close panel": "close",
+        }.get(key)
+        mute = {"sesli yaniti kapat": True, "mute speech": True,
+                "sesli yaniti ac": False, "enable speech": False}.get(key)
         page = {"open workspace": "studio", "open the workspace": "studio", "open tasks": "tasks",
                 "open workflows": "automation", "open diagnostics": "diagnostics",
                 "open model settings": "routing", "open voice settings": "awareness",
                 "calisma alanini ac": "studio", "gorevleri ac": "tasks",
                 "is akislarini ac": "automation", "model secimini ac": "routing",
-                "taniyi ac": "diagnostics", "ekran ve sesi ac": "awareness"}.get(normalize(command))
-        if page:
-            self.ui("open_page", {"page": page})
+                "taniyi ac": "diagnostics", "ekran ve sesi ac": "awareness"}.get(key)
+        if not view and not page and mute is None:
+            self.submit(command)
             return
-        self.submit(command)
+        if getattr(self, "_state", "") == "listening":
+            self.state("idle")
+        if mute is not None:
+            self.set_tts_muted(mute)
+        elif view:
+            self.ui("voice_view", {"view": view})
+        else:
+            self.ui("open_page", {"page": page})
 
     @staticmethod
     def is_reset(command: str) -> bool:
