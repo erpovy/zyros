@@ -48,6 +48,10 @@ def test_hands_free_navigation(desktop):
                           ("ayarları aç", "settings"), ("paneli kapat", "close")]:
         z.on_heard("Zyros, " + command)
         assert events[-1] == ("voice_view", {"view": view})
+    for command, direction in [("paneli yukarı kaydır", "up"), ("scroll panel down", "down"),
+                               ("panelin başına git", "start"), ("go to panel end", "end")]:
+        z.on_heard("Zyros, " + command)
+        assert events[-1] == ("voice_scroll", {"direction": direction})
     z.on_heard("Zyros sesli yanıtı kapat")
     assert z.tts_muted
     z.on_heard("Zyros sesli yanıtı aç")
