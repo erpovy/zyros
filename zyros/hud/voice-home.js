@@ -7,7 +7,7 @@
   $("approval-q").after(confirmHint);
   const tr = (turkish, english) => document.documentElement.lang === "en" ? english : turkish;
   let enabled = false, preferred = true, paused = false, media = false, muted = false;
-  let micError = false, ready = true, configured = true, phrase = "Zyros", caption = "";
+  let micError = false, reconnecting = false, ready = true, configured = true, phrase = "Zyros", caption = "";
   let history = [], panelKind = "", phase = "", timer;
   const state = () => document.body.dataset.state;
   function label(id, text) {
@@ -51,7 +51,10 @@
       hint = quiet ? tr("Onayla veya reddet.","Approve or reject.") : tr("“Evet” veya “Hayır” de.","Say “Yes” or “No”.");
     } else if (s === "speaking") title = tr("Konuşuyorum","Speaking");
     else if (s === "thinking") title = tr("Düşünüyorum","Thinking");
-    else if (unavailable) {
+    else if (reconnecting) {
+      title = tr("Mikrofon bağlanıyor","Reconnecting microphone");
+      hint = tr("Ses girişi otomatik olarak yeniden deneniyor.","Retrying audio input automatically.");
+    } else if (unavailable) {
       title = tr("Mikrofon hazır değil","Microphone unavailable");
       hint = tr("Aygıtı ve ses tanıma ayarlarını kontrol et.","Check the input device and speech recognition settings.");
     } else if (paused) {
@@ -172,7 +175,7 @@
       case "open_page": caption = ""; panel.close(); break;
       case "mic": if (!home.hidden && !paused && !micError && state() !== "speaking") window.voiceLevel?.(d.level); return;
       case "voice": if (!home.hidden && !muted) window.voiceLevel?.(d.level); return;
-      case "mic_health": micError = !d.ready; ready = !!d.ready; break;
+      case "mic_health": reconnecting = !!d.reconnecting; micError = !d.ready; ready = !!d.ready; break;
       case "mic_state": paused = !!d.paused; media = !!d.media_paused; break;
       case "tts_state": muted = !!d.muted; break;
       case "brain": configured = d.configured !== false; break;
