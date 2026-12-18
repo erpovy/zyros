@@ -61,7 +61,9 @@ try {
     await panel.evaluate(async status => {
       document.documentElement.lang = status === "failed" ? "en" : "tr";
       window.pywebview = {api: {diagnostics: async () => ({
-        version: "test", tasks: {}, memory_mb: 120, ram_percent: 35, free_gb: 10,
+        version: "test", tasks: {failed: 2, interrupted: 1}, memory_mb: 120, ram_percent: 35, free_gb: 10,
+        rollback: "PRIVATE_PATH", log: "PRIVATE_LOG",
+        voice: {microphone: status === "failed" ? "error" : "paused", speech: "muted", device: "PRIVATE_DEVICE"},
         startup: {status, total_ms: 1500, stages: [
           {stage: "tools", ms: 250}, {stage: "model", ms: 1250},
         ]},
@@ -70,6 +72,9 @@ try {
       if (!document.querySelector("#lab").open) document.querySelector("#lab").showModal();
       await window.ZyrosLab.pages.diagnostics();
     }, status);
+    if (status === "failed") {
+      assert.match(await panel.locator(".voice-report").innerText(), /microphone permissions/);
+    }
     const report = panel.locator(".startup-report");
     assert.equal(await report.locator("progress").count(), 2);
     const content = await report.innerText();
@@ -77,6 +82,24 @@ try {
     assert(content.includes(status === "failed" ? "Startup failed" : "1,25 sn"));
     assert(await report.evaluate(el => el.scrollWidth <= el.clientWidth));
   }
+  const voice = panel.locator(".voice-report");
+  assert.match(await voice.innerText(), /Mikrofon: Duraklatıldı/);
+  await voice.locator("summary").click();
+  const summary = await voice.locator("textarea").inputValue();
+  assert(!summary.includes("PRIVATE"));
+  assert(summary.includes("Hatalı veya kesilen görev: 3"));
+  assert(summary.includes("Açılış: 1500 ms"));
+  await panel.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {configurable: true, value: {
+      writeText: async text => { window.copiedSummary = text; },
+    }});
+  });
+  await voice.locator("button").click();
+  assert.equal(await panel.evaluate(() => window.copiedSummary), summary);
+  await panel.evaluate(() => { navigator.clipboard.writeText = async () => { throw Error("blocked"); }; });
+  await voice.locator("button").click();
+  assert.match(await voice.locator("[role=status]").innerText(), /Ctrl\+C/);
+  assert.equal(await voice.locator("textarea").evaluate(el => el.selectionEnd - el.selectionStart), summary.length);
   await panel.close();
   console.log("Boot, progress, motion, error, dismissal and timing checks passed");
 } finally {
