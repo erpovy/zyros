@@ -154,7 +154,7 @@
   let mediaPaused = false;
   let ttsMuted = false;
   let pinned = false;
-  let voiceEnabled = true;
+  let voiceEnabled = false;
   let confirmTimer = null;
   let lastGpu = null;
   let currentTurnTools = [];
@@ -1208,7 +1208,7 @@
       if (d.state === "thinking") {
         if (!activeTrace) activeTrace = createTraceGroup();
         activeTrace.ensureMounted();
-      } else if (d.state === "idle" || d.state === "listening" || d.state === "confirm") {
+      } else if (d.state === "idle" || d.state === "listening") {
         if (activeTrace) {
           activeTrace.settle(true);
           activeTrace = null;

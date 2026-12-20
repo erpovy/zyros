@@ -9,7 +9,7 @@
       },
       "section": {
         "type": "string",
-        "enum": ["summary", "hardware", "storage", "startup", "alerts"],
+        "enum": ["summary", "battery", "hardware", "storage", "startup", "alerts"],
         "description": "summary: tam özet, hardware: donanım, storage: disk ve temp, startup: başlangıç, alerts: uyarılar"
       }
     },

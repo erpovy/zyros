@@ -6,6 +6,7 @@ import importlib.util
 import json
 import sys
 import traceback
+from pathlib import Path
 
 MARKER = "__ZYROS_RESULT__"
 
@@ -16,6 +17,9 @@ def main() -> None:
             _stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
+    if not getattr(sys, "frozen", False):
+        # -I excludes the source tree. Use only the runner's own package root.
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     path, raw_args = sys.argv[1], sys.argv[2]
     try:
         spec = importlib.util.spec_from_file_location("zyros_skill", path)

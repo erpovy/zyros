@@ -14,7 +14,7 @@
       },
       "date": {
         "type": "string",
-        "description": "YYYY-MM-DD veya 'bugün', 'dün', 'yarın', '-1'"
+        "description": "YYYY-MM-DD, GG.AA.YYYY veya 'bugün', 'dün', 'yarın', '-1'"
       },
       "priority": {
         "type": "string",

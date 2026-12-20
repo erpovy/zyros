@@ -399,6 +399,8 @@ def _compact_parameters(params: dict[str, Any]) -> dict[str, Any]:
             compact_props[key] = spec
             continue
         item: dict[str, Any] = {}
+        if key == "algo" and "description" in spec:
+            item["description"] = spec["description"]
         for keep in ("type", "enum", "items", "default"):
             if keep in spec:
                 item[keep] = spec[keep]
@@ -734,6 +736,7 @@ class LocalBrain(Brain):
         else:
             self.messages.append({"role": "user", "content": stamp(text)})
         guard = ToolLoopGuard()
+        retried_call = False
         can_stream = (
             httpx.post is _ORIG_HTTPX_POST
             and "_call" not in self.__dict__
@@ -761,7 +764,24 @@ class LocalBrain(Brain):
                     return FailedReply(self.error_message(exc))
                 if self.is_cancelled():
                     raise TaskCancelled()
+                if retried_call and len(self.messages) == turn_start + 1:
+                    self.messages[-1]["content"] = original
                 calls = message.get("tool_calls") or []
+                # Never execute calls parsed from prose. Request a structured call
+                # once, before any tool has run, through the normal permission path.
+                reply = (message.get("content") or "").strip()
+                if (not calls and not images and type(self) is LocalBrain
+                        and len(self.messages) == turn_start + 1
+                        and re.search(r"(?:\bskill_\w+\s*\(.*\)|(?:aracını|aracı|aracıyla) "
+                                      r"(?:kullanıyorum|çağırıyorum|çalıştırıyorum))[.!…]*$", reply, re.I)):
+                    if retried_call:
+                        failure = "Araç çağrısı gerçekleşmedi. İşlem yapılmadı."
+                        self.messages.append({"role": "assistant", "content": failure})
+                        return FailedReply(failure)
+                    retried_call = True
+                    original = self.messages[-1]["content"]
+                    self.messages[-1]["content"] = original + "\nAraç gerekiyorsa metin yazmak yerine tool_calls kullan."
+                    continue
                 self.messages.append({"role": "assistant", "content": message.get("content") or "",
                                       **({"tool_calls": calls} if calls else {})})
                 if not calls:

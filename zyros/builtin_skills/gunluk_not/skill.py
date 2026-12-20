@@ -25,9 +25,15 @@ def _parse_date(date_str: str) -> str:
         return (today + dt.timedelta(days=1)).isoformat()
     if re.match(r"^[+-]\d{1,3}$", s):
         return (today + dt.timedelta(days=int(s))).isoformat()
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", s):
-        raise ValueError("Tarih YYYY-MM-DD veya 'bugün', 'dün', 'yarın' biçiminde olmalıdır.")
-    return s
+    try:
+        if re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", s):
+            day, month, year = map(int, s.split("."))
+            return dt.date(year, month, day).isoformat()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+            return dt.date.fromisoformat(s).isoformat()
+    except ValueError as exc:
+        raise ValueError("Geçersiz takvim tarihi.") from exc
+    raise ValueError("Tarih YYYY-MM-DD, GG.AA.YYYY veya 'bugün', 'dün', 'yarın' biçiminde olmalıdır.")
 
 
 def _day_files(notes_dir: Path) -> list[Path]:

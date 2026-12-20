@@ -180,6 +180,12 @@ def run(action: str = "", url: str = "", query: str = "", selector: str = "", te
         if action == "fill" and (not selector.strip() or not 1 <= len(text) <= 3000
                                  or re.search(r"[\x00-\x1f\ue000-\uf8ff]", text)):
             return "HATA: CSS seçicisi ve kontrol tuşu içermeyen tek satırlık metin gerekli."
+        if action == "research" and url:
+            from zyros.web import collect, preview
+            try:
+                return preview(collect([url]))
+            except (ValueError, TimeoutError) as exc:
+                return f"HATA: Sayfa okunamadı ({exc})."
         if action == "research" and query.strip():
             return _search(query.strip())
         session = os.getenv("ZYROS_WEBDRIVER_SESSION", "")

@@ -8,6 +8,8 @@ from urllib.parse import quote_plus
 import webbrowser
 import xml.etree.ElementTree as ET
 
+import ssl
+
 import httpx
 
 VIDEO_RE = re.compile(r'"videoId":"([A-Za-z0-9_-]{11})"')
@@ -117,7 +119,7 @@ def _resolve_video_id(query: str) -> str | None:
     if m:
         return m.group(1)
     search_url = f"https://www.youtube.com/results?search_query={quote_plus(query)}"
-    resp = httpx.get(search_url, timeout=15, follow_redirects=True, headers=HEADERS)
+    resp = httpx.get(search_url, verify=ssl.create_default_context(), timeout=15, follow_redirects=True, headers=HEADERS)
     resp.raise_for_status()
     vids = _extract_videos_rich(resp.text, limit=1)
     return vids[0]["id"] if vids else None
@@ -127,7 +129,7 @@ def _video_info(vid: str) -> str:
     watch_url = f"https://www.youtube.com/watch?v={vid}"
     title = author = desc = length_s = ""
     try:
-        oe = httpx.get("https://www.youtube.com/oembed", params={"url": watch_url, "format": "json"}, timeout=8)
+        oe = httpx.get("https://www.youtube.com/oembed", params={"url": watch_url, "format": "json"}, verify=ssl.create_default_context(), timeout=8)
         if oe.status_code == 200:
             oj = oe.json()
             title = str(oj.get("title") or "")
@@ -135,7 +137,7 @@ def _video_info(vid: str) -> str:
     except Exception:
         pass
     try:
-        page = httpx.get(watch_url, timeout=12, follow_redirects=True, headers=HEADERS)
+        page = httpx.get(watch_url, verify=ssl.create_default_context(), timeout=12, follow_redirects=True, headers=HEADERS)
         if page.status_code == 200:
             m_pr = re.search(r"ytInitialPlayerResponse\s*=\s*(\{.*?\});", page.text, re.S)
             if m_pr:
@@ -162,7 +164,7 @@ def _video_info(vid: str) -> str:
 
 def _video_transcript(vid: str) -> str:
     watch_url = f"https://www.youtube.com/watch?v={vid}"
-    page = httpx.get(watch_url, timeout=15, follow_redirects=True, headers=HEADERS)
+    page = httpx.get(watch_url, verify=ssl.create_default_context(), timeout=15, follow_redirects=True, headers=HEADERS)
     page.raise_for_status()
     m_pr = re.search(r"ytInitialPlayerResponse\s*=\s*(\{.*?\});", page.text, re.S)
     if not m_pr:
@@ -181,7 +183,7 @@ def _video_transcript(vid: str) -> str:
     base_url = chosen.get("baseUrl")
     if not base_url:
         return "HATA: Altyazı adresi bulunamadı."
-    cap = httpx.get(base_url, timeout=12, headers=HEADERS)
+    cap = httpx.get(base_url, verify=ssl.create_default_context(), timeout=12, headers=HEADERS)
     cap.raise_for_status()
     root = ET.fromstring(cap.text)
     parts = [html_lib.unescape("".join(el.itertext())).strip() for el in root.findall(".//text")]
@@ -230,7 +232,7 @@ def run(
     sp = FILTER_SP.get((filter or "all").strip().lower(), "")
     search_url = f"https://www.youtube.com/results?search_query={quote_plus(q)}" + (f"&sp={sp}" if sp else "")
     try:
-        resp = httpx.get(search_url, timeout=15, follow_redirects=True, headers=HEADERS)
+        resp = httpx.get(search_url, verify=ssl.create_default_context(), timeout=15, follow_redirects=True, headers=HEADERS)
         resp.raise_for_status()
         videos = _extract_videos_rich(resp.text, limit=5)
         if videos:
@@ -252,6 +254,6 @@ def run(
     except Exception:
         pass
     if list_only:
-        return f"YouTube arama sonuçları okunamadı: {search_url}"
+        return f"HATA: YouTube arama sonuçları okunamadı: {search_url}"
     webbrowser.open(search_url)
     return f"YouTube arama sayfası açıldı: {search_url}"

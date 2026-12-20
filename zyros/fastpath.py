@@ -102,6 +102,20 @@ def match_command(command: str) -> FastMatch | None:
             name, args, formatter = _CACHE[norm]
             return name, args.copy(), formatter
 
+    # Preserve operators and the exact payload before normalized command lookup.
+    calc = re.fullmatch(
+        r"(?:(?:hesap makinesiyle|hesapla)\s+)?(-?\d{1,15})\s*"
+        r"([+*/×-]|çarpı|artı|eksi|bölü)\s*(-?\d{1,15})"
+        r"(?:\s+(?:hesapla|kaç eder))?(?:\?\s*hesaplama aracını kullan)?", raw, re.I)
+    if calc and not re.fullmatch(r"\d+[-/]\d+", raw):
+        left, op, right = calc.groups()
+        op = {"çarpı": "*", "×": "*", "artı": "+", "eksi": "-", "bölü": "/"}.get(op.lower(), op)
+        return ("skill_hesap_birim_donustur", {"action": "calc", "expression": left + op + right}, str)
+    encode = re.fullmatch(
+        r"(?:veri dönüştürücü ile )?(.+?) metnini base64 (?:kodla|ile kodla)", raw, re.I)
+    if encode:
+        return ("skill_veri_donusturucu", {"action": "encode", "algo": "base64", "text": encode[1]}, str)
+
     m_rem = _REMINDER_RE.match(raw)
     if m_rem:
         amount = int(m_rem.group(1))
@@ -144,6 +158,8 @@ def match_command(command: str) -> FastMatch | None:
 
 
 def _fixed_command(norm: str) -> FastMatch | None:
+    if norm in {"pil durumu", "pil bilgisi", "sistem sagligi aracindan pil bilgilerini getir"}:
+        return ("skill_sistem_saglik", {"section": "battery"}, str)
     if norm in _TIME_EXACT:
         return ("get_datetime", {}, lambda out: f"{out}.")
 

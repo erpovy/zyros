@@ -17,7 +17,7 @@ def run(action: str = "", entity_id: str = "") -> str:
     base = os.getenv("ZYROS_HA_URL", "").rstrip("/")
     token = os.getenv("ZYROS_HA_TOKEN")
     if not base or not token:
-        return "HATA: ZYROS_HA_URL ve ZYROS_HA_TOKEN ayarları gerekli."
+        return "HATA: ZYROS_HA_URL ve ZYROS_HA_TOKEN ayarları gerekli. Bunları yerel ortamda tanımlayıp Zyros’u yeniden başlatın. Anahtarı sohbete yazmayın."
     try:
         url = urlsplit(base)
         if url.scheme not in ("https", "http") or not url.hostname or url.username or url.query or url.fragment:

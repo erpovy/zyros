@@ -141,8 +141,17 @@ def _storage_info() -> str:
     return "Depolama durumu:\n" + "\n".join(lines) if lines else "Disk bilgisi okunamadı."
 
 
+def _battery() -> str:
+    bat = psutil.sensors_battery()
+    if bat is None:
+        return "Pil: Windows bu cihazda pil bildirmiyor."
+    return f"Pil: %{bat.percent:.0f} ({'şarjda' if bat.power_plugged else 'pilde'})"
+
+
 def run(top_n: int = 5, section: str = "summary") -> str:
     sec = (section or "summary").strip().lower()
+    if sec == "battery":
+        return _battery()
     if sec == "hardware":
         return _hardware_info()
     if sec == "startup":
@@ -205,9 +214,7 @@ def run(top_n: int = 5, section: str = "summary") -> str:
     ]
     if swap and swap.total > 0:
         lines.append(f"Sanal Bellek (Swap): %{swap.percent:.0f} ({swap.used/(1024**3):.1f}/{swap.total/(1024**3):.1f} GB)")
-    bat = psutil.sensors_battery()
-    if bat is not None:
-        lines.append(f"Pil: %{bat.percent:.0f} ({'şarjda' if bat.power_plugged else 'pilde'})")
+    lines.append(_battery())
     gpu = _gpu_summary()
     if gpu:
         lines.append("GPU: " + gpu)

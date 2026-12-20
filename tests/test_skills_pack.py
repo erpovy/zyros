@@ -1,6 +1,7 @@
 """Yerleşik yetenek paketi ve SkillManager builtin_root testleri."""
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import tarfile
@@ -76,7 +77,13 @@ def test_all_builtin_skills_load_and_validate(tmp_path):
         assert meta_json.is_file()
         code = skill_py.read_text(encoding="utf-8")
         assert validate_code(code) is None
-        assert "from zyros" not in code and "import zyros" not in code
+        # Only the browser can reuse the public URL checks and bounded reader.
+        for node in ast.walk(ast.parse(code)):
+            if isinstance(node, ast.Import):
+                assert not any(item.name.split(".")[0] == "zyros" for item in node.names)
+            if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "zyros":
+                assert name == "tarayici_asistan" and node.module == "zyros.web"
+                assert {item.name for item in node.names} == {"collect", "preview"}
         if name in non_input_skills:
             assert uses_input_code(code) is False, f"{name} INPUT_LIBS tetiklememeli"
         meta = json.loads(meta_json.read_text(encoding="utf-8"))
@@ -240,7 +247,8 @@ def test_sistem_saglik_and_git_ozet():
 def test_hava_doviz_and_youtube_parsing_offline(monkeypatch):
     hava = _load_module("hava_durumu")
 
-    def fake_weather_get(url, params=None, timeout=10):
+    def fake_weather_get(url, params=None, timeout=10, verify=None):
+        assert verify.check_hostname
         req = httpx.Request("GET", url)
         if "geocoding" in url:
             return httpx.Response(200, request=req, json={"results": [{"name": "İstanbul", "country": "Türkiye", "latitude": 41.0, "longitude": 29.0}]})
@@ -265,7 +273,8 @@ def test_hava_doviz_and_youtube_parsing_offline(monkeypatch):
         "</Tarih_Date>"
     )
 
-    def fake_doviz_get(url, timeout=10, headers=None):
+    def fake_doviz_get(url, timeout=10, headers=None, verify=None):
+        assert verify.check_hostname
         req = httpx.Request("GET", url)
         if "tcmb.gov.tr" in url:
             return httpx.Response(200, request=req, text=tcmb_xml)

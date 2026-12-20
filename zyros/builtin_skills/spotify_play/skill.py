@@ -151,6 +151,9 @@ if (!$session -and $action -in 'pause','resume','next','prev') {
     $target.Invoke()
     throw 'control_unconfirmed'
 }
+if (!$session -and $action -eq 'now_playing' -and !(Get-Process -Name Spotify -ErrorAction SilentlyContinue)) {
+    throw 'spotify_closed'
+}
 if (!$session) { throw 'no_session' }
 $old = Read-Track $session
 switch ($action) {

@@ -162,12 +162,19 @@ class SkillManager:
             ok, out = run_skill_file(skill_path, kwargs)
             return out if ok else f"Yetenek hata verdi (gerekirse create_skill ile düzelt):\n{out}"
 
+        risks = frozenset(meta.get("risks", []))
+        power = path is not None and name == "guc_ve_zamanlayici"
+
+        def power_risks(args):
+            return set() if args.get("action") in ("battery", "uptime") else {"delete"}
+
         self.registry.add(Tool(
             name=PREFIX + name,
             description=f"[Öğrenilmiş yetenek] {meta['description']}",
             parameters=meta["parameters"],
             func=call,
-            risks=frozenset(meta.get("risks", [])),
+            risks=risks - {"delete"} if power else risks,
+            dynamic_risks=power_risks if power else None,
             scan_args=True,
             uses_input=uses_input_code(skill_path.read_text(encoding="utf-8")),
             mutating=bool(meta.get("mutating", path is None)),

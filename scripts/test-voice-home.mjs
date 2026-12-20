@@ -21,6 +21,7 @@ try {
   const send = (event, data) => page.evaluate(([e,d]) => window.zyros.on(e,d),[event,data]);
   const view = view => send("voice_view",{view});
   const visible = selector => page.locator(selector).isVisible();
+  assert.doesNotMatch(await page.textContent("#mic-badge"), /Mikrofon açık/i);
   await send("setup",{voice:true,wake_word:"Nova"});
   await send("state",{state:"idle"});
   await page.waitForSelector("#boot-splash",{state:"hidden"});
@@ -101,6 +102,16 @@ try {
   assert(await visible("#voice-home"));
   await send("setup",{voice:false});
   assert(!await visible("#voice-home"));
+  assert.match(await page.textContent("#mic-badge"), /Yazılı mod/);
+  await send("state",{state:"thinking"});
+  await send("tool",{name:"skill_eposta_asistan",args:{action:"inbox"}});
+  await send("state",{state:"confirm"});
+  await send("state",{state:"thinking"});
+  await send("tool_result",{name:"skill_eposta_asistan",result:"QA 4321"});
+  assert.match(await page.locator(".trace-payload pre").last().textContent(), /QA 4321/);
+  await send("tool",{name:"skill_youtube_play",args:{action:"search"}});
+  await send("tool_result",{name:"skill_youtube_play",result:"HATA: sonuç yok"});
+  assert.equal(await page.locator(".trace-pill").last().textContent(),"hata");
   assert.deepEqual(errors,[]);
   console.log("Voice home checks passed");
 } finally {

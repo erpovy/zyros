@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+import ssl
+
 import httpx
 
 DEFAULT_CODES = ("USD", "EUR", "GBP", "CHF")
@@ -81,7 +83,7 @@ def _load_cache() -> tuple[str, dict[str, tuple[str, str]]]:
 
 
 def _tcmb_rates() -> tuple[str, dict[str, tuple[str, str]]]:
-    resp = httpx.get("https://www.tcmb.gov.tr/kurlar/today.xml", timeout=10)
+    resp = httpx.get("https://www.tcmb.gov.tr/kurlar/today.xml", verify=ssl.create_default_context(), timeout=10)
     resp.raise_for_status()
     root = ET.fromstring(resp.text)
     tarih = root.attrib.get("Tarih", "")
@@ -103,7 +105,7 @@ def _gold_data(usd_sell: float | None) -> tuple[list[str], dict[str, float]]:
     try:
         r = httpx.get(
             "https://finans.truncgil.com/today.json",
-            timeout=8,
+            verify=ssl.create_default_context(), timeout=8,
             headers={"User-Agent": "Mozilla/5.0 Zyros/1.0"},
         )
         r.raise_for_status()
@@ -125,7 +127,7 @@ def _gold_data(usd_sell: float | None) -> tuple[list[str], dict[str, float]]:
     if usd_sell:
         for sym, label, code in (("XAU", "Gram Altın", "GRAM"), ("XAG", "Gümüş (Gram)", "XAG")):
             try:
-                r = httpx.get(f"https://api.gold-api.com/price/{sym}", timeout=8)
+                r = httpx.get(f"https://api.gold-api.com/price/{sym}", verify=ssl.create_default_context(), timeout=8)
                 r.raise_for_status()
                 ons = float(r.json().get("price", 0))
                 if ons > 0:
@@ -152,7 +154,7 @@ def _crypto_prices(wanted: list[str], usd_sell: float | None) -> list[str]:
                 lines.append(f"- USDT: $1.00 (~{usd_sell:,.2f} TL)")
             continue
         try:
-            r = httpx.get(f"https://api.binance.com/api/v3/ticker/24hr?symbol={code}USDT", timeout=6)
+            r = httpx.get(f"https://api.binance.com/api/v3/ticker/24hr?symbol={code}USDT", verify=ssl.create_default_context(), timeout=6)
             r.raise_for_status()
             payload = r.json()
             price_usd = float(payload["lastPrice"])
@@ -163,7 +165,7 @@ def _crypto_prices(wanted: list[str], usd_sell: float | None) -> list[str]:
         except Exception:
             pass
         try:
-            r = httpx.get(f"https://api.binance.com/api/v3/ticker/price?symbol={code}USDT", timeout=6)
+            r = httpx.get(f"https://api.binance.com/api/v3/ticker/price?symbol={code}USDT", verify=ssl.create_default_context(), timeout=6)
             r.raise_for_status()
             price_usd = float(r.json()["price"])
             tl_part = f" (~{price_usd * usd_sell:,.0f} TL)" if usd_sell else ""
@@ -179,7 +181,7 @@ def _crypto_usd_price(code: str) -> float | None:
     if code not in CRYPTO_CODES:
         return None
     try:
-        r = httpx.get(f"https://api.binance.com/api/v3/ticker/price?symbol={code}USDT", timeout=6)
+        r = httpx.get(f"https://api.binance.com/api/v3/ticker/price?symbol={code}USDT", verify=ssl.create_default_context(), timeout=6)
         r.raise_for_status()
         return float(r.json()["price"])
     except Exception:
@@ -259,11 +261,11 @@ def run(
                     b, s = rates[code]
                     lines.append(f"- {code}/TRY: Alış {b} / Satış {s}")
         else:
-            lines.append("TCMB verisi alınamadı.")
+            lines.append("HATA: TCMB verisi alınamadı.")
 
     if act != "gold":
         lines.extend(_crypto_prices(wanted, usd_sell))
     if act in ("", "gold", "all"):
         lines.extend(_gold_prices(usd_sell))
 
-    return "\n".join(lines) if lines else "Döviz ve altın verisi alınamadı."
+    return "\n".join(lines) if lines else "HATA: Döviz ve altın verisi alınamadı."

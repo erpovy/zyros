@@ -1,6 +1,8 @@
 """Open-Meteo API üzerinden anlık hava durumu, 14 güne kadar günlük/saatlik tahmin, hava kalitesi ve öneri."""
 from __future__ import annotations
 
+import ssl
+
 import httpx
 
 WMO_TR = {
@@ -67,7 +69,7 @@ def run(
         geo = httpx.get(
             "https://geocoding-api.open-meteo.com/v1/search",
             params={"name": q, "count": 1, "language": "tr", "format": "json"},
-            timeout=10,
+            verify=ssl.create_default_context(), timeout=10,
         )
         geo.raise_for_status()
         places = geo.json().get("results") or []
@@ -75,7 +77,7 @@ def run(
             geo2 = httpx.get(
                 "https://geocoding-api.open-meteo.com/v1/search",
                 params={"name": q.translate(_ASCII_TR), "count": 1, "language": "tr", "format": "json"},
-                timeout=10,
+                verify=ssl.create_default_context(), timeout=10,
             )
             geo2.raise_for_status()
             places = geo2.json().get("results") or []
@@ -92,7 +94,7 @@ def run(
         }
         if hourly:
             fc_params["hourly"] = "temperature_2m,precipitation_probability,weather_code"
-        fc = httpx.get("https://api.open-meteo.com/v1/forecast", params=fc_params, timeout=10)
+        fc = httpx.get("https://api.open-meteo.com/v1/forecast", params=fc_params, verify=ssl.create_default_context(), timeout=10)
         fc.raise_for_status()
         data = fc.json()
     except Exception as exc:
@@ -157,7 +159,7 @@ def run(
             aq = httpx.get(
                 "https://air-quality-api.open-meteo.com/v1/air-quality",
                 params={"latitude": p["latitude"], "longitude": p["longitude"], "current": "european_aqi,pm2_5,pm10"},
-                timeout=8,
+                verify=ssl.create_default_context(), timeout=8,
             )
             aq.raise_for_status()
             acur = aq.json().get("current") or {}

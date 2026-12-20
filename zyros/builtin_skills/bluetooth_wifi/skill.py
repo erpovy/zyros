@@ -95,7 +95,10 @@ def _wifi_status_line() -> str:
             extra.append(f"↓{fields.get('rx', '?')}/↑{fields.get('tx', '?')} Mbps")
         tail = f" ({', '.join(extra)})" if extra else ""
         return f"Wi-Fi: {fields.get('state', 'Bilinmiyor')} | Ağ: {fields.get('ssid', 'Yok')} | Sinyal: {fields.get('signal', '—')}{tail}"
-    return "Wi-Fi bağdaştırıcısı bulunamadı veya kablolu bağlantı kullanılıyor."
+    code, count = _ps("@(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.NdisPhysicalMedium -in 1,9 }).Count")
+    if code == 0 and count == "0":
+        return "Wi-Fi: Windows fiziksel kablosuz ağ bağdaştırıcısı bildirmiyor."
+    return "HATA: Wi-Fi durumu okunamadı. WLAN hizmetini ve Windows konum iznini kontrol edin."
 
 
 def _bt_devices_summary(detailed: bool = False) -> str:
