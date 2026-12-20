@@ -273,3 +273,47 @@ def test_attempt_limit_expiry_revocation_and_token_rotation(app, monkeypatch):
     desktop, phone = start(bridge)
     phone.pair(desktop)
     assert not bridge.action("state")["active"]
+
+
+def test_local_probe_rejects_changed_certificate(app, monkeypatch):
+    bridge, _, _ = app
+    monkeypatch.setattr(mobile, "_check_local_certificate", lambda *_: "Uyuşmazlık")
+    result = bridge.start_checked("127.0.0.1")
+    assert not result["ok"] and "code" not in result
+    assert not bridge.action("state")["active"]
+
+
+def test_checked_start_without_interception(app, monkeypatch):
+    bridge, _, _ = app
+    monkeypatch.setattr(mobile, "_check_local_certificate", lambda *_: "")
+    state = bridge.start_checked("127.0.0.1")
+    assert state["code"] and not state["needs_verification"]
+
+
+def test_phone_verification_is_desktop_only_and_session_bound(app, monkeypatch):
+    bridge, _, _ = app
+    # Bind only to loopback while exercising the LAN warning branch.
+    monkeypatch.setattr(mobile, "_addresses", lambda: ["192.168.1.7"])
+    server = mobile._Server
+    monkeypatch.setattr(mobile, "_Server", lambda host, owner: server("127.0.0.1", owner))
+    monkeypatch.setattr(mobile, "_check_local_certificate", lambda *_: "Uyuşmazlık")
+    state = bridge.start_checked("192.168.1.7")
+    assert state["needs_verification"] and not state["code"]
+    assert not bridge.action("state")["code"]
+    with pytest.raises(PermissionError):
+        bridge._phone(bridge._server, "127.0.0.1", "", {"action": "pair", "code": bridge._code})
+    payload = {"session": state["session"], "fingerprint": state["fingerprint"].lower().replace(":", " ")}
+    assert not bridge.action("verify_phone", {**payload, "session": "old"})["ok"]
+    for invalid in ("", "a" * 64, state["fingerprint"][:-1]):
+        assert not bridge.action("verify_phone", {**payload, "fingerprint": invalid})["ok"]
+    assert not bridge.action("state")["code"]
+    assert bridge.action("verify_phone", payload)["code"]
+    assert not bridge.action("verify_phone", payload)["ok"]
+
+
+def test_probe_hashes_der_not_pem(monkeypatch):
+    der = b"sample"
+    monkeypatch.setattr(ssl, "get_server_certificate", lambda *a, **kw: ssl.DER_cert_to_PEM_cert(der))
+    expected = hashlib.sha256(der).digest().hex(":").upper()
+    assert not mobile._check_local_certificate(("127.0.0.1", 443), expected)
+    assert mobile._check_local_certificate(("127.0.0.1", 443), "wrong")

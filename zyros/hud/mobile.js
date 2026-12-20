@@ -14,6 +14,7 @@
     panel.innerHTML = `
       <h3>Mobil kontrol</h3>
       <p>Telefon ve bilgisayar aynı güvenilir yerel ağda olmalı. Her görev ve sonuç için buradan ayrı onay verirsin.</p>
+      <p role="alert" id="mob-warning" hidden></p>
       <div class="lab-card" id="mob-start" hidden>
         <div class="lab-row">
           <select id="mob-host" aria-label="Bilgisayarın yerel IP adresi"></select>
@@ -36,7 +37,13 @@
               <strong id="mob-code" style="font:600 22px var(--font-mono);color:var(--primary)"></strong>
             </div>
           </div>
-          <p>Geçici sertifika için uyarı çıkabilir. Kodu girmeden önce telefondaki sertifikanın SHA-256 parmak izini karşılaştır. Doğrulayamıyorsan bağlantıyı kapat.</p>
+          <p>Geçici sertifika için uyarı çıkabilir. Kodu girmeden önce telefon tarayıcısının sertifika ayrıntılarındaki SHA-256 parmak izini doğrula. Sayfa içindeki metni kullanma. Doğrulayamıyorsan bağlantıyı kapat.</p>
+          <div id="mob-verify" hidden>
+            <label for="mob-observed">Telefon tarayıcısında gördüğün SHA-256 parmak izini gir</label>
+            <input id="mob-observed" type="text" maxlength="128" autocomplete="off" spellcheck="false">
+            <button id="mob-compare" type="button">Karşılaştır</button>
+            <p id="mob-result" role="status"></p>
+          </div>
           <code id="mob-cert" style="overflow-wrap:anywhere;user-select:text"></code>
         </div>
       </div>
@@ -56,7 +63,12 @@
     today.setMinutes(today.getMinutes() - today.getTimezoneOffset());
     find('date').value = today.toISOString().slice(0, 10);
     find('date').onchange = () => find('notes').replaceChildren();
-    find('open').onclick = () => update('start', {host: find('host').value});
+    find('open').onclick = async () => {
+      find('open').disabled = true;
+      try { await update('start', {host: find('host').value}); }
+      finally { find('open').disabled = false; }
+    };
+    find('compare').onclick = () => update('verify_phone', {fingerprint: find('observed').value});
     find('stop').onclick = () => update('stop');
     find('load').onclick = () => update('notes', {day: find('date').value});
   }
@@ -108,17 +120,25 @@
   }
 
   function render(data) {
+    find('warning').hidden = !data.tls_warning || !!data.peer;
+    find('warning').textContent = data.tls_warning
+      ? data.tls_warning + ' Telefonun bağlantısı farklı olabilir. Parmak izi uyuşmuyorsa kod girme.'
+      : '';
+    find('verify').hidden = !data.needs_verification;
+    find('cert').hidden = !!data.needs_verification;
     find('start').hidden = data.active;
     find('active').hidden = !data.active;
-    find('pair').hidden = !data.code;
+    find('pair').hidden = !data.code && !data.needs_verification;
     find('paired').hidden = !data.peer;
     if (session !== data.session) {
+      find('observed').value = '';
+      find('result').textContent = '';
       find('notes').replaceChildren();
       find('items').replaceChildren();
       previous = null;
     }
     session = data.session;
-    find('code').textContent = data.code || '';
+    find('code').textContent = data.code || (data.needs_verification ? 'Doğrulama bekleniyor' : '');
     if (!data.active) {
       find('host').replaceChildren(...data.hosts.map(host => new Option(
         host === '127.0.0.1' ? 'Yalnızca bu bilgisayar' : host, host
@@ -127,9 +147,9 @@
     }
     find('peer').textContent = data.peer ? 'Bağlı · ' + data.peer : 'Eşleştirme bekleniyor';
     find('time').textContent = Math.floor(data.seconds / 60) + ':' + String(data.seconds % 60).padStart(2, '0') + ' kaldı';
-    if (data.code) {
+    if (data.code || data.needs_verification) {
       find('url').textContent = data.url;
-      find('cert').textContent = data.fingerprint;
+      find('cert').textContent = data.needs_verification ? '' : data.fingerprint;
       if (find('qr').src !== data.qr) find('qr').src = data.qr;
     }
     const current = JSON.stringify(data.items);
@@ -144,6 +164,11 @@
       const data = await api('mobile_action', action, {...payload, session});
       if (request !== revision) return;
       if (!data?.ok) {
+        if (action === 'start') {
+          find('warning').hidden = false;
+          find('warning').textContent = data?.error || 'Mobil bağlantıya erişilemedi.';
+        }
+        if (action === 'verify_phone') find('result').textContent = data?.error || 'Doğrulanamadı.';
         note(data?.error || 'Mobil bağlantıya erişilemedi.');
         return;
       }

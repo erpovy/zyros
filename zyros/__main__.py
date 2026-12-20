@@ -209,6 +209,8 @@ class HudApi:
                 self._window.show()
 
     def mobile_action(self, action, payload=None):
+        if action == "start" and isinstance(payload, dict):
+            return self._zyros.mobile.start_checked(payload.get("host"))
         return self._zyros.mobile.action(action, payload or {})
 
     def store_action(self, action, payload=None):

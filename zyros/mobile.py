@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
 import io
 import ipaddress
 import json
@@ -78,6 +79,25 @@ def _tls(host: str) -> tuple[ssl.SSLContext, str]:
         ) + cert.public_bytes(serialization.Encoding.PEM))
         context.load_cert_chain(path, password=password)
     return context, cert.fingerprint(hashes.SHA256()).hex(":").upper()
+
+
+def _check_local_certificate(address: tuple[str, int], expected: str) -> str:
+    """Read only the TLS certificate. Never send credentials to the probe."""
+    try:
+        pem = ssl.get_server_certificate(address, timeout=3)
+        der = ssl.PEM_cert_to_DER_cert(pem)
+    except (OSError, ValueError):
+        return "Yerel HTTPS sertifikası doğrulanamadı."
+    if secrets.compare_digest(hashlib.sha256(der).digest().hex(":").upper(), expected):
+        return ""
+    from cryptography import x509
+
+    try:
+        issuer = x509.load_der_x509_certificate(der).issuer.rfc4514_string()
+    except ValueError:
+        issuer = ""
+    hint = " Avast Web/Mail Shield imzası görüldü." if "Avast Web/Mail Shield" in issuer else ""
+    return "Bu bilgisayardaki HTTPS sertifikası Zyros ile eşleşmiyor." + hint
 
 
 def _qr(url: str) -> str:
@@ -232,6 +252,8 @@ class MobileBridge:
         self._token = self._code = self._peer = self._qr = self._session = ""
         self._deadline = 0.0
         self._attempts = 0
+        self._tls_warning = ""
+        self._checking = False
 
     def _active(self) -> bool:
         if self._server and time.monotonic() >= self._deadline:
@@ -262,6 +284,26 @@ class MobileBridge:
             server.server_close()
             self._reset()
             raise
+
+    def start_checked(self, host: str) -> dict:
+        """Probe the desktop path without blocking the listener on the bridge lock."""
+        with self._lock:
+            state = self.action("start", {"host": host})
+            if not state.get("active"):
+                return state
+            server = self._server
+            self._checking = True
+            self._tls_warning = "Yerel HTTPS sertifikası denetleniyor…"
+        warning = _check_local_certificate(server.server_address, server.fingerprint)
+        with self._lock:
+            if not self._active() or self._server is not server:
+                return {"ok": False, "error": "Eşleştirme oturumu değişti."}
+            if warning and host == "127.0.0.1":
+                self._reset()
+                return {"ok": False, "error": warning + " Oturum kapatıldı. Telefon için yerel ağ adresini seçin."}
+            self._checking = False
+            self._tls_warning = warning
+            return {"ok": True, **self._snapshot(desktop=True)}
 
     def stop(self):
         with self._lock:
@@ -302,8 +344,9 @@ class MobileBridge:
             rows.append(row)
         data = {"active": True, "seconds": max(0, int(self._deadline - time.monotonic())), "items": rows}
         if desktop:
-            data.update(url=self._server.url, peer=self._peer, code=self._code, session=self._session,
-                        fingerprint=self._server.fingerprint, qr=self._qr)
+            data.update(url=self._server.url, peer=self._peer, session=self._session,
+                        code="" if self._tls_warning else self._code, needs_verification=bool(self._tls_warning),
+                        fingerprint=self._server.fingerprint, qr=self._qr, tls_warning=self._tls_warning)
         return data
 
     def _phone(self, server: _Server, peer: str, auth: str, payload: dict) -> dict:
@@ -311,6 +354,8 @@ class MobileBridge:
             if server is not self._server or not self._active():
                 raise PermissionError
             action = payload.get("action")
+            if action == "pair" and self._tls_warning:
+                raise PermissionError
             if action == "pair" and self._code:
                 code = str(payload.get("code", ""))
                 if not code.isascii() or not secrets.compare_digest(code, self._code):
@@ -388,6 +433,15 @@ class MobileBridge:
             try:
                 if action == "start":
                     self._start(payload.get("host"))
+                elif action == "verify_phone":
+                    if (not self._active() or self._checking or not self._tls_warning
+                            or payload.get("session") != self._session):
+                        raise ValueError("Doğrulama için güncel oturumu bekleyin.")
+                    observed = re.sub(r"[:\s-]", "", str(payload.get("fingerprint", ""))).upper()
+                    if not re.fullmatch("[0-9A-F]{64}", observed) or not secrets.compare_digest(
+                            observed, self._server.fingerprint.replace(":", "")):
+                        raise ValueError("Parmak izi eşleşmedi. Kodu girmeyin ve bağlantıyı kapatın.")
+                    self._tls_warning = ""
                 elif action not in ("state", "stop"):
                     if not self._active() or not self._peer or payload.get("session") != self._session:
                         raise ValueError("Önce telefonu eşleştirin.")
