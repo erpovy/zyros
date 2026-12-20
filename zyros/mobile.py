@@ -254,6 +254,7 @@ class MobileBridge:
         self._attempts = 0
         self._tls_warning = ""
         self._checking = False
+        self._browser_verified = False
 
     def _active(self) -> bool:
         if self._server and time.monotonic() >= self._deadline:
@@ -285,7 +286,7 @@ class MobileBridge:
             self._reset()
             raise
 
-    def start_checked(self, host: str) -> dict:
+    def start_checked(self, host: str, browser_certificate: Callable[[str], str] | None = None) -> dict:
         """Probe the desktop path without blocking the listener on the bridge lock."""
         with self._lock:
             state = self.action("start", {"host": host})
@@ -295,6 +296,18 @@ class MobileBridge:
             self._checking = True
             self._tls_warning = "Yerel HTTPS sertifikası denetleniyor…"
         warning = _check_local_certificate(server.server_address, server.fingerprint)
+        # A desktop TLS inspector may replace the leaf only for non-browser clients.
+        # A second path is valid solely with the exact certificate generated here.
+        verified = False
+        if warning and browser_certificate:
+            try:
+                pem = browser_certificate(server.url + "/")
+                der = ssl.PEM_cert_to_DER_cert(pem)
+                if secrets.compare_digest(hashlib.sha256(der).digest().hex(":").upper(), server.fingerprint):
+                    verified = True
+                    warning = ""
+            except (OSError, ValueError, RuntimeError, TypeError):
+                pass
         with self._lock:
             if not self._active() or self._server is not server:
                 return {"ok": False, "error": "Eşleştirme oturumu değişti."}
@@ -302,6 +315,7 @@ class MobileBridge:
                 self._reset()
                 return {"ok": False, "error": warning + " Oturum kapatıldı. Telefon için yerel ağ adresini seçin."}
             self._checking = False
+            self._browser_verified = verified
             self._tls_warning = warning
             return {"ok": True, **self._snapshot(desktop=True)}
 
@@ -346,7 +360,8 @@ class MobileBridge:
         if desktop:
             data.update(url=self._server.url, peer=self._peer, session=self._session,
                         code="" if self._tls_warning else self._code, needs_verification=bool(self._tls_warning),
-                        fingerprint=self._server.fingerprint, qr=self._qr, tls_warning=self._tls_warning)
+                        fingerprint=self._server.fingerprint, qr=self._qr, tls_warning=self._tls_warning,
+                        browser_verified=self._browser_verified)
         return data
 
     def _phone(self, server: _Server, peer: str, auth: str, payload: dict) -> dict:

@@ -317,3 +317,47 @@ def test_probe_hashes_der_not_pem(monkeypatch):
     expected = hashlib.sha256(der).digest().hex(":").upper()
     assert not mobile._check_local_certificate(("127.0.0.1", 443), expected)
     assert mobile._check_local_certificate(("127.0.0.1", 443), "wrong")
+
+
+def test_browser_recovery_requires_exact_leaf(app, monkeypatch):
+    bridge, _, _ = app
+    original = ssl.SSLContext.load_cert_chain
+    leaves = []
+
+    def capture(context, path, **kw):
+        original(context, path, **kw)
+        leaves.append(path.read_text("ascii").split("-----END ENCRYPTED PRIVATE KEY-----")[-1].strip())
+
+    monkeypatch.setattr(ssl.SSLContext, "load_cert_chain", capture)
+    monkeypatch.setattr(mobile, "_check_local_certificate", lambda *_: "Changed leaf")
+    seen = []
+    def browser(url):
+        seen.append(url)
+        return leaves[-1]
+
+    state = bridge.start_checked("127.0.0.1", browser)
+    assert state["browser_verified"] and state["code"] and seen == [state["url"] + "/"]
+    assert "browser_verified" not in bridge._snapshot(False)
+    bridge.stop()
+    stale = bridge.start_checked("127.0.0.1", lambda url: leaves[0])
+    assert not stale["ok"] and "code" not in stale
+    assert not bridge.action("state")["active"]
+
+
+def test_browser_failure_closes_local_session(app, monkeypatch):
+    bridge, _, _ = app
+    monkeypatch.setattr(mobile, "_check_local_certificate", lambda *_: "Changed leaf")
+
+    def timeout(url):
+        raise TimeoutError()
+
+    for probe in (timeout, lambda url: "", lambda url: "invalid"):
+        result = bridge.start_checked("127.0.0.1", probe)
+        assert not result["ok"] and "code" not in result
+
+    def cancelled(url):
+        bridge.stop()
+        return ""
+
+    assert not bridge.start_checked("127.0.0.1", cancelled)["ok"]
+    assert not bridge.action("state")["active"]

@@ -28,6 +28,7 @@
           <button id="mob-stop">Erişimi kapat</button>
         </div>
         <div id="mob-pair">
+          <p id="mob-browser-verified" role="status" hidden>WebView2, bu oturumun Zyros sertifikasını doğruladı. Bağlanacağın tarayıcıdaki parmak izini de kontrol et.</p>
           <p>QR kodunu tara veya telefonun tarayıcısında bu adresi aç.</p>
           <div class="lab-row">
             <img width="145" height="145" id="mob-qr" alt="Telefon bağlantısı için QR kodu">
@@ -124,6 +125,7 @@
     find('warning').textContent = data.tls_warning
       ? data.tls_warning + ' Telefonun bağlantısı farklı olabilir. Parmak izi uyuşmuyorsa kod girme.'
       : '';
+    find('browser-verified').hidden = !data.browser_verified;
     find('verify').hidden = !data.needs_verification;
     find('cert').hidden = !!data.needs_verification;
     find('start').hidden = data.active;

@@ -210,7 +210,10 @@ class HudApi:
 
     def mobile_action(self, action, payload=None):
         if action == "start" and isinstance(payload, dict):
-            return self._zyros.mobile.start_checked(payload.get("host"))
+            from zyros.browser_certificate import read_certificate
+            return self._zyros.mobile.start_checked(
+                payload.get("host"), lambda url: read_certificate(self._window, url)
+            )
         return self._zyros.mobile.action(action, payload or {})
 
     def store_action(self, action, payload=None):
